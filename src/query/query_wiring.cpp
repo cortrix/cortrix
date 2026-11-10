@@ -1152,6 +1152,22 @@ void CrossNsQueryWiring::Register(httplib::Server& svr, ApiKeyAuth& auth) {
                             out["explain"]["llm_dependent_features"]["llm_rerank"] =
                                 BuildListwiseRerankExplain(lr_es);
                         }
+                        // A stage the request explicitly asked for but that was
+                        // skipped because no LLM is configured: say so in explain
+                        // only (no warning, default response unchanged).
+                        if (rag_cfg.enabled && qctx.routing_path == "complex" &&
+                            !rag_fusion_llm_available) {
+                            RagFusion::ExplainState skipped;
+                            skipped.reason = "no_llm_configured";
+                            out["explain"]["llm_dependent_features"]["rag_fusion"] =
+                                BuildRagFusionExplain(skipped);
+                        }
+                        if (lr_cfg.enabled && !llm_rerank_available) {
+                            LlmRerankStage::ExplainState skipped;
+                            skipped.reason = "no_llm_configured";
+                            out["explain"]["llm_dependent_features"]["llm_rerank"] =
+                                BuildListwiseRerankExplain(skipped);
+                        }
                     }
                     res.status = 200;
                     res.set_header("X-Request-Id", ctx.request_id);

@@ -40,7 +40,7 @@ public:
         int llm_calls = 0;           ///< total listwise calls issued (§3.5.1/.2)
         int votes_ok = 0;            ///< calls whose ranking was usable
         std::string model_used;
-        std::string reason;          ///< "active" / "disabled" / "too_few_results" / "llm_unavailable"
+        std::string reason;          ///< "active" / "disabled" / "too_few_results" / "llm_unavailable" / "no_llm_configured"
         std::string degrade_reason;  ///< F36 reason-token vocabulary (llm_timeout / ...)
         std::string degrade_detail;  ///< safe short detail (http_status=... / ...)
     };
