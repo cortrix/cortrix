@@ -16,7 +16,7 @@ from .resources.imports import AsyncImports
 from .resources.memory import AsyncMemory
 from .resources.namespaces import AsyncNamespaces
 from .resources.ops import AsyncOpsNamespace
-from .resources.query import AsyncQuery
+from .resources.query import AsyncQuery, _resolve_filter
 from .resources.system import AsyncSystem
 from .resources.tenants import AsyncTenants
 from .resources.watchers import AsyncWatchers
@@ -211,7 +211,7 @@ class AsyncCortrix(AsyncBaseClient):
         top_k: int = 10,
         rerank: bool = True,
         include_sources: bool = False,
-        filters: Optional[dict[str, Any]] = None,
+        filter: Optional[dict[str, Any]] = None,
         search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
         route: Optional[str] = None,
         rag_fusion: Optional[bool] = None,
@@ -221,6 +221,7 @@ class AsyncCortrix(AsyncBaseClient):
         parent_max_bytes: Optional[int] = None,
         explain: Optional[bool] = None,
         timeout_ms: Optional[int] = None,
+        filters: Optional[dict[str, Any]] = None,
     ) -> Any:
         """Semantic search. ``POST /query``. See :meth:`Cortrix.search`."""
         return await self.query.run(
@@ -229,7 +230,7 @@ class AsyncCortrix(AsyncBaseClient):
             top_k=top_k,
             rerank=rerank,
             include_sources=include_sources,
-            filters=filters,
+            filter=_resolve_filter(filter, filters),
             search_config=search_config,
             route=route,
             rag_fusion=rag_fusion,

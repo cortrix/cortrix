@@ -17,7 +17,7 @@ from .resources.imports import Imports
 from .resources.memory import Memory_
 from .resources.namespaces import Namespaces
 from .resources.ops import OpsNamespace
-from .resources.query import Query
+from .resources.query import Query, _resolve_filter
 from .resources.system import System
 from .resources.tenants import Tenants
 from .resources.watchers import Watchers
@@ -233,7 +233,7 @@ class Cortrix(BaseClient):
         top_k: int = 10,
         rerank: bool = True,
         include_sources: bool = False,
-        filters: Optional[dict[str, Any]] = None,
+        filter: Optional[dict[str, Any]] = None,
         search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
         route: Optional[str] = None,
         rag_fusion: Optional[bool] = None,
@@ -243,11 +243,14 @@ class Cortrix(BaseClient):
         parent_max_bytes: Optional[int] = None,
         explain: Optional[bool] = None,
         timeout_ms: Optional[int] = None,
+        filters: Optional[dict[str, Any]] = None,
     ) -> Any:
         """Semantic search. ``POST /query`` (real-arch wire).
 
         ``namespace`` may be a single string, a list (cross-NS), or ``["*"]``
-        (all namespaces). ``search_config`` turns individual retrieval routes off
+        (all namespaces). ``filter`` is one filter object that combines conditions;
+        the old ``filters`` keyword still works but is deprecated and warns.
+        ``search_config`` turns individual retrieval routes off
         (a :class:`~cortrix.types.SearchConfig` or a dict, for example
         ``SearchConfig(enable_bm25=False)``). ``route`` (``"auto"``, ``"simple"``,
         ``"complex"`` or ``"chat"``), ``rag_fusion``, ``granularity`` (``"auto"``,
@@ -262,7 +265,7 @@ class Cortrix(BaseClient):
             top_k=top_k,
             rerank=rerank,
             include_sources=include_sources,
-            filters=filters,
+            filter=_resolve_filter(filter, filters),
             search_config=search_config,
             route=route,
             rag_fusion=rag_fusion,

@@ -15,6 +15,7 @@ F04-shaped responses pass through untouched.
 from __future__ import annotations
 
 import dataclasses
+import warnings
 from typing import Any, List, Optional, Union
 
 from ..types import QueryResult, SearchConfig
@@ -25,13 +26,33 @@ PATH_QUERY = "/query"
 PATH_INTERACTION_SOURCES = "/interactions/{id}/sources"  # §2.12-only -> D3.5 spec
 
 
+def _resolve_filter(
+    filter: Optional[dict[str, Any]], filters: Optional[dict[str, Any]]
+) -> Optional[dict[str, Any]]:
+    """Return the filter object to send; accept the deprecated ``filters`` keyword.
+
+    Passing both keywords is an error. ``filters`` warns and is used as ``filter``.
+    The warning points at the caller of the public method that called this helper.
+    """
+    if filters is None:
+        return filter
+    if filter is not None:
+        raise TypeError("pass only 'filter'; 'filters' is a deprecated alias for it")
+    warnings.warn(
+        "the 'filters' keyword is deprecated; use 'filter'",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return filters
+
+
 def _query_body(
     namespace: Union[str, List[str]],
     query: str,
     top_k: int,
     rerank: bool,
     include_sources: bool,
-    filters: Optional[dict[str, Any]],
+    filter: Optional[dict[str, Any]],
     search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
     *,
     route: Optional[str] = None,
@@ -52,8 +73,8 @@ def _query_body(
     }
     if include_sources:
         body["include_sources"] = True
-    if filters is not None:
-        body["filter"] = filters  # spec field is singular ``filter``
+    if filter is not None:
+        body["filter"] = filter
     if search_config is not None:
         body["search_config"] = _search_config_body(search_config)
     # The remaining documented request fields go out unchanged when given and are
@@ -151,7 +172,7 @@ class Query(SyncResource):
         top_k: int = 10,
         rerank: bool = True,
         include_sources: bool = False,
-        filters: Optional[dict[str, Any]] = None,
+        filter: Optional[dict[str, Any]] = None,
         search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
         route: Optional[str] = None,
         rag_fusion: Optional[bool] = None,
@@ -161,12 +182,13 @@ class Query(SyncResource):
         parent_max_bytes: Optional[int] = None,
         explain: Optional[bool] = None,
         timeout_ms: Optional[int] = None,
+        filters: Optional[dict[str, Any]] = None,
     ) -> QueryResult:
         raw = self._client._request(
             "POST",
             PATH_QUERY,
             json=_query_body(
-                namespace, query, top_k, rerank, include_sources, filters, search_config,
+                namespace, query, top_k, rerank, include_sources, _resolve_filter(filter, filters), search_config,
                 route=route, rag_fusion=rag_fusion, granularity=granularity,
                 include_parent=include_parent,
                 parent_expand_top_k=parent_expand_top_k,
@@ -195,7 +217,7 @@ class AsyncQuery(AsyncResource):
         top_k: int = 10,
         rerank: bool = True,
         include_sources: bool = False,
-        filters: Optional[dict[str, Any]] = None,
+        filter: Optional[dict[str, Any]] = None,
         search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
         route: Optional[str] = None,
         rag_fusion: Optional[bool] = None,
@@ -205,12 +227,13 @@ class AsyncQuery(AsyncResource):
         parent_max_bytes: Optional[int] = None,
         explain: Optional[bool] = None,
         timeout_ms: Optional[int] = None,
+        filters: Optional[dict[str, Any]] = None,
     ) -> QueryResult:
         raw = await self._client._request(
             "POST",
             PATH_QUERY,
             json=_query_body(
-                namespace, query, top_k, rerank, include_sources, filters, search_config,
+                namespace, query, top_k, rerank, include_sources, _resolve_filter(filter, filters), search_config,
                 route=route, rag_fusion=rag_fusion, granularity=granularity,
                 include_parent=include_parent,
                 parent_expand_top_k=parent_expand_top_k,
