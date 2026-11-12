@@ -78,13 +78,11 @@ std::map<std::string, float> CragEvaluator::ComputeMultiSignals(
         return signals;
     }
 
-    // §6.1: the score distribution drives the multi-signal features. F37 evaluates
-    // on the F02 reranker output; per RETRIEVAL_TYPES_SPEC the pre-rerank `score`
-    // field is the RRF score and `rerank_score` the cross-encoder score. §6.1's
-    // reference code reads chunk.score, so we mirror that exactly.
+    // Use cross-encoder relevance scores, independent of the gather's fusion order.
     std::vector<float> scores;
     scores.reserve(chunks.size());
-    for (const auto& chunk : chunks) scores.push_back(chunk.score);
+    for (const auto& chunk : chunks) scores.push_back(chunk.rerank_score);
+    std::sort(scores.begin(), scores.end(), [](float a, float b) { return a > b; });
 
     signals["top1"] = scores[0];
     signals["median"] = ComputeMedian(scores);

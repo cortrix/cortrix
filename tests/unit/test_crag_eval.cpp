@@ -25,7 +25,7 @@ namespace cortrix::retrieval {
 namespace {
 
 RankedChunk C(float score) {
-    return RankedChunk{"id", "chunk text here", "p", score, 0.0f, {}, {}};
+    return RankedChunk{"id", "chunk text here", "p", 1.0f / 60.0f, score, {}, {}};
 }
 
 // One labeled eval example: a chunk score distribution + its gold CRAG class.

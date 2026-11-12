@@ -22,7 +22,7 @@ namespace {
 RankedChunk Chunk(const std::string& id, float score, const std::string& text = "t") {
     // RankedChunk{child_id, chunk_text, parent_text, score, rerank_score,
     //             score_signals, metadata}
-    return RankedChunk{id, text, "p", score, 0.0f, {}, {}};
+    return RankedChunk{id, text, "p", 1.0f / 60.0f, score, {}, {}};
 }
 
 // A backend that always throws → exercises the L3 retry/degrade path.
@@ -85,6 +85,33 @@ TEST(CragEvaluatorTest, MultiSignalsComputesDistribution) {
     ASSERT_NE(s.find("top1_top5_gap"), s.end());
     EXPECT_NEAR(s["top1_top5_gap"], 0.8f, kEps);
     EXPECT_GT(s["std"], 0.0f);
+}
+
+TEST(CragEvaluatorTest, MultiSignalsSortRerankScoresWithoutChangingChunks) {
+    CragEvaluator ev(std::make_shared<HeuristicGuardBackend>(), CragConfig{});
+    const std::vector<RankedChunk> chunks = {
+        Chunk("a", 0.1f), Chunk("b", 0.9f), Chunk("c", 0.3f),
+        Chunk("d", 0.7f), Chunk("e", 0.5f), Chunk("f", 0.0f),
+    };
+    const auto signals = ev.ComputeMultiSignals(chunks);
+    EXPECT_NEAR(signals.at("top1"), 0.9f, kEps);
+    EXPECT_NEAR(signals.at("median"), 0.4f, kEps);
+    EXPECT_NEAR(signals.at("std"), std::sqrt(73.0f / 720.0f), kEps);
+    EXPECT_NEAR(signals.at("high_score_ratio"), 0.5f, kEps);
+    EXPECT_NEAR(signals.at("top1_top5_gap"), 0.8f, kEps);
+    EXPECT_FLOAT_EQ(signals.at("chunk_count"), 6.0f);
+    EXPECT_EQ(chunks.front().child_id, "a");
+    EXPECT_FLOAT_EQ(chunks.front().rerank_score, 0.1f);
+    EXPECT_FLOAT_EQ(chunks.front().score, 1.0f / 60.0f);
+}
+
+TEST(CragEvaluatorTest, HeuristicGuardUsesHighestRerankScoreWithFusionScores) {
+    CragEvaluator ev(nullptr, CragConfig{});
+    const auto result = ev.Classify(
+        {"a real query", {Chunk("a", 0.1f), Chunk("b", 0.9f)}, std::nullopt});
+    EXPECT_EQ(result.label, "correct");
+    EXPECT_NEAR(result.score, 0.78f, kEps);
+    EXPECT_NEAR(result.raw_signals.at("top1"), 0.9f, kEps);
 }
 
 TEST(CragEvaluatorTest, MedianEvenCount) {

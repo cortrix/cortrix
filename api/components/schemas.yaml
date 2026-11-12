@@ -372,8 +372,10 @@ components:
             query as complex); the simple and chat routes skip it. When it judges the
             results `ambiguous`, it keeps only the first half of them (ceil(N/2)), so the
             response can hold fewer results than `top_k`; `meta.crag_verdict` and
-            `meta.crag_action` report this. Set it to false to keep the full reranked
-            list. A body value that is not a boolean is rejected with 400.
+            `meta.crag_action` report this. The check judges the reranker's scores, so
+            when the request sets `rerank` to false it reports `not_evaluated` and keeps
+            every result. Set it to false to keep the full reranked list. A body value
+            that is not a boolean is rejected with 400.
         granularity:
           type: string
           enum: [auto, chunk, doc, both]
@@ -618,10 +620,10 @@ components:
           description: "F39 path marker, present on the chat route (e.g. 'chat_memory_only')."
         crag_verdict:
           type: string
-          description: "F37 CRAG B-class verdict; present only when F37 ran (Complex route)."
+          description: "CRAG verdict on the Complex route: correct, ambiguous, incorrect, correct_fallback_classifier_failed, or not_evaluated. not_evaluated means the request disabled reranking, so no verdict was computed and results were not trimmed. Absent when the request sets crag to false, and on the simple and chat routes."
         crag_action:
           type: string
-          description: "F37 action taken for an ambiguous CRAG verdict; present alongside crag_verdict when set."
+          description: "Action taken for an ambiguous CRAG verdict (results trimmed to the first half); present alongside crag_verdict when set."
 
     QueryResult:
       type: object

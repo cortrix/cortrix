@@ -163,7 +163,7 @@ TEST(CragBreakerDepthTest, OpenSinceMsIsNegativeWhenNotOpen) {
 RankedChunk Chunk(float score) {
     // RankedChunk{child_id, chunk_text, parent_text, score, rerank_score,
     //             score_signals, metadata}
-    return RankedChunk{"c", "t", "p", score, 0.0f, {}, {}};
+    return RankedChunk{"c", "t", "p", 1.0f / 60.0f, score, {}, {}};
 }
 
 CragEvaluator MakeEvaluator() {

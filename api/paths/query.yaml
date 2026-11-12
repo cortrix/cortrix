@@ -11,7 +11,10 @@ paths:
         Partial failures return 200 + meta.namespaces_failed[] (degraded path, PartialSuccessByNamespace semantics).
         ?explain=true additionally exposes Class-B LLM-path fields (AGENT_FRIENDLY § 2 phased rollout).
         Routing/fusion knobs (route, rag_fusion, granularity, crag) may be passed in the body or as query params (query param wins).
-        meta carries path markers when applicable: via_path (chat route), crag_verdict + crag_action (F37, Complex route).
+        meta carries path markers when applicable: via_path (chat route), crag_verdict and optional crag_action (CRAG, Complex route).
+        crag_verdict is correct, ambiguous, incorrect, correct_fallback_classifier_failed, or not_evaluated.
+        not_evaluated means the request disabled reranking: no verdict was computed, results were not trimmed, and crag_action is absent.
+        crag_verdict is absent when the request sets crag to false, and on the simple and chat routes.
       x-cortrix-agent-workflow: public
       x-cortrix-retryable: true
       x-cortrix-retry-strategy: exponential_backoff

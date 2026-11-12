@@ -26,7 +26,7 @@ namespace cortrix::retrieval {
 namespace {
 
 RankedChunk Chunk(const std::string& id, float score) {
-    return RankedChunk{id, "t", "p", score, 0.0f, {}, {}};
+    return RankedChunk{id, "t", "p", 1.0f / 60.0f, score, {}, {}};
 }
 
 query::CrossNsResponse ResponseWithScores(std::initializer_list<float> scores) {
@@ -37,7 +37,7 @@ query::CrossNsResponse ResponseWithScores(std::initializer_list<float> scores) {
         item.child_id = "child-" + std::to_string(idx++);
         item.content = "t";
         item.parent_content = "p";
-        item.score = score;
+        item.score = 1.0f / (60.0f + static_cast<float>(idx));
         item.rerank_score = score;
         resp.results.push_back(std::move(item));
     }
@@ -176,6 +176,129 @@ TEST_F(CragContextTest, CragStageDisabledDoesNotEvaluateOrTruncate) {
     EXPECT_EQ(ctx.crag_verdict, "");
     EXPECT_EQ(ctx.ambiguous_action_taken, "");
     EXPECT_EQ(CragMetrics::Instance().EvaluationCount(CragMetrics::Decision::kAmbiguous), 0u);
+}
+
+TEST_F(CragContextTest, CragStageUsesRerankScoresForCorrectAndIncorrectVerdicts) {
+    CragEvaluator ev(std::make_shared<HeuristicGuardBackend>(), CragConfig{});
+    query::CragStage stage(&ev);
+    for (const auto& scores : {std::vector<float>{0.9f, 0.8f},
+                               std::vector<float>{0.1f, 0.05f}}) {
+        query::QueryContext ctx;
+        ctx.query = "a real query";
+        ctx.routing_path = "complex";
+        auto resp = ResponseWithScores({scores[0], scores[1]});
+        stage.Apply(resp, ctx);
+        EXPECT_EQ(ctx.crag_verdict, scores[0] > 0.7f ? "correct" : "incorrect");
+        EXPECT_EQ(ctx.ambiguous_action_taken, "");
+        ASSERT_EQ(resp.results.size(), 2u);
+        EXPECT_EQ(resp.results[0].child_id, "child-0");
+        EXPECT_FLOAT_EQ(resp.results[0].score, 1.0f / 61.0f);
+        EXPECT_FLOAT_EQ(resp.results[0].rerank_score, scores[0]);
+    }
+}
+
+TEST_F(CragContextTest, CragStageAmbiguousTruncatesToCeilingHalfInExistingOrder) {
+    CragEvaluator ev(std::make_shared<HeuristicGuardBackend>(), CragConfig{});
+    query::CragStage stage(&ev);
+    for (const std::size_t count : {4u, 5u}) {
+        query::QueryContext ctx;
+        ctx.query = "a real query";
+        ctx.routing_path = "complex";
+        auto resp = ResponseWithScores({0.2f, 0.5f, 0.4f, 0.1f, 0.3f});
+        resp.results.resize(count);
+        const auto original = resp.results;
+        stage.Apply(resp, ctx);
+        EXPECT_EQ(ctx.crag_verdict, "ambiguous");
+        EXPECT_EQ(ctx.ambiguous_action_taken, "filtered_top_n_by_2");
+        EXPECT_FLOAT_EQ(ctx.f37_signals.at("top1"), 0.5f);
+        ASSERT_EQ(resp.results.size(), (count + 1) / 2);
+        for (std::size_t i = 0; i < resp.results.size(); ++i) {
+            EXPECT_EQ(resp.results[i].child_id, original[i].child_id);
+            EXPECT_FLOAT_EQ(resp.results[i].score, original[i].score);
+            EXPECT_FLOAT_EQ(resp.results[i].rerank_score, original[i].rerank_score);
+        }
+    }
+}
+
+TEST_F(CragContextTest, CragStageRerankOffDoesNotEvaluateOrTruncate) {
+    class CountingBackend : public HeuristicGuardBackend {
+    public:
+        int calls = 0;
+        CragBackendResult Infer(const std::string& query, const std::string& text,
+                               const std::map<std::string, float>& signals) override {
+            ++calls;
+            return HeuristicGuardBackend::Infer(query, text, signals);
+        }
+    };
+    auto backend = std::make_shared<CountingBackend>();
+    CragEvaluator ev(backend, CragConfig{});
+    query::CragStage stage(&ev);
+    // The request flag governs skipping even when scores would yield any verdict.
+    for (const float score : {0.9f, 0.5f, 0.1f, 0.0f, 1.0f / 60.0f}) {
+        query::QueryContext ctx;
+        ctx.query = "a real query";
+        ctx.routing_path = "complex";
+        ctx.rerank = false;
+        auto resp = ResponseWithScores({score, score, score, score, score});
+        stage.Apply(resp, ctx);
+        EXPECT_EQ(ctx.crag_verdict, "not_evaluated");
+        EXPECT_EQ(ctx.ambiguous_action_taken, "");
+        EXPECT_TRUE(ctx.f37_signals.empty());
+        ASSERT_EQ(resp.results.size(), 5u);
+        for (std::size_t i = 0; i < resp.results.size(); ++i) {
+            EXPECT_EQ(resp.results[i].child_id, "child-" + std::to_string(i));
+            EXPECT_FLOAT_EQ(resp.results[i].rerank_score, score);
+            EXPECT_FLOAT_EQ(resp.results[i].score, 1.0f / (61.0f + static_cast<float>(i)));
+        }
+        for (const auto& explain : {query::ToExplainJson(ctx),
+                                    query::BuildExplainNode(ctx, false),
+                                    query::BuildExplainNode(ctx, true)}) {
+            EXPECT_EQ(explain["crag_verdict"], "not_evaluated");
+            EXPECT_FALSE(explain.contains("crag_score"));
+        }
+    }
+    EXPECT_EQ(backend->calls, 0);
+    for (const auto decision : {CragMetrics::Decision::kCorrect,
+                                CragMetrics::Decision::kAmbiguous,
+                                CragMetrics::Decision::kIncorrect,
+                                CragMetrics::Decision::kFallback}) {
+        EXPECT_EQ(CragMetrics::Instance().EvaluationCount(decision), 0u);
+    }
+}
+
+TEST_F(CragContextTest, CragStageExistingGatesTakePrecedenceOverRerankOff) {
+    CragEvaluator ev(std::make_shared<HeuristicGuardBackend>(), CragConfig{});
+    for (const bool rerank : {true, false}) {
+        for (const std::string gate : {"disabled", "no_evaluator", "simple", "chat", "chat_flag"}) {
+            SCOPED_TRACE(gate + (rerank ? " rerank on" : " rerank off"));
+            query::QueryContext ctx;
+            ctx.query = "a real query";
+            ctx.routing_path = "complex";
+            ctx.rerank = rerank;
+            if (gate == "disabled") ctx.enable_crag = false;
+            if (gate == "simple" || gate == "chat") ctx.routing_path = gate;
+            if (gate == "chat_flag") ctx.chat_path_triggered = true;
+            query::CragStage stage(gate == "no_evaluator" ? nullptr : &ev);
+            auto resp = ResponseWithScores({0.5f, 0.2f, 0.1f});
+            stage.Apply(resp, ctx);
+            EXPECT_EQ(resp.results.size(), 3u);
+            EXPECT_EQ(ctx.crag_verdict, "");
+            EXPECT_EQ(ctx.ambiguous_action_taken, "");
+            EXPECT_TRUE(ctx.f37_signals.empty());
+            for (const auto& explain : {query::ToExplainJson(ctx),
+                                        query::BuildExplainNode(ctx, false),
+                                        query::BuildExplainNode(ctx, true)}) {
+                EXPECT_EQ(explain["crag_verdict"], "");
+                EXPECT_EQ(explain["crag_score"], 0.0f);
+            }
+        }
+    }
+    for (const auto decision : {CragMetrics::Decision::kCorrect,
+                                CragMetrics::Decision::kAmbiguous,
+                                CragMetrics::Decision::kIncorrect,
+                                CragMetrics::Decision::kFallback}) {
+        EXPECT_EQ(CragMetrics::Instance().EvaluationCount(decision), 0u);
+    }
 }
 
 // ---------------- §5.1 explain-endpoint dump ----------------------------------

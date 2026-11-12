@@ -522,6 +522,44 @@ TEST_F(QueryWiringHttpCoverage, ErrorBodiesCarryRequestIdAndTimestamp) {
     }
 }
 
+TEST_F(QueryWiringHttpCoverage, RerankOffReportsCragNotEvaluatedWithoutTrimming) {
+    json body = BaseBody();
+    body["route"] = "complex";
+    body["rerank"] = false;
+    body["crag"] = false;
+    body["explain"] = true;
+    auto baseline = PostJson("/api/v1/query", body);
+    ASSERT_TRUE(baseline);
+    ASSERT_EQ(baseline->status, 200) << baseline->body;
+    const json baseline_json = json::parse(baseline->body);
+    ASSERT_EQ(baseline_json["results"].size(), 2u);
+    EXPECT_FALSE(baseline_json["meta"].contains("crag_verdict"));
+    EXPECT_FALSE(baseline_json["meta"].contains("crag_action"));
+    EXPECT_EQ(baseline_json["explain"]["crag_verdict"], "");
+    EXPECT_EQ(baseline_json["explain"]["crag_score"], 0.0f);
+
+    body["crag"] = true;
+    auto response = PostJson("/api/v1/query", body);
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 200) << response->body;
+    const json parsed = json::parse(response->body);
+    EXPECT_EQ(parsed["meta"]["crag_verdict"], "not_evaluated");
+    EXPECT_FALSE(parsed["meta"].contains("crag_action"));
+    EXPECT_EQ(parsed["results"], baseline_json["results"]);
+    EXPECT_EQ(parsed["explain"]["crag_verdict"], "not_evaluated");
+    EXPECT_FALSE(parsed["explain"].contains("crag_score"));
+
+    body["route"] = "simple";
+    auto skipped = PostJson("/api/v1/query", body);
+    ASSERT_TRUE(skipped);
+    ASSERT_EQ(skipped->status, 200) << skipped->body;
+    const json skipped_json = json::parse(skipped->body);
+    EXPECT_FALSE(skipped_json["meta"].contains("crag_verdict"));
+    EXPECT_FALSE(skipped_json["meta"].contains("crag_action"));
+    EXPECT_EQ(skipped_json["explain"]["crag_verdict"], "");
+    EXPECT_EQ(skipped_json["explain"]["crag_score"], 0.0f);
+}
+
 TEST_F(QueryWiringHttpCoverage, ParentExpansionFollowsTheListwiseRerankOrder) {
     ASSERT_NO_FATAL_FAILURE(SeedChildBlocksWithParents());
 

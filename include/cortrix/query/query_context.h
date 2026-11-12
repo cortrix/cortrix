@@ -91,7 +91,7 @@ struct QueryContext {
     bool multi_turn_context_warning = false;  ///< F39-6 (Agent-framework responsibility)
 
     // --- §2.3 F37 writes (CRAG evaluation; this round) ---
-    std::string crag_verdict;            ///< "correct"/"ambiguous"/"incorrect"/"correct_fallback_classifier_failed"
+    std::string crag_verdict;            ///< "correct"/"ambiguous"/"incorrect"/"correct_fallback_classifier_failed"/"not_evaluated"
     float crag_score = 0.0f;             ///< softmax confidence
     std::map<std::string, float> f37_signals;  ///< top1/median/std/high_score_ratio/...
     std::string ambiguous_action_taken;  ///< "filtered_top_n_by_2" / "marked_meta_only"
