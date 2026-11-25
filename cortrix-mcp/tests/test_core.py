@@ -110,6 +110,19 @@ def test_query_uses_namespaces_array_and_prefix(mock_request):
     assert body["rerank"] is False
 
 
+def test_query_omits_granularity_by_default(mock_request):
+    mock_request.set(json_body={"data": []})
+    get_tool_fn("cortrix_query")(query="hi")
+    assert "granularity" not in mock_request.last_call.kwargs["json"]
+
+
+@pytest.mark.parametrize("value", ["auto", "chunk", "doc", "both"])
+def test_query_passes_granularity_unchanged(mock_request, value):
+    mock_request.set(json_body={"data": []})
+    get_tool_fn("cortrix_query")(query="hi", granularity=value)
+    assert mock_request.last_call.kwargs["json"]["granularity"] == value
+
+
 def test_query_defaults_to_configured_namespace(mock_request):
     mock_request.set(json_body={"data": []})
     get_tool_fn("cortrix_query")(query="hi")
