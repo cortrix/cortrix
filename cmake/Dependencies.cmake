@@ -104,15 +104,27 @@ add_compile_definitions(CORTRIX_ONNXRT_EXPECTED_MAJOR=${ONNXRT_MAJOR_VERSION})
 if(CORTRIX_USE_ONNX)
     set(ONNXRUNTIME_VERSION "1.17.1")
 
-    # ONNX Runtime prebuilt binaries come from the official NuGet packages on
-    # nuget.org. A .nupkg is a zip archive laid out as:
+    # ONNX Runtime prebuilt binaries come from one of two official sources, each
+    # pinned by SHA-256:
+    #   1. the release archive on GitHub (primary, the source used so far);
+    #   2. the same version's NuGet package on nuget.org, which ONNX Runtime also
+    #      documents as an install source for C/C++ (fallback).
+    # The fallback is used only when the GitHub download fails (for example HTTP
+    # 404 or no network). A GitHub archive that downloads but does not match its
+    # pinned hash stops the configure instead: the official file changed, and a
+    # person should look at it before the build switches sources.
+    #
+    # The GitHub archive has include/ and lib/ at the top. A .nupkg is a zip
+    # archive laid out as:
     #   build/native/include/            C/C++ headers (CPU package)
     #   buildTransitive/native/include/  C/C++ headers (GPU Linux package)
     #   runtimes/<rid>/native/           shared libraries, one directory per platform
-    # One CPU package covers every supported platform, so the hash is the same on
-    # all of them. Each SHA-256 below was computed from a download whose SHA-512
-    # matches the packageHash published in the nuget.org catalog entry for that
-    # package version.
+    # One CPU package covers every supported platform, so its hash is the same on
+    # all of them. Each NuGet SHA-256 below was computed from a download whose
+    # SHA-512 matches the packageHash in the nuget.org catalog entry for that
+    # package version and whose Microsoft author signature verifies.
+    set(ORT_GITHUB_BASE
+        "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}")
     set(ORT_NUGET_INCLUDE_SUBDIR "build/native/include")
     if(CORTRIX_ONNX_RUNTIME_FLAVOR STREQUAL "cuda")
         if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
@@ -120,10 +132,16 @@ if(CORTRIX_USE_ONNX)
             message(FATAL_ERROR
                 "CORTRIX_ONNX_RUNTIME_FLAVOR=cuda requires Linux x86_64")
         endif()
+        set(ORT_GITHUB_FILE "onnxruntime-linux-x64-gpu-${ONNXRUNTIME_VERSION}.tgz")
+        # Official v1.17.1 asset: 170787228 bytes. GitHub's legacy release metadata
+        # does not publish a digest; this SHA-256 was independently reproduced from
+        # three retained copies whose name and byte size match the official asset.
+        set(ORT_GITHUB_HASH
+            "SHA256=613c53745ea4960ed368f6b3ab673558bb8561c84a8fa781b4ea7fb4a4340be4")
         # Microsoft.ML.OnnxRuntime.Gpu.Linux 1.17.1 (171094021 bytes). Its CUDA
         # provider links against CUDA 11.x and cuDNN 8.x.
         set(ORT_NUGET_ID "microsoft.ml.onnxruntime.gpu.linux")
-        set(ORT_URL_HASH
+        set(ORT_NUGET_HASH
             "SHA256=f0a0805acb901ebb6ca68877f8bcdd34a6d439767b04f396353c487ca17d9e9a")
         set(ORT_NUGET_INCLUDE_SUBDIR "buildTransitive/native/include")
         set(ORT_NUGET_RID "linux-x64")
@@ -132,16 +150,28 @@ if(CORTRIX_USE_ONNX)
     else()
         # Microsoft.ML.OnnxRuntime 1.17.1 (83644213 bytes).
         set(ORT_NUGET_ID "microsoft.ml.onnxruntime")
-        set(ORT_URL_HASH
+        set(ORT_NUGET_HASH
             "SHA256=60493669633f99542a0a3e4dd17bfa9542cbfcd9852ef672f8c36ce6a9d2d935")
         if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+            set(ORT_GITHUB_FILE "onnxruntime-osx-arm64-${ONNXRUNTIME_VERSION}.tgz")
+            set(ORT_GITHUB_HASH
+                "SHA256=89566f424624a7ad9a7d9d5e413c44b9639a994d7171cf409901d125b16e2bb3")
             set(ORT_NUGET_RID "osx-arm64")
         elseif(APPLE)
+            set(ORT_GITHUB_FILE "onnxruntime-osx-x86_64-${ONNXRUNTIME_VERSION}.tgz")
+            set(ORT_GITHUB_HASH
+                "SHA256=86c6b6896434084ff5086eebc4e9ea90be1ed4d46743f92864f46ee43e7b5059")
             set(ORT_NUGET_RID "osx-x64")
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
                CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+            set(ORT_GITHUB_FILE "onnxruntime-linux-aarch64-${ONNXRUNTIME_VERSION}.tgz")
+            set(ORT_GITHUB_HASH
+                "SHA256=70b6f536bb7ab5961d128e9dbd192368ac1513bffb74fe92f97aac342fbd0ac1")
             set(ORT_NUGET_RID "linux-arm64")
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set(ORT_GITHUB_FILE "onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz")
+            set(ORT_GITHUB_HASH
+                "SHA256=89b153af88746665909c758a06797175ae366280cbf25502c41eb5955f9a555e")
             set(ORT_NUGET_RID "linux-x64")
         else()
             message(WARNING "ONNX Runtime: unsupported platform, disabling")
@@ -150,14 +180,92 @@ if(CORTRIX_USE_ONNX)
     endif()
 
     if(CORTRIX_USE_ONNX)
-        set(ORT_URL "https://api.nuget.org/v3-flatcontainer/${ORT_NUGET_ID}/${ONNXRUNTIME_VERSION}/${ORT_NUGET_ID}.${ONNXRUNTIME_VERSION}.nupkg")
-        # DOWNLOAD_NAME gives the archive a .zip name: CMake picks the extractor
-        # from the file extension and does not know .nupkg.
+        set(ORT_GITHUB_URL "${ORT_GITHUB_BASE}/${ORT_GITHUB_FILE}")
+        set(ORT_NUGET_URL "https://api.nuget.org/v3-flatcontainer/${ORT_NUGET_ID}/${ONNXRUNTIME_VERSION}/${ORT_NUGET_ID}.${ONNXRUNTIME_VERSION}.nupkg")
+
+        if(FETCHCONTENT_SOURCE_DIR_ONNXRUNTIME OR FETCHCONTENT_FULLY_DISCONNECTED)
+            # Nothing is downloaded: FetchContent uses the given directory, or the
+            # one populated by an earlier configure.
+            set(ORT_ARCHIVE "${ORT_GITHUB_URL}")
+            set(ORT_ARCHIVE_HASH "${ORT_GITHUB_HASH}")
+        else()
+            # Download here rather than through FetchContent so that a failed
+            # GitHub download can fall back to NuGet. FetchContent then extracts
+            # the local file and checks its hash again.
+            set(ORT_DOWNLOAD_DIR "${FETCHCONTENT_BASE_DIR}/onnxruntime-download")
+            set(ORT_GITHUB_ARCHIVE "${ORT_DOWNLOAD_DIR}/${ORT_GITHUB_FILE}")
+            # A .zip name: CMake picks the extractor from the file extension and
+            # does not know .nupkg.
+            set(ORT_NUGET_ARCHIVE
+                "${ORT_DOWNLOAD_DIR}/${ORT_NUGET_ID}.${ONNXRUNTIME_VERSION}.zip")
+
+            # Sets <out_var> to TRUE when <file> holds the pinned content, from an
+            # earlier configure or a new download; FALSE when the download fails.
+            # Content that downloads but does not match <hash> is a fatal error.
+            function(cortrix_ort_download url file hash out_var)
+                string(REPLACE "=" ";" _ort_hash "${hash}")
+                list(GET _ort_hash 0 _ort_algo)
+                list(GET _ort_hash 1 _ort_want)
+                if(EXISTS "${file}")
+                    file(${_ort_algo} "${file}" _ort_have)
+                    if(_ort_have STREQUAL _ort_want)
+                        set(${out_var} TRUE PARENT_SCOPE)
+                        return()
+                    endif()
+                    file(REMOVE "${file}")
+                endif()
+                message(STATUS "ONNX Runtime: downloading ${url}")
+                file(DOWNLOAD "${url}" "${file}.part"
+                    STATUS _ort_status INACTIVITY_TIMEOUT 120 TLS_VERIFY ON)
+                list(GET _ort_status 0 _ort_code)
+                if(NOT _ort_code EQUAL 0)
+                    list(GET _ort_status 1 _ort_message)
+                    message(STATUS
+                        "ONNX Runtime: download failed (${_ort_code}: ${_ort_message})")
+                    file(REMOVE "${file}.part")
+                    set(${out_var} FALSE PARENT_SCOPE)
+                    return()
+                endif()
+                file(${_ort_algo} "${file}.part" _ort_have)
+                if(NOT _ort_have STREQUAL _ort_want)
+                    file(REMOVE "${file}.part")
+                    message(FATAL_ERROR
+                        "ONNX Runtime: ${url} does not match the pinned hash "
+                        "(expected ${_ort_want}, got ${_ort_have}). Not falling back "
+                        "to another source; check the official release first.")
+                endif()
+                file(RENAME "${file}.part" "${file}")
+                set(${out_var} TRUE PARENT_SCOPE)
+            endfunction()
+
+            cortrix_ort_download("${ORT_GITHUB_URL}" "${ORT_GITHUB_ARCHIVE}"
+                "${ORT_GITHUB_HASH}" ORT_GITHUB_OK)
+            if(ORT_GITHUB_OK)
+                set(ORT_ARCHIVE "${ORT_GITHUB_ARCHIVE}")
+                set(ORT_ARCHIVE_HASH "${ORT_GITHUB_HASH}")
+                message(STATUS "ONNX Runtime ${ONNXRUNTIME_VERSION}: GitHub release archive")
+            else()
+                message(WARNING
+                    "ONNX Runtime: the GitHub release archive could not be downloaded; "
+                    "using the official NuGet package from nuget.org instead")
+                cortrix_ort_download("${ORT_NUGET_URL}" "${ORT_NUGET_ARCHIVE}"
+                    "${ORT_NUGET_HASH}" ORT_NUGET_OK)
+                if(NOT ORT_NUGET_OK)
+                    message(FATAL_ERROR
+                        "ONNX Runtime ${ONNXRUNTIME_VERSION} could not be downloaded from "
+                        "${ORT_GITHUB_URL} or ${ORT_NUGET_URL}. Point "
+                        "FETCHCONTENT_SOURCE_DIR_ONNXRUNTIME at an extracted copy to build offline.")
+                endif()
+                set(ORT_ARCHIVE "${ORT_NUGET_ARCHIVE}")
+                set(ORT_ARCHIVE_HASH "${ORT_NUGET_HASH}")
+                message(STATUS "ONNX Runtime ${ONNXRUNTIME_VERSION}: NuGet package (${ORT_NUGET_RID})")
+            endif()
+        endif()
+
         FetchContent_Declare(
             onnxruntime
-            URL ${ORT_URL}
-            URL_HASH ${ORT_URL_HASH}
-            DOWNLOAD_NAME ${ORT_NUGET_ID}.${ONNXRUNTIME_VERSION}.zip
+            URL "${ORT_ARCHIVE}"
+            URL_HASH ${ORT_ARCHIVE_HASH}
             DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         )
         FetchContent_MakeAvailable(onnxruntime)
@@ -170,8 +278,9 @@ if(CORTRIX_USE_ONNX)
         # libonnxruntime.dylib) while its SONAME / install name carries the
         # version, so the file has to exist under the versioned name for the
         # linked binaries to load it. Stage that layout once per extraction. A
-        # directory that already has it (FETCHCONTENT_SOURCE_DIR_ONNXRUNTIME
-        # pointing at an existing include/ + lib/ tree) is used as is.
+        # directory that already has it (the GitHub release archive, or
+        # FETCHCONTENT_SOURCE_DIR_ONNXRUNTIME pointing at an existing
+        # include/ + lib/ tree) is used as is.
         if(APPLE)
             set(ORT_NUGET_LIB_NAME "libonnxruntime.dylib")
             set(ORT_LIB_NAME "libonnxruntime.${ONNXRUNTIME_VERSION}.dylib")
