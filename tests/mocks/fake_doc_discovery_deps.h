@@ -19,7 +19,9 @@
 //
 // Deterministic: no network / no real model / no real clock.
 
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <thread>
 #include <gmock/gmock.h>
@@ -62,6 +64,12 @@ public:
     void set_search_result(std::vector<std::pair<uint64_t, float>> r) {
         search_result_ = std::move(r);
     }
+    void set_respect_k(bool v) { respect_k_ = v; }
+    const std::vector<int>& search_ks() const { return search_ks_; }
+    void clear_search_ks() {
+        std::lock_guard<std::mutex> lock(search_ks_mutex_);
+        search_ks_.clear();
+    }
     void set_search_throws(bool v) { search_throws_ = v; }
 
     // Optional hold: while *hold is true, the IIndex search waits (after counting
@@ -73,8 +81,12 @@ public:
 
     // --- IIndex search ---
     std::vector<std::pair<uint64_t, float>> Search(
-        const float*, int, int,
+        const float*, int k, int,
         const cortrix::observability::TraceContext*) override {
+        {
+            std::lock_guard<std::mutex> lock(search_ks_mutex_);
+            search_ks_.push_back(k);
+        }
         if (search_hold_ != nullptr) {
             if (search_entered_ != nullptr) search_entered_->fetch_add(1);
             while (search_hold_->load()) {
@@ -82,14 +94,14 @@ public:
             }
         }
         if (search_throws_) throw std::runtime_error("forced hnsw search fault");
-        return search_result_;
+        return LimitedHits(k);
     }
     // --- IVectorStore search (different arity) ---
     std::vector<std::pair<uint64_t, float>> Search(
-        const float*, int,
+        const float*, int k,
         const cortrix::observability::TraceContext*) override {
         if (search_throws_) throw std::runtime_error("forced hnsw search fault");
-        return search_result_;
+        return LimitedHits(k);
     }
 
     // --- writes (unused by the recall read path) ---
@@ -125,6 +137,14 @@ public:
     std::size_t GetMemoryFootprintBytes() const override { return 0; }
 
 private:
+    std::vector<std::pair<uint64_t, float>> LimitedHits(int k) const {
+        if (!respect_k_) return search_result_;
+        const auto count = std::min(search_result_.size(), static_cast<size_t>(std::max(0, k)));
+        return {search_result_.begin(), search_result_.begin() + count};
+    }
+    bool respect_k_ = false;
+    std::mutex search_ks_mutex_;
+    std::vector<int> search_ks_;
     std::vector<std::pair<uint64_t, float>> search_result_;
     bool search_throws_ = false;
     std::atomic<bool>* search_hold_ = nullptr;
