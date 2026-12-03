@@ -258,10 +258,13 @@ components:
     QueryFilter:
       type: object
       description: >-
-        Restricts results to documents that match every condition given. Keys other
-        than `tags` and `date_range` are not applied; the response lists them in a
-        `meta.warnings` entry with code `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or
-        date format is rejected with 400 `CX_ERR_BAD_REQUEST`.
+        Restricts results to documents that match every condition given. The filter
+        is applied to the candidates that retrieval returns, not during retrieval, so a
+        selective filter can return fewer than `top_k` results, or none, even when
+        matching documents exist. Keys other than `tags` and `date_range` are not
+        applied; the response lists them in a `meta.warnings` entry with code
+        `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or date format is rejected with 400
+        `CX_ERR_BAD_REQUEST`.
       properties:
         tags:
           type: array
