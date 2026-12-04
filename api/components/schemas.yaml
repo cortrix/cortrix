@@ -336,8 +336,9 @@ components:
             returned. `chunk` runs passage retrieval only. `doc` runs document-level
             retrieval only: documents are matched on their summaries (when the namespace
             has them) and, when enabled, on document-level full-text search; the text
-            returned is the document summary or, without one, its title or source path,
-            never passage text. Any other value is rejected with 400.
+            returned is the document summary or, without one, its title, its source path
+            or, when none of these exists, its internal document id; never passage text.
+            Any other value is rejected with 400.
         include_parent:
           type: boolean
           default: false

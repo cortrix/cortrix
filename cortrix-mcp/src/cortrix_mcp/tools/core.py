@@ -85,7 +85,10 @@ def register(mcp) -> None:
             parent_max_bytes: cap on the section text in one response (default 16384).
             compact: group by document and drop the server's ranking fields (default
                 True); False returns the /query result unchanged.
-            granularity: auto (default), chunk, doc or both.
+            granularity: auto (default), chunk, doc or both. Use chunk when you need
+                several passages from the same document, for example every clause of
+                one kind; doc returns one entry per document (its summary, title or
+                source path), never passage text.
 
         Partial failures return data + structured_data.namespaces_failed (degraded path).
         """
