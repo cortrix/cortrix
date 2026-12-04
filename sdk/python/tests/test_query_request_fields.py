@@ -31,6 +31,7 @@ SCHEMAS = REPO_ROOT / "api" / "components" / "schemas.yaml"
 FIELDS = {
     "route": "complex",
     "rag_fusion": True,
+    "granularity": "chunk",
     "include_parent": True,
     "parent_expand_top_k": 3,
     "parent_max_bytes": 4096,
@@ -41,7 +42,6 @@ FIELDS = {
 # Read by the route, not sent by the SDK.
 READ_NOT_SENT = {
     "namespace": "the deprecated singular field, which the route rejects",
-    "granularity": "not in the specification yet (#183)",
     "crag": "not in the specification yet (#183)",
     "llm_rerank": "not in the specification yet (#183)",
     "llm_rerank_config": "not in the specification yet (#183)",

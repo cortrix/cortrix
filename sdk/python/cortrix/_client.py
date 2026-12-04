@@ -237,6 +237,7 @@ class Cortrix(BaseClient):
         search_config: Optional[Union[SearchConfig, dict[str, Any]]] = None,
         route: Optional[str] = None,
         rag_fusion: Optional[bool] = None,
+        granularity: Optional[str] = None,
         include_parent: Optional[bool] = None,
         parent_expand_top_k: Optional[int] = None,
         parent_max_bytes: Optional[int] = None,
@@ -249,7 +250,8 @@ class Cortrix(BaseClient):
         (all namespaces). ``search_config`` turns individual retrieval routes off
         (a :class:`~cortrix.types.SearchConfig` or a dict, for example
         ``SearchConfig(enable_bm25=False)``). ``route`` (``"auto"``, ``"simple"``,
-        ``"complex"`` or ``"chat"``), ``rag_fusion``, ``include_parent``,
+        ``"complex"`` or ``"chat"``), ``rag_fusion``, ``granularity`` (``"auto"``,
+        ``"chunk"``, ``"doc"`` or ``"both"``), ``include_parent``,
         ``parent_expand_top_k``, ``parent_max_bytes``, ``explain`` and
         ``timeout_ms`` (the query's time budget in milliseconds) are sent unchanged
         when given and left out when not, so the server's defaults apply. Returns a ``QueryResult`` (``results`` + ``meta``).
@@ -264,6 +266,7 @@ class Cortrix(BaseClient):
             search_config=search_config,
             route=route,
             rag_fusion=rag_fusion,
+            granularity=granularity,
             include_parent=include_parent,
             parent_expand_top_k=parent_expand_top_k,
             parent_max_bytes=parent_max_bytes,

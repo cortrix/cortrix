@@ -323,6 +323,22 @@ components:
           type: boolean
           default: false
           description: "F36 RAG-Fusion opt-in (also accepted as ?rag_fusion=true). Off by default until the NS-config resolver lands (D3.5)."
+        granularity:
+          type: string
+          enum: [auto, chunk, doc, both]
+          default: auto
+          description: >-
+            What the query retrieves (also accepted as ?granularity=...; the query
+            parameter wins). Currently `auto` behaves like `both`: passage (chunk) retrieval
+            and document-level retrieval both run, and their results are fused by
+            document, so each document appears once, represented by its best matching
+            chunk when it has one. If one of the two paths fails, the other's results are
+            returned. `chunk` runs passage retrieval only. `doc` runs document-level
+            retrieval only: documents are matched on their summaries (when the namespace
+            has them) and, when enabled, on document-level full-text search; the text
+            returned is the document summary or, without one, its title, its source path
+            or, when none of these exists, its internal document id; never passage text.
+            Any other value is rejected with 400.
         include_parent:
           type: boolean
           default: false

@@ -60,6 +60,7 @@ def register(mcp) -> None:
         parent_expand_top_k: int = PARENT_EXPAND_TOP_K,
         parent_max_bytes: int = PARENT_MAX_BYTES,
         compact: bool = True,
+        granularity: Optional[str] = None,
     ) -> dict:
         """Search the indexed documents and return the best matches, grouped by document.
 
@@ -84,6 +85,10 @@ def register(mcp) -> None:
             parent_max_bytes: cap on the section text in one response (default 16384).
             compact: group by document and drop the server's ranking fields (default
                 True); False returns the /query result unchanged.
+            granularity: auto (default), chunk, doc or both. Use chunk when you need
+                several passages from the same document, for example every clause of
+                one kind; doc returns one entry per document (its summary, title or
+                source path), never passage text.
 
         Partial failures return data + structured_data.namespaces_failed (degraded path).
         """
@@ -92,6 +97,8 @@ def register(mcp) -> None:
         if include_parent:
             body.update(include_parent=True, parent_expand_top_k=parent_expand_top_k,
                         parent_max_bytes=parent_max_bytes)
+        if granularity is not None:
+            body["granularity"] = granularity
         out = request("POST", "/query", json_body=body)
         if compact:
             out["data"] = compact_query_data(out["data"])
