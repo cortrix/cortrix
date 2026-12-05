@@ -100,7 +100,13 @@ reranker:
 # Download model files into models/query-complexity/:
 #   model.onnx + vocab.txt
 #
-# When absent, F39 falls back to heuristic backend (all queries routed as Complex).
+# When absent, the classifier routes with a built-in heuristic: a query of fewer
+# than 12 words with no comparison or multi-hop cue ("compare", "vs", "difference
+# between", "why does", ...) is routed as Simple, anything else as Complex.
+# Simple queries search plain chunks only: they skip the HyPE question and
+# contextualized vector paths written by LLM enrichment (enricher_llm), plus
+# RAG-Fusion query expansion and CRAG. To make LLM enrichment take part in a
+# short query, send route=complex (the "route" body field or ?route=complex).
 # Override via env CORTRIX_QUERY_COMPLEXITY_MODEL_DIR (env wins over yaml).
 # -----------------------------------------------------------------------------
 query_complexity:
