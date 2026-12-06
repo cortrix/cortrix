@@ -193,6 +193,61 @@ TEST(F35ContextualEnricherTest, GeneratePassesCallConfig) {
 
 // ---------- BuildPrompt (default Anthropic + NS override) ----------
 
+TEST(F35ContextualEnricherTest, GenerateNeverFallsBackToReasoningContent) {
+    auto llm = std::make_shared<llm::MockLlmClient>();
+    llm::LlmCallConfig captured;
+    EXPECT_CALL(*llm, Chat(_, _))
+        .WillOnce([&](const std::string&, const llm::LlmCallConfig& c) {
+            captured = c;
+            return OkChat("ctx");
+        });
+    ContextualRetrievalEnricher e(ContextualRetrievalConfig{}, llm, MakeEmbedder());
+    auto r = e.GenerateContextualizedText("chunk", DocMeta(), MakeCtx("chunk"));
+    ASSERT_TRUE(r.ok());
+    EXPECT_FALSE(captured.allow_reasoning_content_fallback);
+    EXPECT_TRUE(captured.thinking_type.empty());  // not a DeepSeek model
+}
+
+TEST(F35ContextualEnricherTest, DeepSeekPrefixCallDisablesThinking) {
+    auto llm = std::make_shared<llm::MockLlmClient>();
+    llm::LlmCallConfig captured;
+    EXPECT_CALL(*llm, Chat(_, _))
+        .WillOnce([&](const std::string&, const llm::LlmCallConfig& c) {
+            captured = c;
+            return OkChat("This chunk is the term clause of a supply agreement.");
+        });
+    ContextualRetrievalConfig cfg;
+    cfg.llm_model = "deepseek-flash";
+    ContextualRetrievalEnricher e(cfg, llm, MakeEmbedder());
+    auto r = e.GenerateContextualizedText("chunk", DocMeta(), MakeCtx("chunk"));
+    ASSERT_TRUE(r.ok());
+    EXPECT_EQ(captured.thinking_type, "disabled");
+    EXPECT_FALSE(captured.allow_reasoning_content_fallback);
+}
+
+TEST(F35ContextualEnricherTest, BlankContentIsLlmFailedAndKeepsOriginalEmbedding) {
+    auto llm = std::make_shared<llm::MockLlmClient>();
+    llm::ChatCompletionResponse blank = OkChat("  \n");
+    blank.finish_reason = "length";
+    blank.reasoning_content_length = 412;
+    EXPECT_CALL(*llm, Chat(_, _)).WillOnce(Return(blank));
+    ContextualRetrievalEnricher e(ContextualRetrievalConfig{}, llm, MakeEmbedder());
+    auto gen = e.GenerateContextualizedText("chunk", DocMeta(), MakeCtx("chunk"));
+    ASSERT_FALSE(gen.ok());
+    EXPECT_NE(gen.status().message().find("CX_ERR_F35_LLM_FAILED"), std::string::npos);
+    EXPECT_NE(gen.status().message().find("finish_reason=length"), std::string::npos);
+}
+
+TEST(F35ContextualEnricherTest, EnrichWithBlankContentDegrades) {
+    auto llm = std::make_shared<llm::MockLlmClient>();
+    EXPECT_CALL(*llm, Chat(_, _)).WillOnce(Return(OkChat("")));
+    ContextualRetrievalEnricher e(ContextualRetrievalConfig{}, llm, MakeEmbedder());
+    auto res = e.Enrich("chunk", DocMeta(), MakeCtx("chunk"));
+    EXPECT_EQ(res.contextualized_status, 2);
+    EXPECT_FALSE(res.contextualized_text.has_value());
+    EXPECT_FALSE(res.contextualized_embedding.has_value());
+}
+
 TEST(F35ContextualEnricherTest, DefaultPromptHasAnthropicStructure) {
     ContextualRetrievalEnricher e(ContextualRetrievalConfig{},
                                   std::make_shared<llm::MockLlmClient>(), MakeEmbedder());
