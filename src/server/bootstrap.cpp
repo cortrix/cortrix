@@ -567,14 +567,16 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             enricher_cfg.max_tokens = std::min(
                 config.enricher_llm.max_tokens, cortrix::spc::kEnricherMaxTokensCap);
         }
-        CORTRIX_LOG_INFO("main",
-                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
-                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
-                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
     } else {
         CORTRIX_LOG_INFO("main", "F03 enricher disabled (enricher_llm not configured)");
     }
     auto enricher = cortrix::spc::CreateEnricher(enricher_cfg);
+    if (config.enricher_llm.IsConfigured() && enricher->Name() == "LlmEnricher") {
+        CORTRIX_LOG_INFO("main",
+                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
+                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
+                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
+    }
 
     // [I1 · GS-2] Enricher chain (F03 → F35 → F38, fail-soft serial). The chain
     // supersedes the single F03 enricher above when it has any available member.
