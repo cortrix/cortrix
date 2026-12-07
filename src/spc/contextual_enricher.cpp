@@ -1,6 +1,7 @@
 #include "cortrix/spc/contextual_enricher.h"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <utility>
 
@@ -14,6 +15,22 @@ namespace cortrix::spc {
 namespace {
 
 using json = nlohmann::json;
+
+/// DeepSeek reasoning models accept a thinking switch. With thinking on, the
+/// small prefix budget is spent in reasoning_content and message.content comes
+/// back empty, so the prefix call turns thinking off (same rule as the LLM
+/// ingest enricher and the document summary generator).
+bool ModelSupportsThinkingControl(std::string model) {
+    std::transform(model.begin(), model.end(), model.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return model.find("deepseek") != std::string::npos;
+}
+
+bool IsBlank(const std::string& s) {
+    return std::all_of(s.begin(), s.end(),
+                       [](unsigned char c) { return std::isspace(c) != 0; });
+}
 
 /// Clamp max_output_tokens to the §6.2 / prompt-injection range [40,200].
 int ClampMaxOutputTokens(int v) {
@@ -169,6 +186,13 @@ Result<std::string> ContextualRetrievalEnricher::GenerateContextualizedText(
     call.temperature = 0.0;                       // §6.1 deterministic
     call.max_tokens = config_.max_output_tokens;  // §6.1 (80 default, 40-200)
     call.timeout_ms = config_.timeout_ms;         // §6.1 10s default, configurable
+    // The prefix must be the model's final answer. Never fall back to
+    // reasoning_content: it holds the model's scratch notes, and embedding them
+    // as the "context" pollutes the contextualized vector.
+    call.allow_reasoning_content_fallback = false;
+    if (ModelSupportsThinkingControl(call.model)) {
+        call.thinking_type = "disabled";
+    }
 
     llm::ChatCompletionResponse resp =
         llm_client_->Chat(BuildPrompt(chunk_text, doc_meta, ctx), call);
@@ -176,6 +200,15 @@ Result<std::string> ContextualRetrievalEnricher::GenerateContextualizedText(
         // §7.3 L3: transport / timeout / rate-limit / network → CX_ERR_F35_LLM_FAILED
         // (transient, retryable; the caller degrades to the original embedding).
         return ContextualStatus(ContextualErrorCode::kLlmFailed, resp.status.message());
+    }
+    if (IsBlank(resp.content)) {
+        // No final answer (for example the budget ran out while reasoning):
+        // degrade like any other LLM failure instead of storing an empty prefix.
+        return ContextualStatus(
+            ContextualErrorCode::kLlmFailed,
+            "empty content (finish_reason=" + resp.finish_reason +
+                ", reasoning_content_length=" +
+                std::to_string(resp.reasoning_content_length) + ")");
     }
 
     // §8 prompt-injection defense: an output longer than guard_chars_per_token x
