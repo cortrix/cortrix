@@ -1,0 +1,52 @@
+title: "[Real Problem]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tell us about work where an AI agent has to find the right passage in a pile of documents: contracts, filings, specifications, reports, records. In the Real Problems series we take one such problem, run it on Cortrix with public data, and publish the numbers and the scripts.
+
+        **Do not post confidential documents, customer data, or personal data.** We only take problems that can be reproduced with public data, or with synthetic data made to look like yours. If we pick your problem, we will share the draft with you before it is published.
+  - type: input
+    id: industry
+    attributes:
+      label: Industry and role
+      description: Where this work happens and who does it today.
+      placeholder: "e.g. M&A due diligence at a law firm; project controls on public infrastructure"
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: What should the agent do?
+      description: The question it is asked, and the answer you expect back. One or two real-looking examples help most.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How is it done today, and where does it get stuck?
+      description: Time spent, things that get missed, tools already tried.
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: Public data that looks like yours
+      description: A public dataset, filing archive, or government portal, with a link and license if you know them. Leave it blank if you do not know of one.
+  - type: dropdown
+    id: credit
+    attributes:
+      label: If we pick your problem, may we credit you?
+      options:
+        - Yes, by my GitHub username
+        - Yes, by name and company (I will share them privately)
+        - No, keep me anonymous
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you post
+      options:
+        - label: This post contains no confidential documents, customer data, or personal data.
+          required: true
