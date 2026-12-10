@@ -139,7 +139,7 @@ std::string HfTokenizer::Normalize(const std::string& text) const {
     std::string s = text;
     for (const auto& step : normalizers_) {
         switch (step.kind) {
-            case NormalizerStep::Kind::kPrecompiled: s = ApplyPrecompiled(s); break;
+            case NormalizerStep::Kind::kPrecompiled: s = ApplyPrecompiled(s, step); break;
             case NormalizerStep::Kind::kStrip: s = ApplyStrip(s, step.strip_left, step.strip_right); break;
             case NormalizerStep::Kind::kReplace: s = ApplyReplace(s, step); break;
         }
@@ -147,9 +147,11 @@ std::string HfTokenizer::Normalize(const std::string& text) const {
     return s;
 }
 
-std::string HfTokenizer::ApplyPrecompiled(const std::string& text) const {
-    if (charsmap_trie_.empty()) return text;
-    const size_t units = charsmap_trie_.size();
+std::string HfTokenizer::ApplyPrecompiled(const std::string& text, const NormalizerStep& step) {
+    const std::vector<uint32_t>& trie = step.trie;
+    const std::string& normalized = step.normalized;
+    if (trie.empty()) return text;
+    const size_t units = trie.size();
     std::string out;
     out.reserve(text.size());
     size_t i = 0;
@@ -159,23 +161,23 @@ std::string HfTokenizer::ApplyPrecompiled(const std::string& text) const {
         // Normalizer::NormalizePrefix). Keys are whole UTF-8 sequences.
         size_t match_len = 0;
         uint32_t value = 0;
-        size_t node = UnitOffset(charsmap_trie_[0]);
+        size_t node = UnitOffset(trie[0]);
         for (size_t k = i; k < n; ++k) {
             const uint8_t c = static_cast<uint8_t>(text[k]);
             node ^= c;
             if (node >= units) break;
-            const uint32_t unit = charsmap_trie_[node];
+            const uint32_t unit = trie[node];
             if (UnitLabel(unit) != c) break;
             node ^= UnitOffset(unit);
             if (node >= units) break;
             if (UnitHasLeaf(unit)) {
                 match_len = k - i + 1;
-                value = UnitValue(charsmap_trie_[node]);
+                value = UnitValue(trie[node]);
             }
         }
-        if (match_len > 0 && value < charsmap_normalized_.size()) {
-            const char* p = charsmap_normalized_.data() + value;
-            const size_t max_len = charsmap_normalized_.size() - value;
+        if (match_len > 0 && value < normalized.size()) {
+            const char* p = normalized.data() + value;
+            const size_t max_len = normalized.size() - value;
             out.append(p, strnlen(p, max_len));
             i += match_len;
             continue;
@@ -186,6 +188,45 @@ std::string HfTokenizer::ApplyPrecompiled(const std::string& text) const {
         i += len;
     }
     return out;
+}
+
+Status HfTokenizer::ValidateCharsmap(const std::vector<uint32_t>& trie,
+                                     const std::string& normalized) {
+    // Walk every node reachable from the root the same way ApplyPrecompiled
+    // does (child for byte c at base ^ c when its label is c; leaf value at
+    // base when the node has a leaf) and check each leaf's replacement.
+    const size_t units = trie.size();
+    std::vector<bool> visited(units, false);
+    std::vector<size_t> stack{0};
+    visited[0] = true;
+    while (!stack.empty()) {
+        const size_t pos = stack.back();
+        stack.pop_back();
+        const uint32_t unit = trie[pos];
+        const size_t base = pos ^ UnitOffset(unit);
+        if (base >= units) {
+            if (UnitHasLeaf(unit)) {
+                return Status::Internal("tokenizer.json precompiled_charsmap has a leaf outside the trie");
+            }
+            continue;  // no child can be inside the array either
+        }
+        if (UnitHasLeaf(unit) && pos != 0) {
+            const uint32_t value = UnitValue(trie[base]);
+            if (value >= normalized.size() ||
+                std::memchr(normalized.data() + value, '\0', normalized.size() - value) == nullptr) {
+                return Status::Internal(
+                    "tokenizer.json precompiled_charsmap points outside its replacement strings");
+            }
+        }
+        for (uint32_t c = 1; c < 256; ++c) {
+            const size_t child = base ^ c;
+            if (child >= units || visited[child]) continue;
+            if (UnitLabel(trie[child]) != c) continue;
+            visited[child] = true;
+            stack.push_back(child);
+        }
+    }
+    return Status::Ok();
 }
 
 std::string HfTokenizer::ApplyStrip(const std::string& text, bool left, bool right) {
@@ -564,8 +605,6 @@ Status HfTokenizer::Load(const std::string& tokenizer_json_path) {
     // a malformed Precompiled map fails the load instead of silently encoding
     // un-normalized text.
     normalizers_.clear();
-    charsmap_trie_.clear();
-    charsmap_normalized_.clear();
     if (j.contains("normalizer") && j["normalizer"].is_object()) {
         std::function<Status(const nlohmann::json&)> add_step =
             [&](const nlohmann::json& node) -> Status {
@@ -606,14 +645,16 @@ Status HfTokenizer::Load(const std::string& tokenizer_json_path) {
                     return Status::Internal(
                         "tokenizer.json precompiled_charsmap has an invalid trie size");
                 }
-                charsmap_trie_.resize(trie_bytes / 4);
-                for (size_t k = 0; k < charsmap_trie_.size(); ++k) {
-                    charsmap_trie_[k] = le32(4 + 4 * k);
-                }
-                charsmap_normalized_ = blob.substr(4 + trie_bytes);
                 NormalizerStep step;
                 step.kind = NormalizerStep::Kind::kPrecompiled;
-                normalizers_.push_back(step);
+                step.trie.resize(trie_bytes / 4);
+                for (size_t k = 0; k < step.trie.size(); ++k) {
+                    step.trie[k] = le32(4 + 4 * k);
+                }
+                step.normalized = blob.substr(4 + trie_bytes);
+                Status valid = ValidateCharsmap(step.trie, step.normalized);
+                if (!valid.ok()) return valid;
+                normalizers_.push_back(std::move(step));
                 return Status::Ok();
             }
             if (type == "Strip") {

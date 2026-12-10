@@ -657,7 +657,7 @@ std::string Base64Encode(const std::string& in) {
 // leaf values are offsets into a block of NUL-terminated replacements, with
 // the array size in bytes in front, base64-encoded. Each trie node's children
 // get their own 256-unit block, which keeps the builder simple.
-std::string BuildCharsmapBase64(
+std::string BuildCharsmapBlob(
     const std::vector<std::pair<std::string, std::string>>& pairs) {
     struct Node {
         std::map<uint8_t, int> kids;
@@ -713,7 +713,12 @@ std::string BuildCharsmapBase64(
     put32(static_cast<uint32_t>(units.size() * 4));
     for (uint32_t u : units) put32(u);
     blob += normalized;
-    return Base64Encode(blob);
+    return blob;
+}
+
+std::string BuildCharsmapBase64(
+    const std::vector<std::pair<std::string, std::string>>& pairs) {
+    return Base64Encode(BuildCharsmapBlob(pairs));
 }
 
 // The minimal Unigram fixture plus extra vocab pieces and a normalizer node.
@@ -808,6 +813,57 @@ TEST_F(HfTokenizerTest, Load_RejectsMalformedPrecompiledCharsmap) {
             {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(blob)}});
         HfTokenizer tok;
         EXPECT_FALSE(tok.Load(path).ok());
+    }
+}
+
+TEST_F(HfTokenizerTest, Normalize_SequentialPrecompiledStepsCompose) {
+    // Each Precompiled step keeps its own map: A -> B, then B -> C.
+    nlohmann::json seq = {{"type", "Sequence"},
+                          {"normalizers", {PrecompiledNode({{"A", "B"}}),
+                                           PrecompiledNode({{"B", "C"}})}}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), seq);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("AB"), "CC");
+    EXPECT_EQ(tok.Normalize("xAy"), "xCy");
+}
+
+TEST_F(HfTokenizerTest, Normalize_NestedSequencePrecompiledStepsCompose) {
+    nlohmann::json inner = {{"type", "Sequence"}, {"normalizers", {PrecompiledNode({{"A", "B"}})}}};
+    nlohmann::json seq = {{"type", "Sequence"},
+                          {"normalizers", {inner, PrecompiledNode({{"B", "C"}})}}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), seq);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("A"), "C");
+}
+
+TEST_F(HfTokenizerTest, Load_RejectsCharsmapWithoutItsReplacementStrings) {
+    const std::string blob = BuildCharsmapBlob({{"\xef\xbc\x8c", ","}, {"\xef\xbc\x91", "1"}});
+    uint32_t trie_bytes = 0;
+    for (int k = 3; k >= 0; --k) trie_bytes = (trie_bytes << 8) | static_cast<uint8_t>(blob[k]);
+    {
+        // The trie is intact but the replacement block is gone.
+        const std::string cut = blob.substr(0, 4 + trie_bytes);
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(cut)}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // The last replacement lost its NUL terminator.
+        const std::string cut = blob.substr(0, blob.size() - 1);
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(cut)}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // Control: the untouched blob loads.
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(blob)}});
+        HfTokenizer tok;
+        EXPECT_TRUE(tok.Load(path).ok());
     }
 }
 

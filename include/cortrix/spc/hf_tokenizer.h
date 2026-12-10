@@ -51,15 +51,19 @@ private:
         bool pattern_is_regex = false;  // Replace
         int min_space_run = 0;          // Replace: >0 when the regex is " {N,}"
         std::string content;            // Replace: replacement text
+        // Precompiled: this step's own SentencePiece character map = a darts-clone
+        // double-array trie over UTF-8 byte sequences whose leaf values are offsets
+        // into a block of NUL-terminated replacement strings.
+        std::vector<uint32_t> trie;
+        std::string normalized;
     };
     std::vector<NormalizerStep> normalizers_;
-    // Precompiled: SentencePiece character map = a darts-clone double-array trie
-    // over UTF-8 byte sequences whose values are offsets into a block of
-    // NUL-terminated replacement strings.
-    std::vector<uint32_t> charsmap_trie_;
-    std::string charsmap_normalized_;
 
-    std::string ApplyPrecompiled(const std::string& text) const;
+    static std::string ApplyPrecompiled(const std::string& text, const NormalizerStep& step);
+    /// Checks that every leaf reachable from the trie root points inside the
+    /// replacement block at a NUL-terminated string.
+    static Status ValidateCharsmap(const std::vector<uint32_t>& trie,
+                                   const std::string& normalized);
     static std::string ApplyStrip(const std::string& text, bool left, bool right);
     static std::string ApplyReplace(const std::string& text, const NormalizerStep& step);
 
