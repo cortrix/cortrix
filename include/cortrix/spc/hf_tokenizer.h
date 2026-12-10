@@ -32,8 +32,36 @@ public:
 
     bool loaded() const { return loaded_; }
 
+    /// Apply the tokenizer.json `normalizer` chain (Precompiled / Strip / Replace,
+    /// possibly nested in a Sequence) to `text`. Encode() runs this before the
+    /// pre-tokenizer; it is public so the normalization can be checked on its own.
+    /// Returns `text` unchanged when the file defines no supported normalizer.
+    std::string Normalize(const std::string& text) const;
+
 private:
     bool loaded_ = false;
+
+    // --- Normalizer (tokenizer.json "normalizer", applied in order) ---
+    struct NormalizerStep {
+        enum class Kind { kPrecompiled, kStrip, kReplace };
+        Kind kind = Kind::kPrecompiled;
+        bool strip_left = false;        // Strip
+        bool strip_right = false;       // Strip
+        std::string pattern;            // Replace: literal text, or regex source
+        bool pattern_is_regex = false;  // Replace
+        int min_space_run = 0;          // Replace: >0 when the regex is " {N,}"
+        std::string content;            // Replace: replacement text
+    };
+    std::vector<NormalizerStep> normalizers_;
+    // Precompiled: SentencePiece character map = a darts-clone double-array trie
+    // over UTF-8 byte sequences whose values are offsets into a block of
+    // NUL-terminated replacement strings.
+    std::vector<uint32_t> charsmap_trie_;
+    std::string charsmap_normalized_;
+
+    std::string ApplyPrecompiled(const std::string& text) const;
+    static std::string ApplyStrip(const std::string& text, bool left, bool right);
+    static std::string ApplyReplace(const std::string& text, const NormalizerStep& step);
 
     enum class ModelType { kBPE, kUnigram };
     ModelType model_type_ = ModelType::kBPE;
@@ -44,8 +72,12 @@ private:
     std::unordered_map<std::string, int> vocab_;
 
     // --- Unigram-specific ---
-    // Token scores (log probabilities) for Viterbi decoding
-    std::unordered_map<std::string, float> vocab_scores_;
+    // Token scores (log probabilities) for Viterbi decoding. Kept in double, as
+    // Hugging Face tokenizers does, so equal-score segmentations break the same way.
+    std::unordered_map<std::string, double> vocab_scores_;
+    // Score of an unknown-character piece: lowest vocab score minus 10, the
+    // penalty SentencePiece and Hugging Face tokenizers use.
+    double unk_score_ = -100.0;
 
     // --- BPE-specific ---
     // BPE merge ranks: (token_a, token_b) -> priority rank (lower = merge first)

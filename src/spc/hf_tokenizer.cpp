@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstring>
+#include <functional>
+#include <regex>
 #include <spdlog/spdlog.h>
 
 namespace cortrix {
@@ -49,6 +52,202 @@ int HfTokenizer::Utf8CharLen(uint8_t first_byte) {
     if (first_byte < 0xE0) return 2;
     if (first_byte < 0xF0) return 3;
     return 4;
+}
+
+namespace {
+
+// Standard base64 (RFC 4648) decoder for the Precompiled character map. Skips
+// whitespace, stops at '='. Returns false on any other character.
+bool Base64Decode(const std::string& in, std::string* out) {
+    out->clear();
+    out->reserve(in.size() / 4 * 3);
+    uint32_t buf = 0;
+    int bits = 0;
+    for (char ch : in) {
+        int v;
+        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+        else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+        else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+        else if (ch == '+') v = 62;
+        else if (ch == '/') v = 63;
+        else if (ch == '=') break;
+        else if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') continue;
+        else return false;
+        buf = (buf << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out->push_back(static_cast<char>((buf >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
+// darts-clone double-array unit layout (as written by SentencePiece's
+// normalizer builder and read by its Normalizer and by Hugging Face tokenizers).
+inline bool UnitHasLeaf(uint32_t u) { return ((u >> 8) & 1u) == 1u; }
+inline uint32_t UnitValue(uint32_t u) { return u & 0x7FFFFFFFu; }
+inline uint32_t UnitLabel(uint32_t u) { return u & (0x80000000u | 0xFFu); }
+inline uint32_t UnitOffset(uint32_t u) { return (u >> 10) << ((u & (1u << 9)) >> 6); }
+
+// Byte length of the Unicode whitespace character at text[pos], or 0. Covers
+// the White_Space property (what Rust's char::is_whitespace and so the Strip
+// normalizer use).
+size_t WhitespaceLenAt(const std::string& text, size_t pos) {
+    const auto b = [&](size_t k) { return static_cast<uint8_t>(text[pos + k]); };
+    const size_t left = text.size() - pos;
+    const uint8_t c = b(0);
+    if (c == ' ' || (c >= 0x09 && c <= 0x0D)) return 1;
+    if (left >= 2 && c == 0xC2 && (b(1) == 0x85 || b(1) == 0xA0)) return 2;  // U+0085, U+00A0
+    if (left >= 3) {
+        const uint8_t c1 = b(1), c2 = b(2);
+        if (c == 0xE1 && c1 == 0x9A && c2 == 0x80) return 3;                // U+1680
+        if (c == 0xE2 && c1 == 0x80 && (c2 <= 0x8A || c2 == 0xA8 || c2 == 0xA9 || c2 == 0xAF))
+            return 3;                                                       // U+2000-200A, 2028, 2029, 202F
+        if (c == 0xE2 && c1 == 0x81 && c2 == 0x9F) return 3;                // U+205F
+        if (c == 0xE3 && c1 == 0x80 && c2 == 0x80) return 3;                // U+3000
+    }
+    return 0;
+}
+
+// Byte length of the Unicode whitespace character that ends at text[end-1], or 0.
+size_t WhitespaceLenBefore(const std::string& text, size_t end) {
+    for (size_t len = 1; len <= 3 && len <= end; ++len) {
+        if (WhitespaceLenAt(text, end - len) == len) return len;
+    }
+    return 0;
+}
+
+// Parses " {N,}" (the regex Hugging Face tokenizers ship for collapsing space
+// runs) and returns N, or 0 when the pattern has another shape.
+int ParseSpaceRunRegex(const std::string& re) {
+    if (re.size() < 5 || re[0] != ' ' || re[1] != '{' || re.substr(re.size() - 2) != ",}")
+        return 0;
+    const std::string digits = re.substr(2, re.size() - 4);
+    if (digits.empty() || digits.size() > 3) return 0;
+    for (char ch : digits) if (ch < '0' || ch > '9') return 0;
+    return std::stoi(digits);
+}
+
+}  // namespace
+
+// ================================================================
+// Normalizer (tokenizer.json "normalizer")
+// ================================================================
+
+std::string HfTokenizer::Normalize(const std::string& text) const {
+    std::string s = text;
+    for (const auto& step : normalizers_) {
+        switch (step.kind) {
+            case NormalizerStep::Kind::kPrecompiled: s = ApplyPrecompiled(s); break;
+            case NormalizerStep::Kind::kStrip: s = ApplyStrip(s, step.strip_left, step.strip_right); break;
+            case NormalizerStep::Kind::kReplace: s = ApplyReplace(s, step); break;
+        }
+    }
+    return s;
+}
+
+std::string HfTokenizer::ApplyPrecompiled(const std::string& text) const {
+    if (charsmap_trie_.empty()) return text;
+    const size_t units = charsmap_trie_.size();
+    std::string out;
+    out.reserve(text.size());
+    size_t i = 0;
+    const size_t n = text.size();
+    while (i < n) {
+        // Longest key of the trie that is a prefix of text[i..] (SentencePiece's
+        // Normalizer::NormalizePrefix). Keys are whole UTF-8 sequences.
+        size_t match_len = 0;
+        uint32_t value = 0;
+        size_t node = UnitOffset(charsmap_trie_[0]);
+        for (size_t k = i; k < n; ++k) {
+            const uint8_t c = static_cast<uint8_t>(text[k]);
+            node ^= c;
+            if (node >= units) break;
+            const uint32_t unit = charsmap_trie_[node];
+            if (UnitLabel(unit) != c) break;
+            node ^= UnitOffset(unit);
+            if (node >= units) break;
+            if (UnitHasLeaf(unit)) {
+                match_len = k - i + 1;
+                value = UnitValue(charsmap_trie_[node]);
+            }
+        }
+        if (match_len > 0 && value < charsmap_normalized_.size()) {
+            const char* p = charsmap_normalized_.data() + value;
+            const size_t max_len = charsmap_normalized_.size() - value;
+            out.append(p, strnlen(p, max_len));
+            i += match_len;
+            continue;
+        }
+        size_t len = static_cast<size_t>(Utf8CharLen(static_cast<uint8_t>(text[i])));
+        if (i + len > n) len = 1;
+        out.append(text, i, len);
+        i += len;
+    }
+    return out;
+}
+
+std::string HfTokenizer::ApplyStrip(const std::string& text, bool left, bool right) {
+    size_t begin = 0;
+    size_t end = text.size();
+    if (left) {
+        while (begin < end) {
+            const size_t w = WhitespaceLenAt(text, begin);
+            if (w == 0) break;
+            begin += w;
+        }
+    }
+    if (right) {
+        while (end > begin) {
+            const size_t w = WhitespaceLenBefore(text, end);
+            if (w == 0) break;
+            end -= w;
+        }
+    }
+    return text.substr(begin, end - begin);
+}
+
+std::string HfTokenizer::ApplyReplace(const std::string& text, const NormalizerStep& step) {
+    if (step.min_space_run > 0) {
+        std::string out;
+        out.reserve(text.size());
+        size_t i = 0;
+        while (i < text.size()) {
+            if (text[i] != ' ') { out.push_back(text[i++]); continue; }
+            size_t j = i;
+            while (j < text.size() && text[j] == ' ') ++j;
+            if (static_cast<int>(j - i) >= step.min_space_run) out += step.content;
+            else out.append(text, i, j - i);
+            i = j;
+        }
+        return out;
+    }
+    if (step.pattern.empty()) return text;
+    if (!step.pattern_is_regex) {
+        std::string out;
+        size_t pos = 0;
+        while (true) {
+            const size_t hit = text.find(step.pattern, pos);
+            if (hit == std::string::npos) break;
+            out.append(text, pos, hit - pos);
+            out += step.content;
+            pos = hit + step.pattern.size();
+        }
+        out.append(text, pos, std::string::npos);
+        return out;
+    }
+    try {
+        // The replacement is literal text; '$' is special in the ECMAScript format.
+        std::string literal;
+        for (char ch : step.content) {
+            if (ch == '$') literal += "$$";
+            else literal.push_back(ch);
+        }
+        return std::regex_replace(text, std::regex(step.pattern), literal);
+    } catch (const std::regex_error&) {
+        return text;  // rejected at load time; kept as a no-op for safety
+    }
 }
 
 // ================================================================
@@ -158,19 +357,23 @@ std::vector<std::string> HfTokenizer::BpeWord(const std::string& word) const {
 // ================================================================
 
 std::string HfTokenizer::UnigramPreProcess(const std::string& text) const {
-    // Metaspace pre-tokenizer: replace spaces with ▁ and optionally add prefix
-    std::string result;
-    if (add_prefix_space_) {
-        result = replacement_;
-    }
+    // Metaspace pre-tokenizer: replace spaces with the replacement (U+2581) and,
+    // with add_prefix_space, prepend one unless the text already starts with it
+    // (so a leading space does not become two).
+    std::string body;
+    body.reserve(text.size() + replacement_.size());
     for (char c : text) {
         if (c == ' ') {
-            result += replacement_;
+            body += replacement_;
         } else {
-            result += c;
+            body += c;
         }
     }
-    return result;
+    if (body.empty()) return body;  // empty input encodes to just <s> </s>
+    if (add_prefix_space_ && body.compare(0, replacement_.size(), replacement_) != 0) {
+        return replacement_ + body;
+    }
+    return body;
 }
 
 std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const {
@@ -179,13 +382,13 @@ std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const 
     int n = static_cast<int>(processed.size());
     if (n == 0) return {};
 
-    const float kNegInf = -1e30f;
+    const double kNegInf = -1e300;
 
     // best_score[i] = best cumulative log-prob to reach position i
     // best_prev[i] = the start position of the token that ends at i
-    std::vector<float> best_score(n + 1, kNegInf);
+    std::vector<double> best_score(n + 1, kNegInf);
     std::vector<int> best_prev(n + 1, -1);
-    best_score[0] = 0.0f;
+    best_score[0] = 0.0;
 
     // For each position, try all possible tokens starting here
     for (int i = 0; i < n; i++) {
@@ -194,6 +397,8 @@ std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const 
         // Try substrings of increasing length from position i
         // Limit max token length to avoid O(n^2) in extreme cases
         int max_token_len = std::min(n - i, 128);  // Most tokens are < 128 bytes
+        int char_len = Utf8CharLen(static_cast<uint8_t>(processed[i]));
+        bool has_single_char_token = false;
 
         for (int len = 1; len <= max_token_len; len++) {
             // Only try substrings that end on UTF-8 character boundaries
@@ -209,7 +414,8 @@ std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const 
                 std::string token = processed.substr(i, len);
                 auto it = vocab_scores_.find(token);
                 if (it != vocab_scores_.end()) {
-                    float new_score = best_score[i] + it->second;
+                    if (len == char_len) has_single_char_token = true;
+                    double new_score = best_score[i] + it->second;
                     if (new_score > best_score[end]) {
                         best_score[end] = new_score;
                         best_prev[end] = i;
@@ -218,10 +424,12 @@ std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const 
             }
         }
 
-        // Fallback: if no token matches from this position, use single byte/char as UNK
-        int char_len = Utf8CharLen(static_cast<uint8_t>(processed[i]));
-        if (i + char_len <= n) {
-            float unk_score = best_score[i] + (-100.0f);  // Heavy penalty for UNK
+        // Unknown character: only when no vocab token is exactly this one
+        // character (as SentencePiece and Hugging Face tokenizers do), scored at
+        // the lowest vocab score minus 10.
+        if (char_len > n - i) char_len = 1;
+        if (!has_single_char_token) {
+            double unk_score = best_score[i] + unk_score_;
             if (unk_score > best_score[i + char_len]) {
                 best_score[i + char_len] = unk_score;
                 best_prev[i + char_len] = i;
@@ -243,15 +451,19 @@ std::vector<int> HfTokenizer::UnigramEncode(const std::string& processed) const 
     }
     std::reverse(tokens.begin(), tokens.end());
 
-    // Convert to token IDs
+    // Convert to token IDs. Consecutive unknown characters become one <unk>
+    // (fuse_unk, the Hugging Face Unigram default).
     std::vector<int> ids;
     ids.reserve(tokens.size());
+    bool prev_unknown = false;
     for (const auto& tok : tokens) {
         auto it = vocab_.find(tok);
         if (it != vocab_.end()) {
             ids.push_back(it->second);
+            prev_unknown = false;
         } else {
-            ids.push_back(unk_id_);
+            if (!prev_unknown) ids.push_back(unk_id_);
+            prev_unknown = true;
         }
     }
     return ids;
@@ -291,14 +503,19 @@ Status HfTokenizer::Load(const std::string& tokenizer_json_path) {
 
         // Vocab is array of [token_string, score] pairs
         int id = 0;
+        double min_score = 0.0;
         for (const auto& entry : model["vocab"]) {
             if (!entry.is_array() || entry.size() < 2) continue;
             std::string token = entry[0].get<std::string>();
-            float score = entry[1].get<float>();
+            double score = entry[1].get<double>();
             vocab_[token] = id;
             vocab_scores_[token] = score;
+            if (id == 0 || score < min_score) min_score = score;
             id++;
         }
+        // kUnkPenalty: 10 below the lowest piece score (SentencePiece and
+        // Hugging Face tokenizers).
+        unk_score_ = min_score - 10.0;
 
         spdlog::info("Loaded Unigram tokenizer: {} tokens", vocab_.size());
 
@@ -342,6 +559,108 @@ Status HfTokenizer::Load(const std::string& tokenizer_json_path) {
         }
     }
 
+    // Load the normalizer chain; EncodeInternal applies it before the
+    // pre-tokenizer. Unsupported normalizer types are skipped with a warning;
+    // a malformed Precompiled map fails the load instead of silently encoding
+    // un-normalized text.
+    normalizers_.clear();
+    charsmap_trie_.clear();
+    charsmap_normalized_.clear();
+    if (j.contains("normalizer") && j["normalizer"].is_object()) {
+        std::function<Status(const nlohmann::json&)> add_step =
+            [&](const nlohmann::json& node) -> Status {
+            const std::string type = node.value("type", "");
+            if (type == "Sequence") {
+                if (!node.contains("normalizers") || !node["normalizers"].is_array()) {
+                    return Status::Internal(
+                        "tokenizer.json Sequence normalizer has no 'normalizers' array");
+                }
+                for (const auto& child : node["normalizers"]) {
+                    if (!child.is_object()) continue;
+                    Status s = add_step(child);
+                    if (!s.ok()) return s;
+                }
+                return Status::Ok();
+            }
+            if (type == "Precompiled") {
+                const auto it = node.find("precompiled_charsmap");
+                if (it == node.end() || it->is_null()) return Status::Ok();  // empty map
+                if (!it->is_string()) {
+                    return Status::Internal(
+                        "tokenizer.json precompiled_charsmap must be a base64 string");
+                }
+                std::string blob;
+                if (!Base64Decode(it->get<std::string>(), &blob) || blob.size() < 4) {
+                    return Status::Internal(
+                        "tokenizer.json precompiled_charsmap is not valid base64");
+                }
+                const auto le32 = [&blob](size_t off) {
+                    return static_cast<uint32_t>(static_cast<uint8_t>(blob[off])) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(blob[off + 1])) << 8) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(blob[off + 2])) << 16) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(blob[off + 3])) << 24);
+                };
+                const uint32_t trie_bytes = le32(0);
+                if (trie_bytes == 0 || trie_bytes % 4 != 0 ||
+                    static_cast<size_t>(trie_bytes) > blob.size() - 4) {
+                    return Status::Internal(
+                        "tokenizer.json precompiled_charsmap has an invalid trie size");
+                }
+                charsmap_trie_.resize(trie_bytes / 4);
+                for (size_t k = 0; k < charsmap_trie_.size(); ++k) {
+                    charsmap_trie_[k] = le32(4 + 4 * k);
+                }
+                charsmap_normalized_ = blob.substr(4 + trie_bytes);
+                NormalizerStep step;
+                step.kind = NormalizerStep::Kind::kPrecompiled;
+                normalizers_.push_back(step);
+                return Status::Ok();
+            }
+            if (type == "Strip") {
+                NormalizerStep step;
+                step.kind = NormalizerStep::Kind::kStrip;
+                step.strip_left = node.value("strip_left", false);
+                step.strip_right = node.value("strip_right", false);
+                normalizers_.push_back(step);
+                return Status::Ok();
+            }
+            if (type == "Replace") {
+                NormalizerStep step;
+                step.kind = NormalizerStep::Kind::kReplace;
+                step.content = node.value("content", std::string());
+                const auto pit = node.find("pattern");
+                if (pit != node.end() && pit->is_object() && pit->contains("String") &&
+                    (*pit)["String"].is_string()) {
+                    step.pattern = (*pit)["String"].get<std::string>();
+                } else if (pit != node.end() && pit->is_object() && pit->contains("Regex") &&
+                           (*pit)["Regex"].is_string()) {
+                    step.pattern = (*pit)["Regex"].get<std::string>();
+                    step.pattern_is_regex = true;
+                    step.min_space_run = ParseSpaceRunRegex(step.pattern);
+                    if (step.min_space_run == 0) {
+                        try {
+                            std::regex probe(step.pattern);
+                        } catch (const std::regex_error&) {
+                            spdlog::warn("tokenizer.json Replace regex '{}' is not supported "
+                                         "and is skipped", step.pattern);
+                            return Status::Ok();
+                        }
+                    }
+                } else {
+                    return Status::Internal(
+                        "tokenizer.json Replace normalizer has no String or Regex pattern");
+                }
+                normalizers_.push_back(step);
+                return Status::Ok();
+            }
+            spdlog::warn("tokenizer.json normalizer type '{}' is not supported and is skipped",
+                         type);
+            return Status::Ok();
+        };
+        Status ns = add_step(j["normalizer"]);
+        if (!ns.ok()) return ns;
+    }
+
     // Load special token IDs from added_tokens
     if (j.contains("added_tokens")) {
         for (const auto& tok : j["added_tokens"]) {
@@ -383,16 +702,20 @@ Status HfTokenizer::EncodeInternal(const std::string& text,
     std::vector<int64_t> ids;
     ids.push_back(cls_id_);  // <s>
 
+    // tokenizer.json normalizer (e.g. the SentencePiece character map that folds
+    // full-width forms and turns newlines and tabs into spaces) runs first.
+    const std::string normalized = Normalize(text);
+
     if (model_type_ == ModelType::kUnigram) {
         // Unigram encoding
-        std::string processed = UnigramPreProcess(text);
+        std::string processed = UnigramPreProcess(normalized);
         auto token_ids = UnigramEncode(processed);
         for (int tid : token_ids) {
             ids.push_back(static_cast<int64_t>(tid));
         }
     } else {
         // BPE encoding
-        auto words = BpePreTokenize(text);
+        auto words = BpePreTokenize(normalized);
         for (const auto& word : words) {
             auto bpe_tokens = BpeWord(word);
             for (const auto& tok : bpe_tokens) {
