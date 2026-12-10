@@ -867,6 +867,71 @@ TEST_F(HfTokenizerTest, Load_RejectsCharsmapWithoutItsReplacementStrings) {
     }
 }
 
+// Raw Precompiled blob from explicit trie units and a replacement block.
+std::string RawCharsmapBlob(const std::vector<uint32_t>& units, const std::string& normalized) {
+    std::string blob;
+    const auto put32 = [&blob](uint32_t v) {
+        for (int k = 0; k < 4; ++k) blob.push_back(static_cast<char>((v >> (8 * k)) & 0xFF));
+    };
+    put32(static_cast<uint32_t>(units.size() * 4));
+    for (uint32_t u : units) put32(u);
+    return blob + normalized;
+}
+
+TEST_F(HfTokenizerTest, Load_ValidatesLeavesBehindARootBasePastTheArray) {
+    // 300 units. The root's base is 320 (past the array), yet the child for 'A'
+    // is 320 ^ 65 = 257, inside it; that child has a leaf whose value (unit 1)
+    // is replacement offset 0.
+    std::vector<uint32_t> units(300, 0);
+    units[0] = 0x50000;       // root: offset 320
+    units[257] = 0x40141;     // label 'A', has_leaf, offset 256 -> base 1
+    units[1] = 0x80000000u;   // leaf value 0
+    {
+        // No replacement strings: must be rejected, not silently ignored.
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, ""))}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // Same layout with a replacement block: loads, and 'A' maps to "x".
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        ASSERT_TRUE(tok.Load(path).ok());
+        EXPECT_EQ(tok.Normalize("BAB"), "BxB");
+    }
+}
+
+TEST_F(HfTokenizerTest, Load_ValidatesTheRootUnitWhenItIsReachedAsAChild) {
+    // The root's base is 65, so the child for 'A' is unit 65 ^ 65 = 0: the root
+    // unit itself, which here carries label 'A' and a leaf (value at unit 65).
+    std::vector<uint32_t> units(70, 0);
+    units[0] = (65u << 10) | (1u << 8) | 0x41u;  // offset 65, has_leaf, label 'A'
+    units[65] = 0x80000000u | 5u;                // leaf value 5
+    {
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());  // offset 5 is past the 2-byte block
+    }
+    {
+        units[65] = 0x80000000u;  // value 0 -> "x"
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        ASSERT_TRUE(tok.Load(path).ok());
+        EXPECT_EQ(tok.Normalize("AbA"), "xbx");
+    }
+}
+
 TEST_F(HfTokenizerTest, Load_SkipsUnsupportedNormalizerType) {
     std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), {{"type", "Lowercase"}});
     HfTokenizer tok;

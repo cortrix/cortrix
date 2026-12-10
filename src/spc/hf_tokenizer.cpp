@@ -159,20 +159,23 @@ std::string HfTokenizer::ApplyPrecompiled(const std::string& text, const Normali
     while (i < n) {
         // Longest key of the trie that is a prefix of text[i..] (SentencePiece's
         // Normalizer::NormalizePrefix). Keys are whole UTF-8 sequences.
+        // Same walk as ValidateCharsmap: the child for byte c of a node whose
+        // base is b sits at b ^ c (b itself may lie past the array); a node with
+        // a leaf keeps its value at its base.
         size_t match_len = 0;
         uint32_t value = 0;
-        size_t node = UnitOffset(trie[0]);
+        size_t base = UnitOffset(trie[0]);
         for (size_t k = i; k < n; ++k) {
             const uint8_t c = static_cast<uint8_t>(text[k]);
-            node ^= c;
-            if (node >= units) break;
-            const uint32_t unit = trie[node];
+            const size_t child = base ^ c;
+            if (child >= units) break;
+            const uint32_t unit = trie[child];
             if (UnitLabel(unit) != c) break;
-            node ^= UnitOffset(unit);
-            if (node >= units) break;
+            base = child ^ UnitOffset(unit);
             if (UnitHasLeaf(unit)) {
+                if (base >= units) break;  // rejected by ValidateCharsmap at load
                 match_len = k - i + 1;
-                value = UnitValue(trie[node]);
+                value = UnitValue(trie[base]);
             }
         }
         if (match_len > 0 && value < normalized.size()) {
@@ -192,25 +195,36 @@ std::string HfTokenizer::ApplyPrecompiled(const std::string& text, const Normali
 
 Status HfTokenizer::ValidateCharsmap(const std::vector<uint32_t>& trie,
                                      const std::string& normalized) {
-    // Walk every node reachable from the root the same way ApplyPrecompiled
-    // does (child for byte c at base ^ c when its label is c; leaf value at
-    // base when the node has a leaf) and check each leaf's replacement.
+    // Walk every node reachable from the root exactly as ApplyPrecompiled does
+    // (the child for byte c sits at base ^ c when its label is c, even when the
+    // base itself lies past the array; a node with a leaf keeps its value at its
+    // base) and check each leaf: inside the array, pointing at a NUL-terminated
+    // string inside the replacement block.
+    // The root only supplies the starting base; its own leaf bit is never read.
+    // Any unit reached as a child, unit 0 included, is a node like the others.
     const size_t units = trie.size();
     std::vector<bool> visited(units, false);
-    std::vector<size_t> stack{0};
-    visited[0] = true;
+    std::vector<size_t> stack;
+    const auto push_children = [&](size_t base) {
+        for (uint32_t c = 0; c < 256; ++c) {  // every byte the lookup can follow
+            const size_t child = base ^ c;
+            if (child >= units || visited[child]) continue;
+            if (UnitLabel(trie[child]) != c) continue;
+            visited[child] = true;
+            stack.push_back(child);
+        }
+    };
+    push_children(UnitOffset(trie[0]));
     while (!stack.empty()) {
         const size_t pos = stack.back();
         stack.pop_back();
         const uint32_t unit = trie[pos];
         const size_t base = pos ^ UnitOffset(unit);
-        if (base >= units) {
-            if (UnitHasLeaf(unit)) {
-                return Status::Internal("tokenizer.json precompiled_charsmap has a leaf outside the trie");
+        if (UnitHasLeaf(unit)) {
+            if (base >= units) {
+                return Status::Internal(
+                    "tokenizer.json precompiled_charsmap has a leaf outside the trie");
             }
-            continue;  // no child can be inside the array either
-        }
-        if (UnitHasLeaf(unit) && pos != 0) {
             const uint32_t value = UnitValue(trie[base]);
             if (value >= normalized.size() ||
                 std::memchr(normalized.data() + value, '\0', normalized.size() - value) == nullptr) {
@@ -218,13 +232,7 @@ Status HfTokenizer::ValidateCharsmap(const std::vector<uint32_t>& trie,
                     "tokenizer.json precompiled_charsmap points outside its replacement strings");
             }
         }
-        for (uint32_t c = 1; c < 256; ++c) {
-            const size_t child = base ^ c;
-            if (child >= units || visited[child]) continue;
-            if (UnitLabel(trie[child]) != c) continue;
-            visited[child] = true;
-            stack.push_back(child);
-        }
+        push_children(base);
     }
     return Status::Ok();
 }
