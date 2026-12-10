@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <initializer_list>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "cortrix/config/config.h"
 #include "cortrix/onnx/onnx_cli.h"
@@ -18,6 +20,58 @@ class OnnxCliTest : public ::testing::Test {
     void SetUp() override { OnnxMetrics::Instance().ResetForTest(); }
     void TearDown() override { OnnxMetrics::Instance().ResetForTest(); }
 };
+
+class Argv {
+ public:
+    explicit Argv(std::initializer_list<std::string> args) : args_(args) {
+        for (auto& arg : args_) argv_.push_back(arg.data());
+    }
+    int argc() const { return static_cast<int>(argv_.size()); }
+    char** argv() { return argv_.data(); }
+
+ private:
+    std::vector<std::string> args_;
+    std::vector<char*> argv_;
+};
+
+TEST_F(OnnxCliTest, RuntimeVersionWithoutFlagLeavesStreamsEmpty) {
+    for (auto args : {Argv{"cortrix-server"}, Argv{"cortrix-server", "--config", "x.yaml"},
+                      Argv{"cortrix-server", "--runtime-version-foo"}, Argv{"--runtime-version"}}) {
+        std::ostringstream out, err;
+        EXPECT_FALSE(MaybeRunRuntimeVersionCli(args.argc(), args.argv(), out, err).has_value());
+        EXPECT_TRUE(out.str().empty());
+        EXPECT_TRUE(err.str().empty());
+    }
+}
+
+TEST_F(OnnxCliTest, RuntimeVersionPrintsLoadedVersionOrReportsUnlinkedRuntime) {
+    for (auto args : {Argv{"cortrix-server", "--runtime-version"},
+                      Argv{"cortrix-server", "--config", "x.yaml", "--runtime-version"}}) {
+        std::ostringstream out, err;
+        const auto code = MaybeRunRuntimeVersionCli(args.argc(), args.argv(), out, err);
+        ASSERT_TRUE(code.has_value());
+        if (Runtime::IsRuntimeLinked()) {
+            EXPECT_EQ(*code, 0);
+            EXPECT_EQ(out.str(), Runtime::GetRuntimeVersion() + "\n");
+            EXPECT_TRUE(err.str().empty());
+        } else {
+            EXPECT_EQ(*code, 1);
+            EXPECT_TRUE(out.str().empty());
+            EXPECT_FALSE(err.str().empty());
+        }
+    }
+}
+
+TEST_F(OnnxCliTest, CheckOnnxRecognizesOnlyExactFlagAfterProgramName) {
+    for (auto args : {Argv{"cortrix-server", "--check-onnx"},
+                      Argv{"cortrix-server", "--config", "x.yaml", "--check-onnx"}}) {
+        EXPECT_TRUE(HasCheckOnnxFlag(args.argc(), args.argv()));
+    }
+    for (auto args : {Argv{"cortrix-server"}, Argv{"cortrix-server", "--check-onnx-foo"},
+                      Argv{"--check-onnx"}}) {
+        EXPECT_FALSE(HasCheckOnnxFlag(args.argc(), args.argv()));
+    }
+}
 
 // TC-11: dry-run PASS → exit 0, stdout all-OK, stderr empty.
 TEST_F(OnnxCliTest, RenderPassReport) {
