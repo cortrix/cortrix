@@ -17,6 +17,13 @@ std::string ToLower(std::string s) {
     return s;
 }
 
+std::string ParserRuntimeGuidance(const std::string& ext) {
+    return "The parser for ." + ext +
+           " is not installed in this deployment; plain-text formats (txt, md) still work. "
+           "In the Cortrix container image, start with CORTRIX_PROFILE=full to install "
+           "the document parser stack; from source, install scripts/requirements-parser.txt.";
+}
+
 // Error ParsedDocs use the shared cortrix::spc::MakeErrorDoc (parser.cpp) so the
 // registry-fill logic lives in one place.
 
@@ -97,11 +104,11 @@ IDocumentParser* DocumentParserFactory::SelectPrimary(const std::string& ext) co
 
 bool DocumentParserFactory::NeedsFallback(const ParsedDoc& result,
                                           float threshold) const {
-    // Never fall back on a hard error the primary already classified as a
-    // permanent failure of the *file* (password / corrupted): those don't get
-    // better with OCR (§4.1 step 5, §5.1).
+    // OCR cannot fix permanent file errors (password / corrupted) or a missing
+    // parser runtime, which is a deployment condition.
     if (result.status == ParserErrorCode::kPasswordProtected ||
-        result.status == ParserErrorCode::kCorruptedFile) {
+        result.status == ParserErrorCode::kCorruptedFile ||
+        result.status == ParserErrorCode::kSubprocessFailed) {
         return false;
     }
 
@@ -178,6 +185,17 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
 
     // --- 3. primary parse execution ---
     ParsedDoc result = primary->Parse(filepath, opts);
+    if (result.status == ParserErrorCode::kSubprocessFailed) {
+        const std::string guidance = ParserRuntimeGuidance(ext);
+        if (!result.error_msg.empty()) result.error_msg += ". ";
+        result.error_msg += guidance;
+        if (!result.structured_data.is_object()) {
+            result.structured_data = nlohmann::json::object();
+        }
+        result.structured_data["hint"] = guidance;
+        result.structured_data["extension"] = ext;
+        return result;
+    }
 
     // --- 4. fallback orchestration (§4.1 step 4-5, Q2) ---
     const bool fallback_allowed =

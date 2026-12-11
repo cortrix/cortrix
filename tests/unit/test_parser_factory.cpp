@@ -241,7 +241,39 @@ TEST(ParserFactoryTest, Factory_PasswordProtected_NoFallback) {
     EXPECT_EQ(fx.fallback->call_count(), 0);
 }
 
+TEST(ParserFactoryTest, Factory_SubprocessFailed_NoFallback) {
+    Fixture fx;
+    TempFile pptx(".pptx", 1024);
+    ParsedDoc missing = MakeErrorDoc(
+        ParserErrorCode::kSubprocessFailed,
+        "docling not installed: No module named 'docling'",
+        {{"detail", "missing dependency"}});
+    fx.primary->SetResult(missing);
+    fx.fallback->SetResult(MakeErrorDoc(ParserErrorCode::kUnsupportedFormat,
+                                      "Unsupported OCR format"));
+
+    ParsedDoc doc = fx.factory.ParseDocument(pptx.path());
+    EXPECT_EQ(doc.status, ParserErrorCode::kSubprocessFailed);
+    EXPECT_EQ(fx.primary->call_count(), 1);
+    EXPECT_EQ(fx.fallback->call_count(), 0);
+    EXPECT_NE(doc.error_msg.find("docling not installed"), std::string::npos);
+    EXPECT_NE(doc.error_msg.find("CORTRIX_PROFILE=full"), std::string::npos);
+    EXPECT_TRUE(doc.structured_data["hint"].is_string());
+    EXPECT_EQ(doc.structured_data["code"], "CX_ERR_SUBPROCESS_FAILED");
+    EXPECT_EQ(doc.structured_data["extension"], "pptx");
+    EXPECT_EQ(doc.structured_data["detail"], "missing dependency");
+    EXPECT_EQ(doc.category, missing.category);
+    EXPECT_EQ(doc.retryable, missing.retryable);
+}
+
 // --- NeedsFallback unit logic (public for direct testing) ---
+
+TEST(ParserFactoryTest, NeedsFallback_SubprocessFailedNeverFallsBack) {
+    Fixture fx;
+    ParsedDoc doc;
+    doc.status = ParserErrorCode::kSubprocessFailed;
+    EXPECT_FALSE(fx.factory.NeedsFallback(doc, 0.3f));
+}
 
 TEST(ParserFactoryTest, NeedsFallback_Logic) {
     ParserFactoryConfig config;
