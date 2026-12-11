@@ -464,6 +464,52 @@ TEST_F(SpanningParagraphBridge, ParagraphWithoutUsableSpansStaysWholeUnderItsFir
     EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
 }
 
+// Splitting drops whatever lies outside the spans, so that may only be whitespace.
+// Anything else there (an uncovered prefix, an uncovered suffix, or a gap between
+// two spans that is not a separator) keeps the paragraph whole and unchanged under
+// its first page.
+static void ExpectKeptWholeOnPageOne(const ParsedDoc& doc, const std::string& text) {
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    ASSERT_EQ(doc.pages[0].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[0].paragraphs[0].text, text);
+}
+
+TEST_F(SpanningParagraphBridge, UncoveredPrefixKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The minus sign is before the first span; a split would give "100" and "USD".
+    ParsedDoc doc = Run(Bridge("ITEMS = [('-100 USD', [(1, 1, 4), (2, 4, 8)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "-100 USD");
+}
+
+TEST_F(SpanningParagraphBridge, UncoveredSuffixKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The full stop is after the last span.
+    ParsedDoc doc = Run(Bridge("ITEMS = [('100 USD.', [(1, 0, 3), (2, 3, 7)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "100 USD.");
+}
+
+TEST_F(SpanningParagraphBridge, NonSeparatorGapKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The hyphen between the two spans is text, not a separator.
+    ParsedDoc doc = Run(Bridge("ITEMS = [('100-200 USD', [(1, 0, 3), (2, 4, 11)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "100-200 USD");
+}
+
+TEST_F(SpanningParagraphBridge, WhitespaceOutsideTheSpansDoesNotStopTheSplit) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // Leading and trailing blanks and a gap of several whitespace characters.
+    ParsedDoc doc = Run(
+        Bridge("ITEMS = [('  100 \\n\\t 200 USD  ', [(1, 2, 5), (2, 9, 16)])]\n", 2), 0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 2u);
+    ASSERT_EQ(doc.pages[0].paragraphs.size(), 1u);
+    ASSERT_EQ(doc.pages[1].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[0].paragraphs[0].text, "100");
+    EXPECT_EQ(doc.pages[1].paragraphs[0].text, "200 USD");
+}
+
 // --- ParseBridgeJson unit tests (no subprocess) ---
 
 TEST(ParseBridgeJsonTest, ReadsTruncationFields) {

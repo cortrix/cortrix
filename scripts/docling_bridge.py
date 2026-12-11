@@ -95,9 +95,11 @@ def _page_segments(item, text):
     with one provenance entry per page, each carrying the character span of that
     page's part. Splitting on those spans files each part under its own page, so
     the page numbers are right and the page limit cuts at the page boundary, not
-    at the paragraph boundary. When the spans do not describe the text (missing,
-    out of order, out of range, or leaving text uncovered), the element is kept
-    whole under its first page.
+    at the paragraph boundary. The spans must account for every character: what
+    lies before the first span, between two spans, or after the last one may only
+    be whitespace. When the spans do not describe the text (missing, out of order,
+    out of range, or leaving anything but whitespace outside them), the element is
+    kept whole under its first page, so no text is dropped.
     """
     prov = getattr(item, "prov", None) or []
     if not prov:
@@ -106,7 +108,6 @@ def _page_segments(item, text):
     if len(prov) == 1:
         return [(first, text)]
     parts = []
-    covered = 0
     last_end = 0
     for pv in prov:
         try:
@@ -115,11 +116,14 @@ def _page_segments(item, text):
             return [(first, text)]
         if start < last_end or end < start or end > len(text):
             return [(first, text)]
+        # The text before this span (the paragraph's start, or the gap after the
+        # previous span) is dropped by the split, so it must be a separator.
+        if text[last_end:start].strip():
+            return [(first, text)]
         parts.append((pv.page_no, text[start:end]))
-        covered += end - start
         last_end = end
-    # The parts are joined by one separator character each.
-    if len(text) - covered > len(prov) - 1:
+    # Likewise the text after the last span.
+    if text[last_end:].strip():
         return [(first, text)]
     out = []
     for page_no, part in parts:

@@ -179,7 +179,8 @@ components:
             `spc.max_pages`, only the first `spc.max_pages` pages were indexed, and
             the message gives both numbers. A paragraph that runs over the limit is
             cut at the page break, using the per-page character spans the parser
-            reports; one that comes without them is kept whole under its first page.
+            reports; one whose spans are missing or leave any of its text (other than
+            whitespace) outside them is kept whole under its first page.
           items:
             type: object
             required: [code, message]
