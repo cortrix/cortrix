@@ -177,7 +177,9 @@ components:
             Caveats on a ready document; empty when there are none. Currently the one
             case is `CX_WARN_PAGES_TRUNCATED`: the file had more pages than
             `spc.max_pages`, only the first `spc.max_pages` pages were indexed, and
-            the message gives both numbers.
+            the message gives both numbers. A paragraph that runs over the limit is
+            cut at the page break, using the per-page character spans the parser
+            reports; one that comes without them is kept whole under its first page.
           items:
             type: object
             required: [code, message]

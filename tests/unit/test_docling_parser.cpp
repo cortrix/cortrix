@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -334,6 +335,133 @@ TEST_F(ScriptEnv, Docling_RealBridge_ContractHolds) {
         // docling not installed (the expected standalone path on this machine).
         EXPECT_EQ(doc.structured_data["code"], "CX_ERR_SUBPROCESS_FAILED");
     }
+}
+
+// The real docling_bridge.py over a stand-in `docling` package. Docling merges a
+// paragraph that runs over a page break into one element with one provenance entry
+// per page, each with the character span of that page's part; the stand-in returns
+// such an element, so the bridge's page filing and page limit are tested without
+// the docling dependency.
+class SpanningParagraphBridge : public ScriptEnv {
+protected:
+    static std::string RealBridge() {
+        for (const char* c : {"scripts/docling_bridge.py", "../scripts/docling_bridge.py",
+                              "../../scripts/docling_bridge.py"}) {
+            if (std::ifstream(c).good()) return std::filesystem::absolute(c).string();
+        }
+        return "";
+    }
+
+    // `items_py` is Python that defines ITEMS: a list of (text, [(page, start, end), ...]).
+    // Returns a wrapper script that runs the real bridge with the stand-in first on sys.path.
+    std::string Bridge(const std::string& items_py, int pages) {
+        char tmpl[] = "/tmp/cortrix_span_XXXXXX";
+        const char* dir = ::mkdtemp(tmpl);
+        if (dir == nullptr) return "";
+        dirs_.push_back(dir);
+        const std::string pkg = std::string(dir) + "/docling";
+        std::filesystem::create_directories(pkg);
+        std::ofstream(pkg + "/__init__.py") << "";
+        std::ofstream(pkg + "/document_converter.py")
+            << items_py << "\n"
+            << "PAGES = " << pages << "\n"
+            << "class _Prov:\n"
+               "    def __init__(self, page_no, start, end):\n"
+               "        self.page_no = page_no\n"
+               "        self.charspan = (start, end)\n"
+               "        self.confidence = None\n"
+               "class _Item:\n"
+               "    label = 'text'\n"
+               "    parent = None\n"
+               "    def __init__(self, text, spans):\n"
+               "        self.text = text\n"
+               "        self.prov = [_Prov(*s) for s in spans]\n"
+               "class _Doc:\n"
+               "    name = 'spanning'\n"
+               "    def __init__(self):\n"
+               "        self.pages = {p: None for p in range(1, PAGES + 1)}\n"
+               "        self._items = [_Item(t, s) for t, s in ITEMS]\n"
+               "    def iterate_items(self):\n"
+               "        return [(it, 1) for it in self._items]\n"
+               "class _Result:\n"
+               "    def __init__(self):\n"
+               "        self.document = _Doc()\n"
+               "class DocumentConverter:\n"
+               "    def convert(self, source):\n"
+               "        return _Result()\n";
+        const std::string bridge = RealBridge();
+        return Write(".py", "import runpy, sys\n"
+                            "sys.path.insert(0, '" + std::string(dir) + "')\n"
+                            "sys.argv[0] = '" + bridge + "'\n"
+                            "runpy.run_path('" + bridge + "', run_name='__main__')\n");
+    }
+
+    ParsedDoc Run(const std::string& wrapper, int max_pages) {
+        DoclingParser p(CfgFor(wrapper));
+        ParserOptions opts;
+        opts.max_pages = max_pages;
+        return p.Parse(Write(".pdf", "%PDF-1.4 stub\n"), opts);
+    }
+
+    static std::string TextOf(const ParsedPage& page) {
+        std::string all;
+        for (const auto& para : page.paragraphs) all += para.text + "\n";
+        return all;
+    }
+
+    void TearDown() override {
+        for (const auto& d : dirs_) std::filesystem::remove_all(d);
+        ScriptEnv::TearDown();
+    }
+
+    std::vector<std::string> dirs_;
+};
+
+// One paragraph, page 1 then page 2, joined by one space as Docling joins them.
+const char* kSpanningItem =
+    "_A = 'Section one MARKER_PAGE_ONE ends the first page'\n"
+    "_B = 'and MARKER_PAGE_TWO continues on the second page'\n"
+    "ITEMS = [(_A + ' ' + _B, [(1, 0, len(_A)), (2, len(_A) + 1, len(_A) + 1 + len(_B))])]\n";
+
+TEST_F(SpanningParagraphBridge, PageLimitCutsInsideAParagraphThatRunsOverIt) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kSpanningItem, 2), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    const std::string kept = TextOf(doc.pages[0]);
+    EXPECT_NE(kept.find("MARKER_PAGE_ONE"), std::string::npos) << kept;
+    EXPECT_EQ(kept.find("MARKER_PAGE_TWO"), std::string::npos) << kept;
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.page_count_total, 2);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 1);
+}
+
+TEST_F(SpanningParagraphBridge, EachPartOfASpanningParagraphIsFiledUnderItsOwnPage) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kSpanningItem, 2), /*max_pages=*/0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 2u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    EXPECT_EQ(doc.pages[1].page_num, 2);
+    EXPECT_EQ(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_NE(TextOf(doc.pages[1]).find("MARKER_PAGE_TWO"), std::string::npos);
+    ASSERT_EQ(doc.pages[1].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[1].paragraphs[0].page, 2);
+    EXPECT_FALSE(doc.metadata.pages_truncated);
+}
+
+// Spans that do not describe the text: the documented fallback keeps the paragraph
+// whole under its first page.
+TEST_F(SpanningParagraphBridge, ParagraphWithoutUsableSpansStaysWholeUnderItsFirstPage) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    const char* bad =
+        "ITEMS = [('Section one MARKER_PAGE_ONE and MARKER_PAGE_TWO', [(1, 0, 0), (2, 0, 0)])]\n";
+    ParsedDoc doc = Run(Bridge(bad, 2), /*max_pages=*/0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
 }
 
 // --- ParseBridgeJson unit tests (no subprocess) ---
