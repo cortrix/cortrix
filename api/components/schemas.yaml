@@ -222,6 +222,28 @@ components:
         created_at:
           type: string
           format: date-time
+        error_code:
+          type: string
+          nullable: true
+          description: >-
+            Set on a `failed` task by `GET /documents/tasks/{task_id}/progress`, for
+            example `CX_ERR_PARSE_FAILED`; null otherwise.
+        error_msg:
+          type: string
+          nullable: true
+          description: >-
+            Human-readable reason for a `failed` task. When every parser failed it
+            names each parser and its own reason (for example a timeout and the limit
+            that applied); null otherwise.
+        structured_data:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            Machine-readable context for a `failed` task. For a parse failure it
+            carries `parser_code` and `parser_detail`; when every parser failed,
+            `parser_detail.errors[]` lists each parser's `parser`, `code`, `message`
+            and `structured_data`. Null otherwise.
 
     UploadDocumentResult:
       type: object

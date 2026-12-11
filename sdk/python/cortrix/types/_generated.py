@@ -83,6 +83,9 @@ class DocumentTask:
     namespace: Optional[str] = None
     progress: Optional["DocumentProgress"] = None
     created_at: Optional[str] = None
+    error_code: Optional[str] = None
+    error_msg: Optional[str] = None
+    structured_data: Optional[Dict[str, Any]] = None
 
 
 @dataclass

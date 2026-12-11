@@ -217,6 +217,10 @@ TEST_F(DocumentProcessorTest, ParseErrorMapsToParseFailed) {
     EXPECT_EQ(got.value().status, std::string(task_status::kFailed));
     EXPECT_EQ(got.value().error_code, "CX_ERR_PARSE_FAILED");
     EXPECT_NE(got.value().structured_data.find("parser_error"), std::string::npos);
+    // The parser's own code and structured context travel with the task error.
+    const auto sd = nlohmann::json::parse(got.value().structured_data);
+    EXPECT_EQ(sd["parser_code"], spc::ParserErrorCodeString(ParserErrorCode::kSubprocessFailed));
+    EXPECT_TRUE(sd.contains("parser_detail"));
 }
 
 TEST_F(DocumentProcessorTest, UsesEntMaxPagesFromConfig) {

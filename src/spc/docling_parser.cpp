@@ -63,7 +63,9 @@ ParsedDoc DoclingParser::Parse(const std::string& filepath,
                             {{"hint", "Python is not installed or dependencies are missing"}}, Name());
     }
     if (sp.timed_out) {
-        return MakeErrorDoc(ParserErrorCode::kParseTimeout, "Subprocess timeout",
+        return MakeErrorDoc(ParserErrorCode::kParseTimeout,
+                            "Subprocess timeout after " + std::to_string(timeout_ms / 1000) +
+                                " s (spc.parser_timeout_s)",
                             {{"timeout_ms", timeout_ms},
                              {"pages_completed_before_timeout", -1}}, Name());
     }

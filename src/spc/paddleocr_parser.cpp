@@ -83,7 +83,9 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
                             {{"hint", "Python is not installed or the paddleocr dependency is missing"}}, Name());
     }
     if (sp.timed_out) {
-        return MakeErrorDoc(ParserErrorCode::kParseTimeout, "OCR subprocess timeout",
+        return MakeErrorDoc(ParserErrorCode::kParseTimeout,
+                            "OCR subprocess timeout after " + std::to_string(timeout_ms / 1000) +
+                                " s (spc.ocr_timeout_s)",
                             {{"timeout_ms", timeout_ms},
                              {"pages_completed_before_timeout", -1}}, Name());
     }
