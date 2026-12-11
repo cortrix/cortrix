@@ -92,6 +92,22 @@ Published benchmark numbers must link to immutable measured artifacts and method
 
 The bundle measures retrieval quality at `top_k=10`. It is not evidence of end-to-end answer quality, concurrent production latency or capacity, security or compliance properties, competitive ranking, or business outcomes. Comparisons across independently ingested namespaces carry the bundle's measured variation floor; Quora is the only strictly controlled shared-namespace arm comparison.
 
+## Retrieval Language Boundaries
+
+The retrieval routes do not treat every language alike on this release line:
+
+- **Keyword search does not segment Chinese.** The lexical (BM25) route and the
+  document-level full-text match use SQLite's `unicode61` tokenizer, which has no
+  word dictionary: a run of Chinese characters between two punctuation marks is one
+  term, and the lexical route splits the query text on whitespace only. A query word therefore
+  matches a passage only when it equals a whole such run, so on Chinese text the
+  keyword route returns little and results come mainly from dense-vector retrieval.
+  The same applies to other text written without spaces between words.
+- **Sparse retrieval** splits text on whitespace as well; see the sparse retrieval
+  row in the [Feature Index](feature-index.md).
+- **Reranking** has been measured on English corpora only; see
+  [Reranking Applicability](operations/reranking-applicability.md).
+
 ## Production Boundary
 
 Before production use, verify at least:

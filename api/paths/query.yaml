@@ -10,7 +10,7 @@ paths:
         Unified semantic query (including cross-NS). namespaces array: single NS / multiple NS / ["*"] all NS (hard cap 100).
         Partial failures return 200 + meta.namespaces_failed[] (degraded path, PartialSuccessByNamespace semantics).
         ?explain=true additionally exposes Class-B LLM-path fields (AGENT_FRIENDLY § 2 phased rollout).
-        Routing/fusion knobs (route, rag_fusion, granularity) may be passed in the body or as query params (query param wins).
+        Routing/fusion knobs (route, rag_fusion, granularity, crag) may be passed in the body or as query params (query param wins).
         meta carries path markers when applicable: via_path (chat route), crag_verdict + crag_action (F37, Complex route).
       x-cortrix-agent-workflow: public
       x-cortrix-retryable: true
@@ -43,6 +43,11 @@ paths:
           required: false
           schema: { type: string, enum: [auto, chunk, doc, both], default: auto }
           description: "Retrieval granularity (query param wins over the body field); see QueryRequest.granularity."
+        - name: crag
+          in: query
+          required: false
+          schema: { type: boolean, default: true }
+          description: "Relevance check after reranking on the complex route, default on (query param wins over the body field); see QueryRequest.crag."
       requestBody:
         required: true
         content:

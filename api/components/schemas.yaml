@@ -323,6 +323,18 @@ components:
           type: boolean
           default: false
           description: "F36 RAG-Fusion opt-in (also accepted as ?rag_fusion=true). Off by default until the NS-config resolver lands (D3.5)."
+        crag:
+          type: boolean
+          default: true
+          description: >-
+            Switches the relevance check that runs after reranking (also accepted as
+            ?crag=true|false|1|0; the query parameter wins). The check runs only when the
+            query takes the complex route (`route: complex`, or `auto` classifying the
+            query as complex); the simple and chat routes skip it. When it judges the
+            results `ambiguous`, it keeps only the first half of them (ceil(N/2)), so the
+            response can hold fewer results than `top_k`; `meta.crag_verdict` and
+            `meta.crag_action` report this. Set it to false to keep the full reranked
+            list. A body value that is not a boolean is rejected with 400.
         granularity:
           type: string
           enum: [auto, chunk, doc, both]
@@ -423,7 +435,12 @@ components:
         enable_bm25:
           type: boolean
           default: true
-          description: "Run the lexical BM25 route."
+          description: >-
+            Run the lexical BM25 route. The route does not segment Chinese, or other text
+            written without spaces between words: a run of such characters between two
+            punctuation marks is one term, and the query is split on whitespace only, so
+            a query word matches only a passage whose whole run equals it. For such text
+            the results come mainly from the dense-vector route.
         enable_sparse:
           type: boolean
           default: false
