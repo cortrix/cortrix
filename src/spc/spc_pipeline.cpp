@@ -157,16 +157,11 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
     int64_t retired = 0;
-    const int rc = store.doc_publish_version(task.doc_id, now_ms, &retired);
-    if (rc == 0) {
-        // Ready with a caveat: keep the status, record the warning on the row so the
-        // document API can return it (publishing clears the message).
-        if (!task.ready_warning.empty() &&
-            store.doc_update_status(task.doc_id, DocStatus::kReady, task.ready_warning) != 0) {
-            CORTRIX_LOG_WARN("spc", "ready warning not stored for doc_id={}", task.doc_id);
-        }
-        return 0;
-    }
+    // A caveat (task.ready_warning, e.g. pages past the page limit) is written with
+    // the ready status in the same transaction as the version retirement.
+    const int rc =
+        store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    if (rc == 0) return 0;
     if (rc == -2) {
         // The write refuses a deleted row. A row that is there and deleted was
         // deleted, or retired by a newer version, while this task ran. A row that is
