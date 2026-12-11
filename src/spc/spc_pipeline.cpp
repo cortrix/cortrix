@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <cstdint>
 #include "cortrix/spc/spc_pipeline.h"
 
@@ -401,6 +402,19 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         return -1;
     }
     task.stage = SPCStage::kChunking;
+
+    // Index the caller's file name, not the temporary copy the parser read (both
+    // upload paths parse a server-side file with a minted name). The title follows
+    // when the parser only derived it from that copy's name.
+    if (!task.original_filename.empty()) {
+        const std::string original =
+            std::filesystem::path(task.original_filename).filename().string();
+        const std::string parsed_stem = std::filesystem::path(d.metadata.filename).stem().string();
+        if (!d.metadata.doc_title.empty() && d.metadata.doc_title == parsed_stem) {
+            d.metadata.doc_title = std::filesystem::path(original).stem().string();
+        }
+        if (!original.empty()) d.metadata.filename = original;
+    }
 
     cortrix::chunker::ChunkerInput in;
     in.doc_id = task.doc_id;
