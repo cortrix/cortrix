@@ -185,7 +185,7 @@ TEST_F(ScriptEnv, Docling_Timeout_NamesTheLimitThatApplied) {
         DoclingParserConfig cfg = CfgFor(script);
         cfg.subprocess_timeout_ms = 300;  // config is the smaller limit
         DoclingParser p(cfg);
-        ParsedDoc doc = p.Parse("/tmp/x.pdf");  // per-document default: 300000
+        ParsedDoc doc = p.Parse("/tmp/x.pdf");  // no per-document limit by default
         ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
         EXPECT_EQ(doc.error_msg, "Subprocess timeout after 300 ms (spc.parser_timeout_s)");
         EXPECT_EQ(doc.structured_data["timeout_source"], "spc.parser_timeout_s");
@@ -222,6 +222,41 @@ TEST_F(ScriptEnv, Docling_Crash_StderrTailIsValidUtf8) {
     EXPECT_EQ(tail.substr(0, 3), "yyy");
     EXPECT_EQ(tail.substr(tail.size() - 6), "\xEF\xBF\xBD\xEF\xBF\xBD");  // two U+FFFD
     EXPECT_NO_THROW((void)doc.structured_data.dump());
+}
+
+// The configured limit is what applies by default, however large: a 30-minute
+// spc.parser_timeout_s is 30 minutes (it used to be capped at the 5-minute
+// per-document default). A smaller positive per-document option still wins.
+TEST(EffectiveParseTimeoutTest, ConfiguredLimitAppliesUnlessASmallerPerDocumentLimitIsGiven) {
+    EXPECT_EQ(ParserOptions{}.subprocess_timeout_ms, 0);
+    bool per_document = true;
+    EXPECT_EQ(EffectiveParseTimeoutMs(1800000, ParserOptions{}.subprocess_timeout_ms, &per_document),
+              1800000);
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(120000, 300000, &per_document), 120000);
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(5000, 300, &per_document), 300);
+    EXPECT_TRUE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(0, 0, &per_document), 0);  // 0 = no limit
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(0, 300, &per_document), 300);
+    EXPECT_TRUE(per_document);
+}
+
+// The bridge is told the limit that applies, not the per-document option.
+TEST_F(ScriptEnv, Docling_PassesTheEffectiveLimitToTheBridge) {
+    // The mock prints the value it received after --timeout inside valid output.
+    std::string script = Write(".py",
+        "import sys, json\n"
+        "t = sys.argv[sys.argv.index('--timeout') + 1]\n"
+        "print(json.dumps({'status': 13, 'parser': 'docling', 'metadata': {}, 'pages': [],\n"
+        "  'failed_pages': [], 'error_msg': 'timeout=' + t, 'retryable': False,\n"
+        "  'category': 'PERMANENT', 'retry_after_ms': 0, 'structured_data': {}}))\n");
+    DoclingParserConfig cfg = CfgFor(script);
+    cfg.subprocess_timeout_ms = 7000;
+    DoclingParser p(cfg);
+    ParsedDoc doc = p.Parse("/tmp/x.pdf");
+    EXPECT_NE(doc.error_msg.find("timeout=7"), std::string::npos) << doc.error_msg;
 }
 
 TEST(Utf8SafeTailTest, KeepsValidTextAndReplacesInvalidBytes) {

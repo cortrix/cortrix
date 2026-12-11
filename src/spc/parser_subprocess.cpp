@@ -243,6 +243,14 @@ std::string Utf8SafeTail(const std::string& s, size_t max_bytes) {
     return out;
 }
 
+int EffectiveParseTimeoutMs(int configured_ms, int per_document_ms,
+                            bool* per_document_applied) {
+    const bool per_document =
+        per_document_ms > 0 && (configured_ms <= 0 || per_document_ms < configured_ms);
+    if (per_document_applied != nullptr) *per_document_applied = per_document;
+    return per_document ? per_document_ms : configured_ms;
+}
+
 std::string FormatTimeoutLimit(int timeout_ms) {
     if (timeout_ms > 0 && timeout_ms % 1000 == 0) return std::to_string(timeout_ms / 1000) + " s";
     return std::to_string(timeout_ms) + " ms";

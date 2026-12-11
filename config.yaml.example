@@ -140,8 +140,10 @@ spc:
   parse_pdf_script: "./scripts/parse_pdf.py"
   parse_word_script: "./scripts/parse_word.py"
   ocr_script: "./scripts/run_ocr.py"
-  parser_timeout_s: 120      # Document parsing timeout (seconds)
-  ocr_timeout_s: 3600        # OCR timeout (seconds; scanned files may be slow)
+  parser_timeout_s: 120      # Document parsing timeout per document (seconds). On CPU, Docling
+                             # takes roughly 2 s per PDF page, so raise this for long PDFs
+                             # (for example 1200 for a 500-page book); 0 = no limit
+  ocr_timeout_s: 3600        # OCR timeout per document (seconds; scanned files may be slow)
 
   # Vision LLM enhancement (optional): after OCR, use the vision_llm role's model to refine recognition quality
   # Also configure the vision_llm role section below and uncomment

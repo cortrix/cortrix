@@ -47,4 +47,10 @@ std::string Utf8SafeTail(const std::string& s, size_t max_bytes);
 /// otherwise "300 ms".
 std::string FormatTimeoutLimit(int timeout_ms);
 
+/// The wall-clock limit for one parse: the parser's configured limit unless a
+/// positive per-document option is smaller, in which case that option wins and
+/// *per_document_applied (if given) is set. A limit <= 0 means no timeout.
+int EffectiveParseTimeoutMs(int configured_ms, int per_document_ms,
+                            bool* per_document_applied = nullptr);
+
 }  // namespace cortrix::spc

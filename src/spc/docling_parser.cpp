@@ -41,18 +41,17 @@ std::vector<std::string> DoclingParser::BuildArgv(const std::string& filepath,
 
 ParsedDoc DoclingParser::Parse(const std::string& filepath,
                                const ParserOptions& opts) {
-    // subprocess wall-clock budget = min(parser absolute, configured subprocess)
-    // so neither bound is exceeded; both are honored.
-    int timeout_ms = config_.subprocess_timeout_ms;
-    // Which of the two limits applied, for the timeout message.
-    std::string timeout_source = "spc.parser_timeout_s";
-    if (opts.subprocess_timeout_ms > 0 &&
-        opts.subprocess_timeout_ms < timeout_ms) {
-        timeout_ms = opts.subprocess_timeout_ms;
-        timeout_source = "per-document parser option subprocess_timeout_ms";
-    }
+    // The configured limit (spc.parser_timeout_s) applies unless a smaller
+    // per-document option was given; the message names whichever applied.
+    bool per_document = false;
+    const int timeout_ms = EffectiveParseTimeoutMs(config_.subprocess_timeout_ms,
+                                                   opts.subprocess_timeout_ms, &per_document);
+    const std::string timeout_source =
+        per_document ? "per-document parser option subprocess_timeout_ms" : "spc.parser_timeout_s";
 
-    const std::vector<std::string> argv = BuildArgv(filepath, opts);
+    ParserOptions argv_opts = opts;  // pass the limit that applies to the bridge
+    argv_opts.subprocess_timeout_ms = timeout_ms;
+    const std::vector<std::string> argv = BuildArgv(filepath, argv_opts);
     SubprocessResult sp = RunParserSubprocess(argv, timeout_ms,
                                               config_.max_output_size_bytes);
 

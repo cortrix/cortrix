@@ -18,7 +18,10 @@ struct ParserOptions {
     int max_file_size_mb = 200;            ///< CE default 200MB, Ent default 500MB (Q10)
     std::string language_hint = "";        ///< Language hint (empty=auto-detect)
     int max_retries = 2;                   ///< Max retries (including the first attempt; Q1 ruling 3→2)
-    int subprocess_timeout_ms = 300000;    ///< Absolute per-document timeout (CE 5 min sync, Ent 30 min async)
+    /// Optional per-document cap on parse time. 0 (default) = none: the parser's
+    /// configured limit (spc.parser_timeout_s / spc.ocr_timeout_s) applies. A
+    /// positive value only wins when it is smaller than that limit.
+    int subprocess_timeout_ms = 0;
 
     /// Page-level progress callback (Q1). Called once per completed page: (current page, total pages, whether the page succeeded).
     /// nullptr = no callback. (S1 only defines it; per-page driving is in S3.)
