@@ -1,8 +1,12 @@
 #include "cortrix/spc_enricher/enricher_startup.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -74,9 +78,61 @@ TEST(StartupValidateTest, ProbeHttp401Unreachable) {
 
 class FactoryFallbackTest : public ::testing::Test {
 protected:
-    void SetUp() override { EnricherMetrics::Instance().ResetForTest(); }
-    void TearDown() override { EnricherMetrics::Instance().ResetForTest(); }
+    void SetUp() override {
+        EnricherMetrics::Instance().ResetForTest();
+        auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured_);
+        auto logger = std::make_shared<spdlog::logger>("enricher_startup_capture", sink);
+        logger->set_level(spdlog::level::trace);
+        logger->set_pattern("[%l] %v");
+        saved_logger_ = spdlog::default_logger();
+        spdlog::set_default_logger(logger);
+    }
+    void TearDown() override {
+        spdlog::set_default_logger(saved_logger_);
+        spdlog::drop("enricher_startup_capture");
+        EnricherMetrics::Instance().ResetForTest();
+    }
+    void ExpectFallbackWarning(const std::string& reason, const std::string& detail = "") {
+        const auto output = captured_.str();
+        ASSERT_EQ(std::count(output.begin(), output.end(), '\n'), 1) << output;
+        EXPECT_NE(output.find("[warning]"), std::string::npos);
+        EXPECT_NE(output.find("reason=" + reason), std::string::npos);
+        EXPECT_NE(output.find("fallback to NullEnricher"), std::string::npos);
+        if (!detail.empty()) EXPECT_NE(output.find(detail), std::string::npos);
+        EXPECT_EQ(output.find("sk-test"), std::string::npos);
+        EXPECT_EQ(output.find("Authorization"), std::string::npos);
+    }
+    std::ostringstream captured_;
+    std::shared_ptr<spdlog::logger> saved_logger_;
 };
+
+TEST_F(FactoryFallbackTest, MissingApiKeyLogsOneWarning) {
+    auto cfg = LlmCfg();
+    cfg.api_key.clear();
+    llm::FakeHttpTransport probe;
+    auto e = CreateEnricher(cfg, probe);
+    EXPECT_EQ(e->Name(), "NullEnricher");
+    ExpectFallbackWarning("api_key_missing");
+}
+
+TEST_F(FactoryFallbackTest, Http401LogsOneWarningWithStatus) {
+    auto cfg = LlmCfg();
+    llm::FakeHttpTransport probe;
+    probe.canned = llm::FakeHttpTransport::Http(401, "unauthorized");
+    auto e = CreateEnricher(cfg, probe);
+    EXPECT_EQ(e->Name(), "NullEnricher");
+    ExpectFallbackWarning("endpoint_unreachable", "http_status=401");
+}
+
+TEST_F(FactoryFallbackTest, NetworkFailureLogsOneWarningWithError) {
+    auto cfg = LlmCfg();
+    llm::FakeHttpTransport probe;
+    probe.canned = llm::FakeHttpTransport::NetworkFail();
+    probe.canned.transport_error = "connection refused";
+    auto e = CreateEnricher(cfg, probe);
+    EXPECT_EQ(e->Name(), "NullEnricher");
+    ExpectFallbackWarning("endpoint_unreachable", "error=connection refused");
+}
 
 TEST_F(FactoryFallbackTest, Scenario2ApiKeyMissingFallsBackWithMetric) {
     auto cfg = LlmCfg();
@@ -108,6 +164,7 @@ TEST_F(FactoryFallbackTest, ProbeOkBuildsLlmEnricherNoFallbackMetric) {
     auto& m = EnricherMetrics::Instance();
     EXPECT_EQ(m.FallbackToNullCount(EnricherMetrics::FallbackReason::kEndpointUnreachable), 0u);
     EXPECT_EQ(m.EndpointProbeFailedCount(), 0u);
+    EXPECT_EQ(captured_.str().find("[warning]"), std::string::npos);
 }
 
 TEST_F(FactoryFallbackTest, Scenario1NullTypeNoFallbackMetric) {
@@ -118,6 +175,7 @@ TEST_F(FactoryFallbackTest, Scenario1NullTypeNoFallbackMetric) {
     auto& m = EnricherMetrics::Instance();
     EXPECT_EQ(m.FallbackToNullCount(EnricherMetrics::FallbackReason::kApiKeyMissing), 0u);
     EXPECT_EQ(m.FallbackToNullCount(EnricherMetrics::FallbackReason::kEndpointUnreachable), 0u);
+    EXPECT_EQ(captured_.str().find("[warning]"), std::string::npos);
 }
 
 // --- ToString coverage for every StartupCheck enumerator -------------------
