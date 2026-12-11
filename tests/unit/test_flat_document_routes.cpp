@@ -371,6 +371,33 @@ TEST_F(FlatDocumentRoutesTest, GetByIdReturnsDocument) {
     EXPECT_EQ(j["status"], "pending");  // freshly uploaded
 }
 
+// A ready document carries its caveat in `warnings`; others have an empty list.
+TEST_F(FlatDocumentRoutesTest, GetByIdReturnsWarningsOfAReadyDocument) {
+    std::string plain = UploadDoc("default", "no caveat", "plain.txt");
+    std::string cut = UploadDoc("default", "truncated book", "book.pdf");
+    {
+        resource::NamespaceFacade f(harness_->ipool(), "default");
+        ASSERT_TRUE(f.Acquire().ok());
+        ASSERT_EQ(f.store().doc_update_status(plain, DocStatus::kReady, ""), 0);
+        ASSERT_EQ(f.store().doc_update_status(
+                      cut, DocStatus::kReady,
+                      "CX_WARN_PAGES_TRUNCATED: indexed the first 200 of 498 pages"), 0);
+    }
+    httplib::Client cli("127.0.0.1", port_);
+    auto a = cli.Get("/api/v1/documents/" + plain + "?namespace=default", ReadHeaders());
+    ASSERT_TRUE(a);
+    ASSERT_EQ(a->status, 200) << a->body;
+    EXPECT_EQ(json::parse(a->body)["warnings"], json::array());
+    auto b = cli.Get("/api/v1/documents/" + cut + "?namespace=default", ReadHeaders());
+    ASSERT_TRUE(b);
+    ASSERT_EQ(b->status, 200) << b->body;
+    auto w = json::parse(b->body)["warnings"];
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_EQ(w[0]["code"], "CX_WARN_PAGES_TRUNCATED");
+    EXPECT_EQ(w[0]["message"], "indexed the first 200 of 498 pages");
+    EXPECT_EQ(json::parse(b->body)["status"], "ready");
+}
+
 // ---------------------------------------------------------------------------
 // DELETE /documents/{id} — soft-delete semantics
 // ---------------------------------------------------------------------------

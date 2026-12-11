@@ -100,6 +100,8 @@ nlohmann::json RuleBasedMetadataGenerator::BuildMetadataJson(
     // page_count unknown (§5.2 row 2: F06 partial success) → null + warning.
     if (dm.page_count >= 0) {
         j["page_count"] = dm.page_count;
+        if (dm.page_count_total >= 0) j["page_count_total"] = dm.page_count_total;
+        if (dm.pages_truncated) j["pages_truncated"] = true;
     } else {
         j["page_count"] = nullptr;
         if (missing_fields) missing_fields->push_back("page_count");

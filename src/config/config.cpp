@@ -237,6 +237,7 @@ void LoadFromYaml(const std::string& path, CortrixConfig& config) {
         if (s["parse_pdf_script"]) config.spc.parse_pdf_script = s["parse_pdf_script"].as<std::string>();
         if (s["parse_word_script"]) config.spc.parse_word_script = s["parse_word_script"].as<std::string>();
         if (s["parser_timeout_s"]) config.spc.parser_timeout_s = s["parser_timeout_s"].as<int>();
+        if (s["max_pages"]) config.spc.max_pages = s["max_pages"].as<int>();
         if (s["chunk_size"]) config.spc.chunk_size = s["chunk_size"].as<int>();
         if (s["chunk_overlap"]) config.spc.chunk_overlap = s["chunk_overlap"].as<int>();
         if (s["embedding_batch_size"]) config.spc.embedding_batch_size = s["embedding_batch_size"].as<int>();
@@ -395,6 +396,7 @@ void ApplyEnvOverrides(CortrixConfig& config) {
 
     config.server.port = GetEnvInt("CORTRIX_SERVER_PORT", config.server.port);
     config.server.thread_count = GetEnvInt("CORTRIX_SERVER_THREADS", config.server.thread_count);
+    config.spc.max_pages = GetEnvInt("CORTRIX_SPC_MAX_PAGES", config.spc.max_pages);
 
     val = GetEnv("CORTRIX_LOG_LEVEL");
     if (!val.empty()) config.log.level = val;
@@ -621,6 +623,10 @@ std::vector<std::string> ValidateConfig(const CortrixConfig& config) {
     if (config.spc.parser_timeout_s < 0) {
         errors.push_back("spc.parser_timeout_s must be >= 0, got " +
                          std::to_string(config.spc.parser_timeout_s));
+    }
+    if (config.spc.max_pages < 0) {
+        errors.push_back("spc.max_pages must be >= 0, got " +
+                         std::to_string(config.spc.max_pages));
     }
     if (config.spc.embedding_batch_size < 1) {
         errors.push_back("spc.embedding_batch_size must be >= 1, got " +

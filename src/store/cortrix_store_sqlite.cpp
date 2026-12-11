@@ -338,7 +338,7 @@ int CortrixStoreSqlite::RetireOlderVersionsLocked(const std::string& keep_doc_id
 }
 
 int CortrixStoreSqlite::doc_publish_version(const std::string& doc_id, int64_t now_ms,
-                                            int64_t* retired) {
+                                            int64_t* retired, const std::string& ready_message) {
     if (retired) *retired = 0;
     if (TryConsumeOpFault()) return -1;  // testing seam (SetFailNextOps)
     std::lock_guard<std::mutex> lock(mu_);
@@ -359,7 +359,9 @@ int CortrixStoreSqlite::doc_publish_version(const std::string& doc_id, int64_t n
             sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
         }
     };
-    const int urc = UpdateStatusLocked(doc_id, DocStatus::kReady, "");
+    // The ready message (a caveat such as a page-limit warning) commits with the
+    // status, so no reader sees the document ready without it.
+    const int urc = UpdateStatusLocked(doc_id, DocStatus::kReady, ready_message);
     if (urc != 0) {
         rollback();
         return urc;  // -2: missing or deleted, -1: error; nothing is applied either way

@@ -36,6 +36,9 @@ struct SPCTask {
     /// paths parse a server-side copy with a minted name, so the parser's own
     /// metadata names that copy. Empty = keep the parser's file name.
     std::string original_filename;
+    /// Set when the document is published ready with a caveat (pages past the page
+    /// limit dropped); stored as the ready row's message, "<CODE>: <text>".
+    std::string ready_warning;
     std::string source_type;
     std::string content_hash;
     std::string mime_type;
