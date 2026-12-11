@@ -9,9 +9,6 @@ namespace cortrix::spc {
 
 namespace {
 
-std::string Tail(const std::string& s, size_t n) {
-    return s.size() <= n ? s : s.substr(s.size() - n);
-}
 
 // §4.3: PaddleOCR only handles PDF + image formats; everything else is rejected
 // up front (the factory routes Office/markup to Docling, never here).
@@ -68,9 +65,12 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
     }
 
     int timeout_ms = config_.subprocess_timeout_ms;
+    // Which of the two limits applied, for the timeout message.
+    std::string timeout_source = "spc.ocr_timeout_s";
     if (opts.subprocess_timeout_ms > 0 &&
         opts.subprocess_timeout_ms < timeout_ms) {
         timeout_ms = opts.subprocess_timeout_ms;
+        timeout_source = "per-document parser option subprocess_timeout_ms";
     }
 
     const std::vector<std::string> argv = BuildArgv(filepath, opts);
@@ -84,9 +84,10 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
     }
     if (sp.timed_out) {
         return MakeErrorDoc(ParserErrorCode::kParseTimeout,
-                            "OCR subprocess timeout after " + std::to_string(timeout_ms / 1000) +
-                                " s (spc.ocr_timeout_s)",
+                            "OCR subprocess timeout after " + FormatTimeoutLimit(timeout_ms) + " (" +
+                                timeout_source + ")",
                             {{"timeout_ms", timeout_ms},
+                             {"timeout_source", timeout_source},
                              {"pages_completed_before_timeout", -1}}, Name());
     }
     if (sp.output_truncated) {
@@ -103,7 +104,7 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
                             "PaddleOCR subprocess crashed",
                             {{"failed_pages", nlohmann::json::array()},
                              {"exit_code", sp.exit_code},
-                             {"stderr_tail", Tail(sp.stderr_data, 1024)}}, Name());
+                             {"stderr_tail", Utf8SafeTail(sp.stderr_data, 1024)}}, Name());
     }
 
     ParsedDoc doc = ParseBridgeJson(sp.stdout_data, filepath, Name());

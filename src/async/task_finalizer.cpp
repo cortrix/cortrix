@@ -63,8 +63,14 @@ Status TaskFinalizer::Fail(const TaskInfo& task, const std::string& error_code,
                            std::chrono::steady_clock::time_point t_start) {
     // Best-effort persist (mirrors DocumentProcessor: the business outcome is what the
     // returned Status reports; a Mark* DB failure is logged via the store layer).
-    const Status persisted =
-        mgr_->MarkFailed(task.task_id, error_code, error_msg, structured_data.dump());
+    // Serialize with invalid UTF-8 replaced (U+FFFD): a parser's stderr tail or a
+    // third-party message must not make dump() throw and leave the task unfinished.
+    const auto replace = nlohmann::json::error_handler_t::replace;
+    const std::string safe_msg =
+        nlohmann::json::parse(nlohmann::json(error_msg).dump(-1, ' ', false, replace))
+            .get<std::string>();
+    const Status persisted = mgr_->MarkFailed(task.task_id, error_code, safe_msg,
+                                              structured_data.dump(-1, ' ', false, replace));
     spdlog::warn(
         "F42 TaskFinalizer: task failed task_id={} task_type={} namespace_id={} doc_id={} "
         "error_code={} error_msg={} structured_data_keys={}",

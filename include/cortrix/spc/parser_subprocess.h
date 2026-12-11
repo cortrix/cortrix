@@ -37,4 +37,14 @@ SubprocessResult RunParserSubprocess(const std::vector<std::string>& args,
                                      int64_t max_output_bytes,
                                      int kill_grace_ms = 5000);
 
+/// The last `max_bytes` bytes of `s` (a subprocess's stderr) as valid UTF-8:
+/// the cut moves forward to a character boundary, and bytes that do not form
+/// valid UTF-8 (anywhere in the tail) become U+FFFD. The result can be placed in
+/// structured_data and serialized as JSON without throwing.
+std::string Utf8SafeTail(const std::string& s, size_t max_bytes);
+
+/// Human-readable limit for a timeout message: "120 s" for whole seconds,
+/// otherwise "300 ms".
+std::string FormatTimeoutLimit(int timeout_ms);
+
 }  // namespace cortrix::spc

@@ -177,6 +177,65 @@ TEST_F(ScriptEnv, Docling_Timeout) {
     EXPECT_EQ(doc.retry_after_ms, 1000);
 }
 
+// Which limit applied is named: the configured one, or the smaller
+// per-document option.
+TEST_F(ScriptEnv, Docling_Timeout_NamesTheLimitThatApplied) {
+    std::string script = Write(".py", "import time\ntime.sleep(10)\n");
+    {
+        DoclingParserConfig cfg = CfgFor(script);
+        cfg.subprocess_timeout_ms = 300;  // config is the smaller limit
+        DoclingParser p(cfg);
+        ParsedDoc doc = p.Parse("/tmp/x.pdf");  // per-document default: 300000
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg, "Subprocess timeout after 300 ms (spc.parser_timeout_s)");
+        EXPECT_EQ(doc.structured_data["timeout_source"], "spc.parser_timeout_s");
+    }
+    {
+        DoclingParserConfig cfg = CfgFor(script);  // config 5000 ms
+        DoclingParser p(cfg);
+        ParserOptions opts;
+        opts.subprocess_timeout_ms = 300;  // the per-document option is smaller
+        ParsedDoc doc = p.Parse("/tmp/x.pdf", opts);
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg,
+                  "Subprocess timeout after 300 ms (per-document parser option "
+                  "subprocess_timeout_ms)");
+    }
+}
+
+// A crash whose stderr tail would start inside a multi-byte character and ends
+// in invalid bytes still yields valid UTF-8 that serializes as JSON.
+TEST_F(ScriptEnv, Docling_Crash_StderrTailIsValidUtf8) {
+    // 1 + 3 + 1021 + 2 = 1027 bytes, so a 1024-byte tail would begin with the
+    // second byte of U+4E2D; it ends in two bytes that are never valid UTF-8.
+    std::string script = Write(".py",
+        "import sys\n"
+        "sys.stderr.buffer.write(b'z' + b'\\xe4\\xb8\\xad' + b'y' * 1021 + b'\\xff\\xfe')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(3)\n");
+    DoclingParser p(CfgFor(script));
+    ParsedDoc doc = p.Parse("/tmp/x.pdf");
+    ASSERT_EQ(doc.status, ParserErrorCode::kSubprocessCrashed);
+    const std::string tail = doc.structured_data["stderr_tail"].get<std::string>();
+    ASSERT_FALSE(tail.empty());
+    EXPECT_NE(static_cast<unsigned char>(tail[0]) & 0xC0, 0x80u);  // starts on a boundary
+    EXPECT_EQ(tail.substr(0, 3), "yyy");
+    EXPECT_EQ(tail.substr(tail.size() - 6), "\xEF\xBF\xBD\xEF\xBF\xBD");  // two U+FFFD
+    EXPECT_NO_THROW((void)doc.structured_data.dump());
+}
+
+TEST(Utf8SafeTailTest, KeepsValidTextAndReplacesInvalidBytes) {
+    EXPECT_EQ(Utf8SafeTail("hello", 1024), "hello");
+    EXPECT_EQ(Utf8SafeTail("hello", 3), "llo");
+    // A cut inside U+4E2D (e4 b8 ad) moves to the next character.
+    EXPECT_EQ(Utf8SafeTail("a\xe4\xb8\xad" "b", 3), "b");
+    EXPECT_EQ(Utf8SafeTail("a\xe4\xb8\xad" "b", 4), "\xe4\xb8\xad" "b");
+    // Invalid bytes, an overlong form and a lone continuation become U+FFFD.
+    EXPECT_EQ(Utf8SafeTail("x\xff" "y", 1024), "x\xEF\xBF\xBD" "y");
+    EXPECT_EQ(Utf8SafeTail("\xc0\xaf", 1024), "\xEF\xBF\xBD\xEF\xBF\xBD");
+    EXPECT_EQ(Utf8SafeTail("ok\x80", 1024), "ok\xEF\xBF\xBD");
+}
+
 TEST_F(ScriptEnv, Docling_OutputTooLarge) {
     // Emit ~200KB but cap output at 4KB → killed, OUTPUT_TOO_LARGE.
     std::string script = Write(".py", "print('x' * 200000)\n");

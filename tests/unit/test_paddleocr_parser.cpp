@@ -79,6 +79,30 @@ TEST_F(PaddleOCRParserTest, Timeout) {
     EXPECT_TRUE(doc.retryable);
 }
 
+TEST_F(PaddleOCRParserTest, Timeout_NamesTheLimitThatApplied) {
+    const std::string script = Write(".py", "import time\ntime.sleep(10)\n");
+    {
+        PaddleOCRParserConfig cfg = CfgFor(script);
+        cfg.subprocess_timeout_ms = 300;  // config is the smaller limit
+        PaddleOCRParser p(cfg);
+        ParsedDoc doc = p.Parse("/tmp/scan.pdf");
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg, "OCR subprocess timeout after 300 ms (spc.ocr_timeout_s)");
+    }
+    {
+        PaddleOCRParser p(CfgFor(script));  // config 5000 ms
+        ParserOptions opts;
+        opts.subprocess_timeout_ms = 300;  // the per-document option is smaller
+        ParsedDoc doc = p.Parse("/tmp/scan.pdf", opts);
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg,
+                  "OCR subprocess timeout after 300 ms (per-document parser option "
+                  "subprocess_timeout_ms)");
+        EXPECT_EQ(doc.structured_data["timeout_source"],
+                  "per-document parser option subprocess_timeout_ms");
+    }
+}
+
 // An engine crash (non-zero exit) maps to OCR_FAILED (retryable) — the
 // actionable signal for the Agent.
 TEST_F(PaddleOCRParserTest, Crash_MapsToOcrFailed) {
