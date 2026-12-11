@@ -1378,7 +1378,12 @@ components:
           example: "doc_001"
         content:
           type: string
-          description: "Document content (inline). url / file_path variants are Phase 2."
+          description: "Document content (inline): text as-is, or the file's bytes in standard base64 when content_encoding is base64. url / file_path variants are Phase 2."
+        content_encoding:
+          type: string
+          enum: [utf-8, base64]
+          default: utf-8
+          description: "How content is encoded. base64 is decoded by the server before parsing; an item whose content is not valid base64 rejects the whole request with 400."
         metadata:
           type: object
           additionalProperties: true

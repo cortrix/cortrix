@@ -55,10 +55,38 @@ def test_upload_binary_content_base64(api_base: str, client: Cortrix) -> None:
     )
     client.documents.upload("ns", io.BytesIO(b"\xff\xfe\x00"), filename="b.bin")
     body = json.loads(route.calls.last.request.content)
-    # non-utf8 -> base64
+    # non-utf8 -> base64, marked so the server decodes it back to the bytes
     import base64
 
     assert base64.b64decode(body["content"]) == b"\xff\xfe\x00"
+    assert body["content_encoding"] == "base64"
+
+
+@respx.mock
+def test_upload_text_content_has_no_encoding_field(api_base: str, client: Cortrix) -> None:
+    route = respx.post(api_base + "/documents").mock(
+        return_value=httpx.Response(202, json={"task_id": "t4", "status": "queued"})
+    )
+    client.documents.upload("ns", io.BytesIO("plain text".encode("utf-8")), filename="c.txt")
+    body = json.loads(route.calls.last.request.content)
+    assert body["content"] == "plain text"
+    assert "content_encoding" not in body
+
+
+@respx.mock
+def test_upload_pdf_path_is_marked_base64(api_base: str, client: Cortrix, tmp_path) -> None:
+    pdf = tmp_path / "one-page.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    route = respx.post(api_base + "/documents").mock(
+        return_value=httpx.Response(202, json={"task_id": "t5", "status": "queued"})
+    )
+    client.documents.upload("ns", pdf)
+    body = json.loads(route.calls.last.request.content)
+    import base64
+
+    assert body["filename"] == "one-page.pdf"
+    assert body["content_encoding"] == "base64"
+    assert base64.b64decode(body["content"]) == pdf.read_bytes()
 
 
 @respx.mock

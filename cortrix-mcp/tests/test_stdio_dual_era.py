@@ -16,7 +16,7 @@ from cortrix_mcp import __version__
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
-BASELINE_MANIFEST_SHA256 = "641c6c8bbf9c4c8d830e8bb1276fc13db013661d3c9ce598fad5a5aff25b5de8"
+BASELINE_MANIFEST_SHA256 = "76c21e8565668e884935ee1d9db751f1687d8344ceac456fdb1815543159c5fc"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -50,9 +52,13 @@ public:
         t.task_id = "task_" + req.doc_id;
         t.doc_id = req.doc_id;
         last_namespace_ = req.namespace_id;
+        // The bytes the parser would read: the materialized input file.
+        std::ifstream in(req.filepath, std::ios::binary);
+        last_bytes_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         return t;
     }
     std::string last_namespace_;
+    std::string last_bytes_;
 };
 
 class StubSPCManager : public SPCManager {
@@ -202,6 +208,64 @@ TEST_F(FlatDocumentRoutesTest, UploadMissingNamespace400) {
     auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 400);
+}
+
+// content_encoding "base64" (what the Python SDK sends for PDFs and other
+// non-UTF-8 files): the server decodes it, so the parser gets the original bytes.
+TEST_F(FlatDocumentRoutesTest, UploadBase64ContentIsDecodedBeforeParsing) {
+    batch_service_->SetMaterializeDir((temp_dir_ / "materialize").string());
+    const std::string pdf_bytes("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n\x00\x01\xff", 18);
+    httplib::Client cli("127.0.0.1", port_);
+    // base64 of pdf_bytes
+    json body = {{"namespace", "default"}, {"content", "JVBERi0xLjQKJeLjz9MKAAH/"},
+                 {"content_encoding", "base64"}, {"filename", "one-page.pdf"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, pdf_bytes);
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadWithoutEncodingKeepsContentAsText) {
+    batch_service_->SetMaterializeDir((temp_dir_ / "materialize").string());
+    // Text that happens to look like base64 is stored as-is unless the caller says so.
+    httplib::Client cli("127.0.0.1", port_);
+    json body = {{"namespace", "default"}, {"content", "aGVsbG8="}, {"filename", "a.txt"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, "aGVsbG8=");
+
+    json utf8 = {{"namespace", "default"}, {"content", "plain text"},
+                 {"content_encoding", "utf-8"}, {"filename", "b.txt"}};
+    res = cli.Post("/api/v1/documents", WriteHeaders(), utf8.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, "plain text");
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadInvalidBase64Rejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    json body = {{"namespace", "default"}, {"content", "not base64!"},
+                 {"content_encoding", "base64"}, {"filename", "x.pdf"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_NE(res->body.find("base64"), std::string::npos) << res->body;
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadUnknownContentEncodingRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    // A long value of 3-byte UTF-8 characters (U+4E2D x 20): any byte-wise cut of
+    // it in the error message would split a character and break the JSON reply.
+    std::string wide;
+    for (int i = 0; i < 20; ++i) wide += "\xe4\xb8\xad";
+    for (const json& enc : {json("gzip"), json(64), json(wide)}) {
+        json body = {{"namespace", "default"}, {"content", "x"}, {"content_encoding", enc}};
+        auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+        ASSERT_TRUE(res);
+        EXPECT_EQ(res->status, 400) << res->body;
+        EXPECT_NE(res->body.find("content_encoding"), std::string::npos) << res->body;
+    }
 }
 
 // R9 robustness: deeply-nested metadata must be rejected at ingest (422) and must NOT

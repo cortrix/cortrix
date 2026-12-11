@@ -36,7 +36,12 @@ paths:
               required: [namespace, content]
               properties:
                 namespace: { type: string, example: "contracts" }
-                content: { type: string, description: "Document content or base64 (use the multipart endpoint for large files)" }
+                content: { type: string, description: "Document content: text as-is, or the file's bytes in standard base64 when content_encoding is base64 (use the multipart endpoint for large files)" }
+                content_encoding:
+                  type: string
+                  enum: [utf-8, base64]
+                  default: utf-8
+                  description: "How content is encoded. base64 is decoded by the server before parsing, so binary files such as PDFs reach the parser unchanged; content that is not valid base64 is rejected with 400."
                 filename: { type: string }
                 metadata: { type: object, additionalProperties: true }
       responses:

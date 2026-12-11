@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "cortrix/server/routes/flat_document_routes.h"
+#include "cortrix/server/routes/upload_content.h"
 
 #include "cortrix/server/routes/connector_routes.h"  // ConnectorState (shared registry)
 #include "cortrix/connector/dir_watcher_registry.h"  // F21 fan-out registry (/watch)
@@ -163,7 +164,14 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
                 batch.namespace_id = namespace_id;
                 server::BatchDocument doc;
                 doc.doc_id = id::GenerateUlid();
-                doc.content = body["content"].get<std::string>();
+                // content_encoding "base64" carries a binary file (the Python SDK
+                // sends PDFs and other non-UTF-8 files this way); decode it so the
+                // parser receives the original bytes.
+                Status content_status = server::ReadUploadContent(body, &doc.content);
+                if (!content_status.ok()) {
+                    WriteJsonError(res, content_status, rctx.request_id);
+                    return;
+                }
                 // Optional client filename (the {filename?} in the route contract):
                 // its extension drives server-side parser selection (".txt" fallback).
                 if (body.contains("filename") && body["filename"].is_string()) {
