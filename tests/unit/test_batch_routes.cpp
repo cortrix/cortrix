@@ -343,5 +343,20 @@ TEST_F(BatchRoutesTest, InvalidBase64ItemRejectedNamingTheDocument) {
     EXPECT_TRUE(submitter_->bytes_.empty());  // nothing queued from a rejected batch
 }
 
+TEST_F(BatchRoutesTest, UnknownContentEncodingRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    std::string wide;  // U+4E2D x 20, 60 bytes of 3-byte UTF-8 characters
+    for (int i = 0; i < 20; ++i) wide += "\xe4\xb8\xad";
+    for (const json& enc : {json("gzip"), json(wide)}) {
+        json b;
+        b["namespace"] = "ns";
+        b["documents"] = json::array({{{"doc_id", "d"}, {"content", "x"}, {"content_encoding", enc}}});
+        auto res = cli.Post("/api/v1/documents/batch", WriteHeaders(), b.dump(), "application/json");
+        ASSERT_TRUE(res);
+        EXPECT_EQ(res->status, 400) << res->body;
+        EXPECT_NE(res->body.find("content_encoding"), std::string::npos) << res->body;
+    }
+}
+
 }  // namespace
 }  // namespace cortrix

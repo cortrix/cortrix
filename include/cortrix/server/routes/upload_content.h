@@ -41,10 +41,9 @@ inline Status ReadUploadContent(const nlohmann::json& obj, std::string* out) {
         }
         return Status::Ok();
     }
-    // Echo short values only: the field is caller-controlled.
-    const std::string shown = encoding.size() <= 32 ? encoding : encoding.substr(0, 32) + "...";
-    return Status::InvalidArgument(
-        "'content_encoding' must be \"utf-8\" or \"base64\", got \"" + shown + "\"");
+    // The value is not echoed: it is caller-controlled, and cutting it short
+    // could split a UTF-8 character and break the JSON error response.
+    return Status::InvalidArgument("'content_encoding' must be \"utf-8\" or \"base64\"");
 }
 
 }  // namespace cortrix::server

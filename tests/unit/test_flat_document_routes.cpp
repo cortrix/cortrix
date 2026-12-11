@@ -255,7 +255,11 @@ TEST_F(FlatDocumentRoutesTest, UploadInvalidBase64Rejected400) {
 
 TEST_F(FlatDocumentRoutesTest, UploadUnknownContentEncodingRejected400) {
     httplib::Client cli("127.0.0.1", port_);
-    for (const json& enc : {json("gzip"), json(64)}) {
+    // A long value of 3-byte UTF-8 characters (U+4E2D x 20): any byte-wise cut of
+    // it in the error message would split a character and break the JSON reply.
+    std::string wide;
+    for (int i = 0; i < 20; ++i) wide += "\xe4\xb8\xad";
+    for (const json& enc : {json("gzip"), json(64), json(wide)}) {
         json body = {{"namespace", "default"}, {"content", "x"}, {"content_encoding", enc}};
         auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
         ASSERT_TRUE(res);
