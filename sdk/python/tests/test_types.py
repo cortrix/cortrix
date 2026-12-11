@@ -91,6 +91,10 @@ def test_generated_types_carry_what_the_server_sends() -> None:
     from cortrix.types._generated import BatchSubmitDocument
 
     assert "content_encoding" in fields(BatchSubmitDocument)
+    # Failed tasks say why.
+    from cortrix.types import DocumentTask
+
+    assert {"error_code", "error_msg", "structured_data"} <= fields(DocumentTask)
     # Epoch milliseconds, as the spec and the server use it (it used to say str).
     assert typing.get_type_hints(GcStatus)["last_gc_at"] == typing.Optional[int]
 

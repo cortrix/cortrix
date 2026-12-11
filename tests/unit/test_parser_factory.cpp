@@ -197,6 +197,38 @@ TEST(ParserFactoryTest, Factory_FallbackBothFail) {
     EXPECT_EQ(doc.structured_data["attempted"].size(), 2u);
 }
 
+TEST(ParserFactoryTest, Factory_FallbackBothFail_KeepsEachParsersReason) {
+    Fixture fx;
+    TempFile pdf(".pdf", 1024);
+    ParsedDoc primary_err;
+    primary_err.status = ParserErrorCode::kParseTimeout;
+    primary_err.error_msg = "Subprocess timeout after 120 s (spc.parser_timeout_s)";
+    primary_err.structured_data = {{"timeout_ms", 120000}};
+    fx.primary->SetResult(primary_err);
+    ParsedDoc ocr_err;
+    ocr_err.status = ParserErrorCode::kParseTimeout;
+    ocr_err.error_msg = "OCR subprocess timeout after 60 s (spc.ocr_timeout_s)";
+    ocr_err.structured_data = {{"timeout_ms", 60000}};
+    fx.fallback->SetResult(ocr_err);
+
+    ParsedDoc doc = fx.factory.ParseDocument(pdf.path());
+    EXPECT_EQ(doc.status, ParserErrorCode::kAllParsersFailed);
+    // The message names both parsers and both reasons.
+    EXPECT_NE(doc.error_msg.find("docling: Subprocess timeout after 120 s"), std::string::npos)
+        << doc.error_msg;
+    EXPECT_NE(doc.error_msg.find("paddleocr: OCR subprocess timeout after 60 s"), std::string::npos)
+        << doc.error_msg;
+    // structured_data.errors[] keeps each parser's code, message and context.
+    const auto& errors = doc.structured_data["errors"];
+    ASSERT_TRUE(errors.is_array());
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0]["parser"], "docling");
+    EXPECT_EQ(errors[0]["code"], ParserErrorCodeString(ParserErrorCode::kParseTimeout));
+    EXPECT_EQ(errors[0]["structured_data"]["timeout_ms"], 120000);
+    EXPECT_EQ(errors[1]["parser"], "paddleocr");
+    EXPECT_EQ(errors[1]["message"], "OCR subprocess timeout after 60 s (spc.ocr_timeout_s)");
+}
+
 TEST(ParserFactoryTest, Factory_PasswordProtected_NoFallback) {
     Fixture fx;
     TempFile pdf(".pdf", 1024);

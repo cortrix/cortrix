@@ -113,6 +113,10 @@ Status DocumentProcessor::ProcessTask(const TaskInfo& task) {
             {"task_id", task.task_id},
             {"page_number", result.failed_pages.empty() ? -1 : result.failed_pages.front()},
             {"parser_error", result.error_msg},
+            // The parser's own code and structured context (for a double failure,
+            // errors[] with each parser's reason).
+            {"parser_code", ParserErrorCodeString(result.status)},
+            {"parser_detail", result.structured_data},
         };
         return finalizer_.Fail(task, F42ErrorCodeString(F42ErrorCode::kParseFailed),
                                result.error_msg, sd, t_start);

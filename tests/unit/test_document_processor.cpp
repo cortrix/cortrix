@@ -217,6 +217,35 @@ TEST_F(DocumentProcessorTest, ParseErrorMapsToParseFailed) {
     EXPECT_EQ(got.value().status, std::string(task_status::kFailed));
     EXPECT_EQ(got.value().error_code, "CX_ERR_PARSE_FAILED");
     EXPECT_NE(got.value().structured_data.find("parser_error"), std::string::npos);
+    // The parser's own code and structured context travel with the task error.
+    const auto sd = nlohmann::json::parse(got.value().structured_data);
+    EXPECT_EQ(sd["parser_code"], spc::ParserErrorCodeString(ParserErrorCode::kSubprocessFailed));
+    EXPECT_TRUE(sd.contains("parser_detail"));
+}
+
+// A parser error whose context holds invalid UTF-8 (a split character, stray
+// bytes) must still finish the task as failed: serializing it must not throw.
+TEST_F(DocumentProcessorTest, ParseErrorWithInvalidUtf8StillMarksFailed) {
+    nlohmann::json detail = {{"stderr_tail", std::string("\xe4\xb8") + "\xff\xfe tail"}};
+    ParsedDoc err = spc::MakeErrorDoc(ParserErrorCode::kSubprocessCrashed,
+                                      std::string("crashed \xff"), detail, "docling");
+    auto stub = std::make_unique<StubParser>("docling", std::vector<std::string>{"pdf"});
+    stub->SetResult(err);
+    factory_->SetPrimaryParser(std::move(stub));
+    DocumentProcessor proc(&mgr_, factory_.get(), &cfg_);
+
+    TaskInfo task = SeedProcessingTask("docBadUtf8");
+    Status s = proc.ProcessTask(task);
+    EXPECT_FALSE(s.ok());
+
+    auto got = mgr_.GetTask(task.task_id);
+    ASSERT_TRUE(got.ok());
+    EXPECT_EQ(got.value().status, std::string(task_status::kFailed));
+    EXPECT_EQ(got.value().error_code, "CX_ERR_PARSE_FAILED");
+    // Stored as valid UTF-8, with U+FFFD where the bytes were invalid.
+    const auto sd = nlohmann::json::parse(got.value().structured_data);
+    EXPECT_NE(sd.dump().find("tail"), std::string::npos);
+    EXPECT_NO_THROW((void)nlohmann::json(got.value().error_msg).dump());
 }
 
 TEST_F(DocumentProcessorTest, UsesEntMaxPagesFromConfig) {

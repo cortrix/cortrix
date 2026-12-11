@@ -145,6 +145,30 @@ def test_task_progress_maps_doc_id_to_document_id(api_base: str, client: Cortrix
 
 
 @respx.mock
+def test_task_progress_exposes_the_failure_reason(api_base: str, client: Cortrix) -> None:
+    # A failed task carries error_code / error_msg / structured_data; the SDK keeps
+    # them so callers can see why (here: both parsers timed out).
+    detail = {"errors": [{"parser": "docling", "code": "CX_ERR_PARSE_TIMEOUT"}]}
+    respx.get(api_base + "/documents/tasks/task_7/progress").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "task_id": "task_7",
+                "status": "failed",
+                "error_code": "CX_ERR_PARSE_FAILED",
+                "error_msg": "All parsers failed (primary + OCR fallback): docling: timeout",
+                "structured_data": {"parser_detail": detail},
+            },
+        )
+    )
+    t = client.documents.task_progress("task_7")
+    assert t.status == "failed"
+    assert t.error_code == "CX_ERR_PARSE_FAILED"
+    assert "docling: timeout" in t.error_msg
+    assert t.structured_data["parser_detail"] == detail
+
+
+@respx.mock
 def test_status_sends_namespace(api_base: str, client: Cortrix) -> None:
     route = respx.get(api_base + "/documents/doc_9").mock(
         return_value=httpx.Response(200, json={"document_id": "doc_9", "status": "ready"})
