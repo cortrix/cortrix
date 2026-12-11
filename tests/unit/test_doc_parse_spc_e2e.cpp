@@ -290,6 +290,35 @@ TEST_F(DocParseSpcE2ETest, IndexesTheCallersFilenameNotTheParsedCopy) {
     sqlite3_finalize(st);
 }
 
+// A parse that dropped pages past the page limit publishes the document ready with
+// a CX_WARN_PAGES_TRUNCATED message on the row, and the blocks say so too.
+TEST_F(DocParseSpcE2ETest, TruncatedParsePublishesReadyWithAWarning) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.page_count_total = 498;
+    parsed.metadata.pages_truncated = true;
+    parsed.metadata.max_pages_applied = 200;
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+    ASSERT_TRUE(f.Acquire().ok());
+    CortrixDoc row;
+    ASSERT_EQ(f.store().doc_get(doc_id, row), 0);
+    EXPECT_EQ(row.status, DocStatus::kReady);
+    EXPECT_EQ(row.error_message.rfind("CX_WARN_PAGES_TRUNCATED: ", 0), 0u) << row.error_message;
+    EXPECT_NE(row.error_message.find("200 of 498"), std::string::npos) << row.error_message;
+
+    bool tagged = false;
+    for (const auto& b : BlocksOf(doc_id)) {
+        tagged |= b.metadata_json.find("\"pages_truncated\":true") != std::string::npos;
+    }
+    EXPECT_TRUE(tagged) << "block metadata records the truncation";
+}
+
 // E2E failure (symmetric): a real SPC write failure (vector AddPoints forced to fail → C2
 // rollback) propagates out of ProcessParsedDoc as rc=-1, and DocumentProcessor finalizes
 // the task FAILED with CX_ERR_SPC_PROCESS_FAILED — and the rollback leaves no blocks behind.

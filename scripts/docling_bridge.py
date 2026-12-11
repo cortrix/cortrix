@@ -250,10 +250,20 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         bucket["paragraphs"].append(para)
         bucket["char_count"] += len(text)
 
+    # Pages in the source file (docling numbers them from 1); falls back to the
+    # highest page that produced text when the document object has no page list.
+    try:
+        total_pages = len(getattr(doc, "pages", None) or {})
+    except Exception:  # noqa: BLE001
+        total_pages = 0
+    if not total_pages and pages_map:
+        total_pages = max(pages_map)
+    truncated = bool(max_pages and max_pages > 0 and total_pages > max_pages)
+
     pages = []
     for page_num in sorted(pages_map):
-        if max_pages and 0 < max_pages < len(pages) + 1:
-            break  # honor max_pages (truncate)
+        if max_pages and max_pages > 0 and page_num > max_pages:
+            break  # honor max_pages: keep pages 1..max_pages
         paras = pages_map[page_num]["paragraphs"]
         avg = sum(p["confidence"] for p in paras) / len(paras) if paras else 0.0
         pages.append({
@@ -289,6 +299,9 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
             "mime_type": "",
             "file_size_bytes": size,
             "page_count": len(pages),
+            "page_count_total": total_pages,
+            "truncated": truncated,
+            "max_pages": max_pages or 0,
             "doc_language": lang_hint or "",
             "upload_timestamp": int(time.time() * 1000),
             "parse_time_ms": int((time.time() - start) * 1000),

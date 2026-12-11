@@ -338,6 +338,24 @@ TEST_F(ScriptEnv, Docling_RealBridge_ContractHolds) {
 
 // --- ParseBridgeJson unit tests (no subprocess) ---
 
+TEST(ParseBridgeJsonTest, ReadsTruncationFields) {
+    const char* json = R"JSON({"status": 0, "parser": "docling",
+      "metadata": {"filename": "book.pdf", "page_count": 200, "page_count_total": 498,
+                   "truncated": true, "max_pages": 200},
+      "pages": [{"page_num": 1, "page_text": "x", "page_metadata": {"page_num": 1},
+                 "paragraphs": [{"text": "x", "page": 1, "type": "TEXT", "confidence": 1.0}]}]})JSON";
+    ParsedDoc doc = ParseBridgeJson(json, "/tmp/book.pdf", "docling");
+    ASSERT_TRUE(doc.ok());
+    EXPECT_EQ(doc.metadata.page_count_total, 498);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 200);
+    // An older bridge without the fields: unknown total, not truncated.
+    ParsedDoc old = ParseBridgeJson(R"JSON({"status": 9, "parser": "docling", "pages": [],
+      "metadata": {"filename": "blank.pdf", "page_count": 0}})JSON", "/tmp/b.pdf", "docling");
+    EXPECT_EQ(old.metadata.page_count_total, -1);
+    EXPECT_FALSE(old.metadata.pages_truncated);
+}
+
 TEST(ParseBridgeJsonTest, EmptyDocumentIsOkNotError) {
     const char* json = R"JSON({"status": 9, "parser": "docling", "pages": [],
       "metadata": {"filename": "blank.pdf", "page_count": 0},

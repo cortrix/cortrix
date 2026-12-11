@@ -171,6 +171,19 @@ components:
         created_at:
           type: string
           format: date-time
+        warnings:
+          type: array
+          description: >-
+            Caveats on a ready document; empty when there are none. Currently the one
+            case is `CX_WARN_PAGES_TRUNCATED`: the file had more pages than
+            `spc.max_pages`, only the first `spc.max_pages` pages were indexed, and
+            the message gives both numbers.
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string, example: "CX_WARN_PAGES_TRUNCATED" }
+              message: { type: string }
 
     DocumentTask:
       type: object

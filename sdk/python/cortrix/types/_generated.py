@@ -72,6 +72,7 @@ class Document:
     content_hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
     created_at: Optional[str] = None
+    warnings: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass

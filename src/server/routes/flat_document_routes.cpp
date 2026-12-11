@@ -75,6 +75,17 @@ nlohmann::json DocToSpecJson(const CortrixDoc& doc, const std::string& namespace
     }
     d["metadata"] = meta.is_object() ? std::move(meta) : nlohmann::json::object();
     d["created_at"] = doc.created_at;
+    // A ready document can carry one caveat, stored on the row as "<CODE>: <text>"
+    // (e.g. CX_WARN_PAGES_TRUNCATED when pages past spc.max_pages were dropped).
+    nlohmann::json warnings = nlohmann::json::array();
+    if (doc.status == DocStatus::kReady && doc.error_message.rfind("CX_WARN_", 0) == 0) {
+        const auto colon = doc.error_message.find(": ");
+        const std::string code = doc.error_message.substr(0, colon);
+        const std::string message =
+            colon == std::string::npos ? std::string() : doc.error_message.substr(colon + 2);
+        warnings.push_back({{"code", code}, {"message", message}});
+    }
+    d["warnings"] = std::move(warnings);
     return d;
 }
 

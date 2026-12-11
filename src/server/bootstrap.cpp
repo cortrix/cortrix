@@ -697,6 +697,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     //     dispatch (kTaskDocParse → DocumentProcessor; kTaskDocSummary →
     //     F41AsyncWorker, only when doc_summary_llm is configured).
     auto f42_config = std::make_shared<cortrix::InMemoryGlobalConfig>();
+    // One page limit for both upload paths (spc.max_pages, 0 = none); the async
+    // document processor reads it here.
+    f42_config->Set("f42.async_max_pages", std::to_string(config.spc.max_pages));
     f42_config->Set("f42.worker_pool_size",
                     std::to_string(config.spc.worker_count > 0 ? config.spc.worker_count : 2));
     // Default 4 (parser-subprocess memory protection); explicitly raisable via
@@ -763,6 +766,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // proxy, breaking the doc_processor → spc_mgr → pipeline(seam) → worker_pool cycle.
     auto pipeline = std::make_unique<cortrix::SPCPipeline>(
         f06_factory, pc_chunker, embedder, assembler, *enricher);
+    pipeline->SetMaxPages(config.spc.max_pages);  // multipart path; async: f42.async_max_pages
     cortrix::SPCManager spc_mgr(config.spc, ns_pool, std::move(pipeline));
     // [I1 · GS-2] Install the enricher chain on the managed pipeline (no-op when the
     // chain has no available member → pipeline keeps the single-enricher path).

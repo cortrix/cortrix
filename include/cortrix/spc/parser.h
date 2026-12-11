@@ -81,6 +81,9 @@ struct DocumentMetadata {
     std::string mime_type;         ///< MIME type (the old F03 note "type" refers to this field)
     int64_t file_size_bytes = 0;   ///< File size
     int page_count = -1;           ///< Total page count (-1=not applicable)
+    int page_count_total = -1;     ///< Pages in the source file before the page limit (-1=unknown)
+    bool pages_truncated = false;  ///< true when pages past max_pages were dropped
+    int max_pages_applied = 0;     ///< The page limit the parser applied (0 = none)
     std::string doc_language;      ///< Primary document language — F35 {{doc_language}} / consumed by F03
     int64_t upload_timestamp = 0;  ///< Upload timestamp (Unix epoch ms) — F35 {{upload_timestamp}}
     int64_t parse_time_ms = 0;     ///< Parse duration
