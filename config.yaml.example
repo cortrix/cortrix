@@ -139,7 +139,7 @@ spc:
   python_bin: "./scripts/ocr_venv/bin/python3.12"
   parse_pdf_script: "./scripts/parse_pdf.py"
   parse_word_script: "./scripts/parse_word.py"
-  ocr_script: "./scripts/run_ocr.py"
+  ocr_script: "./scripts/paddleocr_bridge.py"   # OCR fallback bridge (empty = located automatically)
   parser_timeout_s: 120      # Document parsing timeout per document (seconds). On CPU, Docling
                              # takes roughly 2 s per PDF page, so raise this for long PDFs
                              # (for example 1200 for a 500-page book); 0 = no limit
