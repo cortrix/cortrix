@@ -559,6 +559,7 @@ class BatchSubmitDocument:
     """One document in a batch submission."""
     doc_id: str
     content: str
+    content_encoding: Optional[Literal["utf-8", "base64"]] = None
     metadata: Optional[Dict[str, Any]] = None
 
 

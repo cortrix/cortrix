@@ -148,6 +148,17 @@ def test_upload_posts_documents_with_namespace_in_body(mock_request):
     assert kwargs["json"]["filename"] == "f.txt"
 
 
+def test_upload_passes_content_encoding_only_when_set(mock_request):
+    mock_request.set(json_body={"task_id": "t"})
+    get_tool_fn("cortrix_upload")(content="JVBERi0x", namespace="ns", filename="a.pdf",
+                                  content_encoding="base64")
+    _, kwargs = mock_request.last_call
+    assert kwargs["json"]["content_encoding"] == "base64"
+    get_tool_fn("cortrix_upload")(content="text", namespace="ns", filename="a.txt")
+    _, kwargs = mock_request.last_call
+    assert "content_encoding" not in kwargs["json"]
+
+
 def test_document_status_passes_namespace_query_param(mock_request):
     mock_request.set(json_body={"document_id": "d1", "status": "ready"})
     get_tool_fn("cortrix_document_status")(doc_id="d1", namespace="ns")

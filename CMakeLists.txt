@@ -27,6 +27,7 @@ add_subdirectory(src/store/phnsw)
 # --- Static library: cortrix_core ---
 add_library(cortrix_core STATIC
     src/common/status.cpp
+    src/common/base64.cpp
     src/common/executor_engine.cpp
     src/common/in_memory_global_config.cpp
     # --- F48 §6.2 agent_llm config codec (D3.5 r2 · Wave P · P4) ---

@@ -10,6 +10,7 @@
 #include "cortrix/common/json_depth.h"  // metadata depth guard (DoS: deep-JSON dump)
 #include "cortrix/server/batch_submit_service.h"
 #include "cortrix/server/http_server.h"
+#include "cortrix/server/routes/upload_content.h"
 
 namespace cortrix {
 
@@ -100,7 +101,16 @@ bool ParseBatchRequest(const httplib::Request& req, httplib::Response& res,
                 request_id);
             return false;
         }
-        doc.content = item["content"].get<std::string>();
+        // content_encoding "base64" carries a binary file; decode it so the
+        // parser receives the original bytes.
+        Status content_status = server::ReadUploadContent(item, &doc.content);
+        if (!content_status.ok()) {
+            WriteJsonError(res,
+                Status::InvalidArgument("document '" + doc.doc_id + "': " +
+                                        content_status.message()),
+                request_id);
+            return false;
+        }
         // Optional client filename — its extension drives server-side parser
         // selection (TD-F42-BULK §2.2 documents[] item; ".txt" fallback applied
         // downstream when absent).
