@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -177,6 +178,100 @@ TEST_F(ScriptEnv, Docling_Timeout) {
     EXPECT_EQ(doc.retry_after_ms, 1000);
 }
 
+// Which limit applied is named: the configured one, or the smaller
+// per-document option.
+TEST_F(ScriptEnv, Docling_Timeout_NamesTheLimitThatApplied) {
+    std::string script = Write(".py", "import time\ntime.sleep(10)\n");
+    {
+        DoclingParserConfig cfg = CfgFor(script);
+        cfg.subprocess_timeout_ms = 300;  // config is the smaller limit
+        DoclingParser p(cfg);
+        ParsedDoc doc = p.Parse("/tmp/x.pdf");  // no per-document limit by default
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg, "Subprocess timeout after 300 ms (spc.parser_timeout_s)");
+        EXPECT_EQ(doc.structured_data["timeout_source"], "spc.parser_timeout_s");
+    }
+    {
+        DoclingParserConfig cfg = CfgFor(script);  // config 5000 ms
+        DoclingParser p(cfg);
+        ParserOptions opts;
+        opts.subprocess_timeout_ms = 300;  // the per-document option is smaller
+        ParsedDoc doc = p.Parse("/tmp/x.pdf", opts);
+        ASSERT_EQ(doc.status, ParserErrorCode::kParseTimeout);
+        EXPECT_EQ(doc.error_msg,
+                  "Subprocess timeout after 300 ms (per-document parser option "
+                  "subprocess_timeout_ms)");
+    }
+}
+
+// A crash whose stderr tail would start inside a multi-byte character and ends
+// in invalid bytes still yields valid UTF-8 that serializes as JSON.
+TEST_F(ScriptEnv, Docling_Crash_StderrTailIsValidUtf8) {
+    // 1 + 3 + 1021 + 2 = 1027 bytes, so a 1024-byte tail would begin with the
+    // second byte of U+4E2D; it ends in two bytes that are never valid UTF-8.
+    std::string script = Write(".py",
+        "import sys\n"
+        "sys.stderr.buffer.write(b'z' + b'\\xe4\\xb8\\xad' + b'y' * 1021 + b'\\xff\\xfe')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(3)\n");
+    DoclingParser p(CfgFor(script));
+    ParsedDoc doc = p.Parse("/tmp/x.pdf");
+    ASSERT_EQ(doc.status, ParserErrorCode::kSubprocessCrashed);
+    const std::string tail = doc.structured_data["stderr_tail"].get<std::string>();
+    ASSERT_FALSE(tail.empty());
+    EXPECT_NE(static_cast<unsigned char>(tail[0]) & 0xC0, 0x80u);  // starts on a boundary
+    EXPECT_EQ(tail.substr(0, 3), "yyy");
+    EXPECT_EQ(tail.substr(tail.size() - 6), "\xEF\xBF\xBD\xEF\xBF\xBD");  // two U+FFFD
+    EXPECT_NO_THROW((void)doc.structured_data.dump());
+}
+
+// The configured limit is what applies by default, however large: a 30-minute
+// spc.parser_timeout_s is 30 minutes (it used to be capped at the 5-minute
+// per-document default). A smaller positive per-document option still wins.
+TEST(EffectiveParseTimeoutTest, ConfiguredLimitAppliesUnlessASmallerPerDocumentLimitIsGiven) {
+    EXPECT_EQ(ParserOptions{}.subprocess_timeout_ms, 0);
+    bool per_document = true;
+    EXPECT_EQ(EffectiveParseTimeoutMs(1800000, ParserOptions{}.subprocess_timeout_ms, &per_document),
+              1800000);
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(120000, 300000, &per_document), 120000);
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(5000, 300, &per_document), 300);
+    EXPECT_TRUE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(0, 0, &per_document), 0);  // 0 = no limit
+    EXPECT_FALSE(per_document);
+    EXPECT_EQ(EffectiveParseTimeoutMs(0, 300, &per_document), 300);
+    EXPECT_TRUE(per_document);
+}
+
+// The bridge is told the limit that applies, not the per-document option.
+TEST_F(ScriptEnv, Docling_PassesTheEffectiveLimitToTheBridge) {
+    // The mock prints the value it received after --timeout inside valid output.
+    std::string script = Write(".py",
+        "import sys, json\n"
+        "t = sys.argv[sys.argv.index('--timeout') + 1]\n"
+        "print(json.dumps({'status': 13, 'parser': 'docling', 'metadata': {}, 'pages': [],\n"
+        "  'failed_pages': [], 'error_msg': 'timeout=' + t, 'retryable': False,\n"
+        "  'category': 'PERMANENT', 'retry_after_ms': 0, 'structured_data': {}}))\n");
+    DoclingParserConfig cfg = CfgFor(script);
+    cfg.subprocess_timeout_ms = 7000;
+    DoclingParser p(cfg);
+    ParsedDoc doc = p.Parse("/tmp/x.pdf");
+    EXPECT_NE(doc.error_msg.find("timeout=7"), std::string::npos) << doc.error_msg;
+}
+
+TEST(Utf8SafeTailTest, KeepsValidTextAndReplacesInvalidBytes) {
+    EXPECT_EQ(Utf8SafeTail("hello", 1024), "hello");
+    EXPECT_EQ(Utf8SafeTail("hello", 3), "llo");
+    // A cut inside U+4E2D (e4 b8 ad) moves to the next character.
+    EXPECT_EQ(Utf8SafeTail("a\xe4\xb8\xad" "b", 3), "b");
+    EXPECT_EQ(Utf8SafeTail("a\xe4\xb8\xad" "b", 4), "\xe4\xb8\xad" "b");
+    // Invalid bytes, an overlong form and a lone continuation become U+FFFD.
+    EXPECT_EQ(Utf8SafeTail("x\xff" "y", 1024), "x\xEF\xBF\xBD" "y");
+    EXPECT_EQ(Utf8SafeTail("\xc0\xaf", 1024), "\xEF\xBF\xBD\xEF\xBF\xBD");
+    EXPECT_EQ(Utf8SafeTail("ok\x80", 1024), "ok\xEF\xBF\xBD");
+}
+
 TEST_F(ScriptEnv, Docling_OutputTooLarge) {
     // Emit ~200KB but cap output at 4KB → killed, OUTPUT_TOO_LARGE.
     std::string script = Write(".py", "print('x' * 200000)\n");
@@ -242,7 +337,228 @@ TEST_F(ScriptEnv, Docling_RealBridge_ContractHolds) {
     }
 }
 
+// The real docling_bridge.py over a stand-in `docling` package. Docling merges a
+// paragraph that runs over a page break into one element with one provenance entry
+// per page, each with the character span of that page's part; the stand-in returns
+// such an element, so the bridge's page filing and page limit are tested without
+// the docling dependency.
+class SpanningParagraphBridge : public ScriptEnv {
+protected:
+    static std::string RealBridge() {
+        for (const char* c : {"scripts/docling_bridge.py", "../scripts/docling_bridge.py",
+                              "../../scripts/docling_bridge.py"}) {
+            if (std::ifstream(c).good()) return std::filesystem::absolute(c).string();
+        }
+        return "";
+    }
+
+    // `items_py` is Python that defines ITEMS: a list of (text, [(page, start, end), ...]).
+    // Returns a wrapper script that runs the real bridge with the stand-in first on sys.path.
+    std::string Bridge(const std::string& items_py, int pages) {
+        char tmpl[] = "/tmp/cortrix_span_XXXXXX";
+        const char* dir = ::mkdtemp(tmpl);
+        if (dir == nullptr) return "";
+        dirs_.push_back(dir);
+        const std::string pkg = std::string(dir) + "/docling";
+        std::filesystem::create_directories(pkg);
+        std::ofstream(pkg + "/__init__.py") << "";
+        std::ofstream(pkg + "/document_converter.py")
+            << items_py << "\n"
+            << "PAGES = " << pages << "\n"
+            << "class _Prov:\n"
+               "    def __init__(self, page_no, start, end):\n"
+               "        self.page_no = page_no\n"
+               "        self.charspan = (start, end)\n"
+               "        self.confidence = None\n"
+               "class _Item:\n"
+               "    label = 'text'\n"
+               "    parent = None\n"
+               "    def __init__(self, text, spans):\n"
+               "        self.text = text\n"
+               "        self.prov = [_Prov(*s) for s in spans]\n"
+               "class _Doc:\n"
+               "    name = 'spanning'\n"
+               "    def __init__(self):\n"
+               "        self.pages = {p: None for p in range(1, PAGES + 1)}\n"
+               "        self._items = [_Item(t, s) for t, s in ITEMS]\n"
+               "    def iterate_items(self):\n"
+               "        return [(it, 1) for it in self._items]\n"
+               "class _Result:\n"
+               "    def __init__(self):\n"
+               "        self.document = _Doc()\n"
+               "class DocumentConverter:\n"
+               "    def convert(self, source):\n"
+               "        return _Result()\n";
+        const std::string bridge = RealBridge();
+        return Write(".py", "import runpy, sys\n"
+                            "sys.path.insert(0, '" + std::string(dir) + "')\n"
+                            "sys.argv[0] = '" + bridge + "'\n"
+                            "runpy.run_path('" + bridge + "', run_name='__main__')\n");
+    }
+
+    ParsedDoc Run(const std::string& wrapper, int max_pages) {
+        DoclingParser p(CfgFor(wrapper));
+        ParserOptions opts;
+        opts.max_pages = max_pages;
+        return p.Parse(Write(".pdf", "%PDF-1.4 stub\n"), opts);
+    }
+
+    static std::string TextOf(const ParsedPage& page) {
+        std::string all;
+        for (const auto& para : page.paragraphs) all += para.text + "\n";
+        return all;
+    }
+
+    void TearDown() override {
+        for (const auto& d : dirs_) std::filesystem::remove_all(d);
+        ScriptEnv::TearDown();
+    }
+
+    std::vector<std::string> dirs_;
+};
+
+// One paragraph, page 1 then page 2, joined by one space as Docling joins them.
+const char* kSpanningItem =
+    "_A = 'Section one MARKER_PAGE_ONE ends the first page'\n"
+    "_B = 'and MARKER_PAGE_TWO continues on the second page'\n"
+    "ITEMS = [(_A + ' ' + _B, [(1, 0, len(_A)), (2, len(_A) + 1, len(_A) + 1 + len(_B))])]\n";
+
+TEST_F(SpanningParagraphBridge, PageLimitCutsInsideAParagraphThatRunsOverIt) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kSpanningItem, 2), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    const std::string kept = TextOf(doc.pages[0]);
+    EXPECT_NE(kept.find("MARKER_PAGE_ONE"), std::string::npos) << kept;
+    EXPECT_EQ(kept.find("MARKER_PAGE_TWO"), std::string::npos) << kept;
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.page_count_total, 2);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 1);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 0);
+}
+
+TEST_F(SpanningParagraphBridge, EachPartOfASpanningParagraphIsFiledUnderItsOwnPage) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kSpanningItem, 2), /*max_pages=*/0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 2u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    EXPECT_EQ(doc.pages[1].page_num, 2);
+    EXPECT_EQ(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_NE(TextOf(doc.pages[1]).find("MARKER_PAGE_TWO"), std::string::npos);
+    ASSERT_EQ(doc.pages[1].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[1].paragraphs[0].page, 2);
+    EXPECT_FALSE(doc.metadata.pages_truncated);
+}
+
+// Spans that do not describe the text: the documented fallback keeps the paragraph
+// whole under its first page.
+const char* kUnusableSpans =
+    "ITEMS = [('Section one MARKER_PAGE_ONE and MARKER_PAGE_TWO', [(1, 0, 0), (2, 0, 0)])]\n";
+
+TEST_F(SpanningParagraphBridge, ParagraphWithoutUsableSpansStaysWholeUnderItsFirstPage) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, 2), /*max_pages=*/0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 0) << "no limit, nothing to report";
+}
+
+// The same fallback under an active limit: the page-2 text is still indexed with the
+// page-1 part, and the bridge counts the paragraph so the truncation warning can say so.
+TEST_F(SpanningParagraphBridge, ParagraphKeptWholePastAnActiveLimitIsCounted) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, 2), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 1);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
+}
+
+// Without a page list on the document, the page total comes from the provenance, so
+// the later page of a paragraph kept whole still counts and the truncation is reported.
+TEST_F(SpanningParagraphBridge, PageTotalWithoutAPageListCountsAParagraphKeptWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, /*pages=*/0), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.metadata.page_count_total, 2);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
+}
+
+// Splitting drops whatever lies outside the spans, so that may only be whitespace.
+// Anything else there (an uncovered prefix, an uncovered suffix, or a gap between
+// two spans that is not a separator) keeps the paragraph whole and unchanged under
+// its first page.
+static void ExpectKeptWholeOnPageOne(const ParsedDoc& doc, const std::string& text) {
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.pages[0].page_num, 1);
+    ASSERT_EQ(doc.pages[0].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[0].paragraphs[0].text, text);
+}
+
+TEST_F(SpanningParagraphBridge, UncoveredPrefixKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The minus sign is before the first span; a split would give "100" and "USD".
+    ParsedDoc doc = Run(Bridge("ITEMS = [('-100 USD', [(1, 1, 4), (2, 4, 8)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "-100 USD");
+}
+
+TEST_F(SpanningParagraphBridge, UncoveredSuffixKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The full stop is after the last span.
+    ParsedDoc doc = Run(Bridge("ITEMS = [('100 USD.', [(1, 0, 3), (2, 3, 7)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "100 USD.");
+}
+
+TEST_F(SpanningParagraphBridge, NonSeparatorGapKeepsTheParagraphWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // The hyphen between the two spans is text, not a separator.
+    ParsedDoc doc = Run(Bridge("ITEMS = [('100-200 USD', [(1, 0, 3), (2, 4, 11)])]\n", 2), 0);
+    ExpectKeptWholeOnPageOne(doc, "100-200 USD");
+}
+
+TEST_F(SpanningParagraphBridge, WhitespaceOutsideTheSpansDoesNotStopTheSplit) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    // Leading and trailing blanks and a gap of several whitespace characters.
+    ParsedDoc doc = Run(
+        Bridge("ITEMS = [('  100 \\n\\t 200 USD  ', [(1, 2, 5), (2, 9, 16)])]\n", 2), 0);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 2u);
+    ASSERT_EQ(doc.pages[0].paragraphs.size(), 1u);
+    ASSERT_EQ(doc.pages[1].paragraphs.size(), 1u);
+    EXPECT_EQ(doc.pages[0].paragraphs[0].text, "100");
+    EXPECT_EQ(doc.pages[1].paragraphs[0].text, "200 USD");
+}
+
 // --- ParseBridgeJson unit tests (no subprocess) ---
+
+TEST(ParseBridgeJsonTest, ReadsTruncationFields) {
+    const char* json = R"JSON({"status": 0, "parser": "docling",
+      "metadata": {"filename": "book.pdf", "page_count": 200, "page_count_total": 498,
+                   "truncated": true, "max_pages": 200, "paragraphs_kept_whole_past_limit": 3},
+      "pages": [{"page_num": 1, "page_text": "x", "page_metadata": {"page_num": 1},
+                 "paragraphs": [{"text": "x", "page": 1, "type": "TEXT", "confidence": 1.0}]}]})JSON";
+    ParsedDoc doc = ParseBridgeJson(json, "/tmp/book.pdf", "docling");
+    ASSERT_TRUE(doc.ok());
+    EXPECT_EQ(doc.metadata.page_count_total, 498);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 200);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 3);
+    // An older bridge without the fields: unknown total, not truncated, nothing kept whole.
+    ParsedDoc old = ParseBridgeJson(R"JSON({"status": 9, "parser": "docling", "pages": [],
+      "metadata": {"filename": "blank.pdf", "page_count": 0}})JSON", "/tmp/b.pdf", "docling");
+    EXPECT_EQ(old.metadata.page_count_total, -1);
+    EXPECT_FALSE(old.metadata.pages_truncated);
+    EXPECT_EQ(old.metadata.paragraphs_kept_whole_past_limit, 0);
+}
 
 TEST(ParseBridgeJsonTest, EmptyDocumentIsOkNotError) {
     const char* json = R"JSON({"status": 9, "parser": "docling", "pages": [],

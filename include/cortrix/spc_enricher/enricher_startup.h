@@ -1,4 +1,6 @@
 #pragma once
+#include <string>
+
 #include "cortrix/llm/http_transport.h"
 #include "cortrix/spc_enricher.h"
 
@@ -15,6 +17,11 @@ enum class StartupCheck {
 
 const char* ToString(StartupCheck c);
 
+struct StartupProbeDetail {
+    int http_status = 0;
+    std::string transport_error;
+};
+
 /// Run the startup validation for `config` against `transport` (topic 3.6 §4.1):
 ///   type != llm                         → kNullType
 ///   type == llm, api_key empty          → kApiKeyMissing
@@ -24,8 +31,9 @@ const char* ToString(StartupCheck c);
 ///         else (non-2xx / network fail) → kEndpointUnreachable
 ///
 /// 🔌 Standalone: the probe round-trip goes through the injectable transport so
-/// it is fully unit-testable with a fake; the REAL network probe at server
-/// bootstrap (live endpoint, HTTPS) is D3.5 deferred wiring.
-StartupCheck StartupValidate(const EnricherConfig& config, llm::IHttpTransport& transport);
+/// it is fully unit-testable with a fake; server bootstrap runs it through the
+/// default transport via CreateEnricher.
+StartupCheck StartupValidate(const EnricherConfig& config, llm::IHttpTransport& transport,
+                             StartupProbeDetail* detail = nullptr);
 
 }  // namespace cortrix::spc

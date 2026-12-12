@@ -18,7 +18,10 @@ struct ParserOptions {
     int max_file_size_mb = 200;            ///< CE default 200MB, Ent default 500MB (Q10)
     std::string language_hint = "";        ///< Language hint (empty=auto-detect)
     int max_retries = 2;                   ///< Max retries (including the first attempt; Q1 ruling 3→2)
-    int subprocess_timeout_ms = 300000;    ///< Absolute per-document timeout (CE 5 min sync, Ent 30 min async)
+    /// Optional per-document cap on parse time. 0 (default) = none: the parser's
+    /// configured limit (spc.parser_timeout_s / spc.ocr_timeout_s) applies. A
+    /// positive value only wins when it is smaller than that limit.
+    int subprocess_timeout_ms = 0;
 
     /// Page-level progress callback (Q1). Called once per completed page: (current page, total pages, whether the page succeeded).
     /// nullptr = no callback. (S1 only defines it; per-page driving is in S3.)
@@ -78,6 +81,13 @@ struct DocumentMetadata {
     std::string mime_type;         ///< MIME type (the old F03 note "type" refers to this field)
     int64_t file_size_bytes = 0;   ///< File size
     int page_count = -1;           ///< Total page count (-1=not applicable)
+    int page_count_total = -1;     ///< Pages in the source file before the page limit (-1=unknown)
+    bool pages_truncated = false;  ///< true when pages past max_pages were dropped
+    int max_pages_applied = 0;     ///< The page limit the parser applied (0 = none)
+    /// Paragraphs that continue past the page limit but were kept whole under their first page,
+    /// because the parser gave no usable per-page spans to cut them at the page break; part of
+    /// their later-page text is indexed. 0 when the parser does not report it.
+    int paragraphs_kept_whole_past_limit = 0;
     std::string doc_language;      ///< Primary document language — F35 {{doc_language}} / consumed by F03
     int64_t upload_timestamp = 0;  ///< Upload timestamp (Unix epoch ms) — F35 {{upload_timestamp}}
     int64_t parse_time_ms = 0;     ///< Parse duration

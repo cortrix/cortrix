@@ -171,6 +171,23 @@ components:
         created_at:
           type: string
           format: date-time
+        warnings:
+          type: array
+          description: >-
+            Caveats on a ready document; empty when there are none. Currently the one
+            case is `CX_WARN_PAGES_TRUNCATED`: the file had more pages than
+            `spc.max_pages`, only the first `spc.max_pages` pages were indexed, and
+            the message gives both numbers. A paragraph that runs over the limit is
+            cut at the page break, using the per-page character spans the parser
+            reports; one whose spans are missing or leave any of its text (other than
+            whitespace) outside them is kept whole under its first page, and the
+            message then says how many such paragraphs there are.
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string, example: "CX_WARN_PAGES_TRUNCATED" }
+              message: { type: string }
 
     DocumentTask:
       type: object
@@ -222,6 +239,28 @@ components:
         created_at:
           type: string
           format: date-time
+        error_code:
+          type: string
+          nullable: true
+          description: >-
+            Set on a `failed` task by `GET /documents/tasks/{task_id}/progress`, for
+            example `CX_ERR_PARSE_FAILED`; null otherwise.
+        error_msg:
+          type: string
+          nullable: true
+          description: >-
+            Human-readable reason for a `failed` task. When every parser failed it
+            names each parser and its own reason (for example a timeout and the limit
+            that applied); null otherwise.
+        structured_data:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            Machine-readable context for a `failed` task. For a parse failure it
+            carries `parser_code` and `parser_detail`; when every parser failed,
+            `parser_detail.errors[]` lists each parser's `parser`, `code`, `message`
+            and `structured_data`. Null otherwise.
 
     UploadDocumentResult:
       type: object
@@ -1395,7 +1434,12 @@ components:
           example: "doc_001"
         content:
           type: string
-          description: "Document content (inline). url / file_path variants are Phase 2."
+          description: "Document content (inline): text as-is, or the file's bytes in standard base64 when content_encoding is base64. url / file_path variants are Phase 2."
+        content_encoding:
+          type: string
+          enum: [utf-8, base64]
+          default: utf-8
+          description: "How content is encoded. base64 is decoded by the server before parsing; an item whose content is not valid base64 rejects the whole request with 400."
         metadata:
           type: object
           additionalProperties: true

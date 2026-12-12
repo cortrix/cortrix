@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <unistd.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -28,17 +32,24 @@ using json = nlohmann::json;
 using server::BatchSubmitService;
 using server::ITaskSubmitter;
 
+namespace fs = std::filesystem;
+
 class StubTaskSubmitter : public ITaskSubmitter {
 public:
     Result<async::TaskInfo> Submit(const async::SubmitRequest& req) override {
         auto it = fail_.find(req.doc_id);
         if (it != fail_.end()) return it->second;
+        // The bytes the parser would read: the materialized input file.
+        std::ifstream in(req.filepath, std::ios::binary);
+        bytes_[req.doc_id].assign(std::istreambuf_iterator<char>(in),
+                                  std::istreambuf_iterator<char>());
         async::TaskInfo t;
         t.task_id = "task_" + req.doc_id;
         t.doc_id = req.doc_id;
         return t;
     }
     void FailDoc(const std::string& doc_id, Status s) { fail_[doc_id] = std::move(s); }
+    std::unordered_map<std::string, std::string> bytes_;
 private:
     std::unordered_map<std::string, Status> fail_;
 };
@@ -290,6 +301,61 @@ TEST_F(BatchRoutesTest, OnDuplicateSkipAccepted) {
                         "application/json");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 200) << res->body;
+}
+
+// ---- content_encoding ------------------------------------------------------
+
+TEST_F(BatchRoutesTest, Base64ItemIsDecodedOthersKeptAsText) {
+    // Write the inline content to files, as the server does, so the stub can read
+    // the bytes the parser would get.
+    const fs::path dir = fs::temp_directory_path() /
+                         ("cortrix_batch_routes_b64_" + std::to_string(getpid()));
+    service_->SetMaterializeDir(dir.string());
+    httplib::Client cli("127.0.0.1", port_);
+    json b;
+    b["namespace"] = "ns";
+    b["documents"] = json::array({
+        {{"doc_id", "bin"}, {"content", "JVBERi0xLjQKAAH/"}, {"content_encoding", "base64"},
+         {"filename", "bin.pdf"}},
+        {{"doc_id", "txt"}, {"content", "aGVsbG8="}, {"filename", "txt.txt"}},
+    });
+    auto res = cli.Post("/api/v1/documents/batch", WriteHeaders(), b.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    EXPECT_EQ(submitter_->bytes_["bin"], std::string("%PDF-1.4\n\x00\x01\xff", 12));
+    EXPECT_EQ(submitter_->bytes_["txt"], "aGVsbG8=");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_F(BatchRoutesTest, InvalidBase64ItemRejectedNamingTheDocument) {
+    httplib::Client cli("127.0.0.1", port_);
+    json b;
+    b["namespace"] = "ns";
+    b["documents"] = json::array({
+        {{"doc_id", "ok"}, {"content", "fine"}},
+        {{"doc_id", "broken"}, {"content", "%%%"}, {"content_encoding", "base64"}},
+    });
+    auto res = cli.Post("/api/v1/documents/batch", WriteHeaders(), b.dump(), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_NE(res->body.find("broken"), std::string::npos) << res->body;
+    EXPECT_TRUE(submitter_->bytes_.empty());  // nothing queued from a rejected batch
+}
+
+TEST_F(BatchRoutesTest, UnknownContentEncodingRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    std::string wide;  // U+4E2D x 20, 60 bytes of 3-byte UTF-8 characters
+    for (int i = 0; i < 20; ++i) wide += "\xe4\xb8\xad";
+    for (const json& enc : {json("gzip"), json(wide)}) {
+        json b;
+        b["namespace"] = "ns";
+        b["documents"] = json::array({{{"doc_id", "d"}, {"content", "x"}, {"content_encoding", enc}}});
+        auto res = cli.Post("/api/v1/documents/batch", WriteHeaders(), b.dump(), "application/json");
+        ASSERT_TRUE(res);
+        EXPECT_EQ(res->status, 400) << res->body;
+        EXPECT_NE(res->body.find("content_encoding"), std::string::npos) << res->body;
+    }
 }
 
 }  // namespace

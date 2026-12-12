@@ -567,14 +567,16 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             enricher_cfg.max_tokens = std::min(
                 config.enricher_llm.max_tokens, cortrix::spc::kEnricherMaxTokensCap);
         }
-        CORTRIX_LOG_INFO("main",
-                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
-                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
-                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
     } else {
         CORTRIX_LOG_INFO("main", "F03 enricher disabled (enricher_llm not configured)");
     }
     auto enricher = cortrix::spc::CreateEnricher(enricher_cfg);
+    if (config.enricher_llm.IsConfigured() && enricher->Name() == "LlmEnricher") {
+        CORTRIX_LOG_INFO("main",
+                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
+                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
+                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
+    }
 
     // [I1 · GS-2] Enricher chain (F03 → F35 → F38, fail-soft serial). The chain
     // supersedes the single F03 enricher above when it has any available member.
@@ -697,6 +699,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     //     dispatch (kTaskDocParse → DocumentProcessor; kTaskDocSummary →
     //     F41AsyncWorker, only when doc_summary_llm is configured).
     auto f42_config = std::make_shared<cortrix::InMemoryGlobalConfig>();
+    // One page limit for both upload paths (spc.max_pages, 0 = none); the async
+    // document processor reads it here.
+    f42_config->Set("f42.async_max_pages", std::to_string(config.spc.max_pages));
     f42_config->Set("f42.worker_pool_size",
                     std::to_string(config.spc.worker_count > 0 ? config.spc.worker_count : 2));
     // Default 4 (parser-subprocess memory protection); explicitly raisable via
@@ -763,6 +768,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // proxy, breaking the doc_processor → spc_mgr → pipeline(seam) → worker_pool cycle.
     auto pipeline = std::make_unique<cortrix::SPCPipeline>(
         f06_factory, pc_chunker, embedder, assembler, *enricher);
+    pipeline->SetMaxPages(config.spc.max_pages);  // multipart path; async: f42.async_max_pages
     cortrix::SPCManager spc_mgr(config.spc, ns_pool, std::move(pipeline));
     // [I1 · GS-2] Install the enricher chain on the managed pipeline (no-op when the
     // chain has no available member → pipeline keeps the single-enricher path).

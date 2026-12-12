@@ -72,6 +72,7 @@ class Document:
     content_hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
     created_at: Optional[str] = None
+    warnings: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass
@@ -83,6 +84,9 @@ class DocumentTask:
     namespace: Optional[str] = None
     progress: Optional["DocumentProgress"] = None
     created_at: Optional[str] = None
+    error_code: Optional[str] = None
+    error_msg: Optional[str] = None
+    structured_data: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -560,6 +564,7 @@ class BatchSubmitDocument:
     """One document in a batch submission."""
     doc_id: str
     content: str
+    content_encoding: Optional[Literal["utf-8", "base64"]] = None
     metadata: Optional[Dict[str, Any]] = None
 
 

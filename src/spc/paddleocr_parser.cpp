@@ -9,9 +9,6 @@ namespace cortrix::spc {
 
 namespace {
 
-std::string Tail(const std::string& s, size_t n) {
-    return s.size() <= n ? s : s.substr(s.size() - n);
-}
 
 // §4.3: PaddleOCR only handles PDF + image formats; everything else is rejected
 // up front (the factory routes Office/markup to Docling, never here).
@@ -67,13 +64,17 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
                             Name());
     }
 
-    int timeout_ms = config_.subprocess_timeout_ms;
-    if (opts.subprocess_timeout_ms > 0 &&
-        opts.subprocess_timeout_ms < timeout_ms) {
-        timeout_ms = opts.subprocess_timeout_ms;
-    }
+    // The configured limit (spc.ocr_timeout_s) applies unless a smaller
+    // per-document option was given; the message names whichever applied.
+    bool per_document = false;
+    const int timeout_ms = EffectiveParseTimeoutMs(config_.subprocess_timeout_ms,
+                                                   opts.subprocess_timeout_ms, &per_document);
+    const std::string timeout_source =
+        per_document ? "per-document parser option subprocess_timeout_ms" : "spc.ocr_timeout_s";
 
-    const std::vector<std::string> argv = BuildArgv(filepath, opts);
+    ParserOptions argv_opts = opts;  // pass the limit that applies to the bridge
+    argv_opts.subprocess_timeout_ms = timeout_ms;
+    const std::vector<std::string> argv = BuildArgv(filepath, argv_opts);
     SubprocessResult sp = RunParserSubprocess(argv, timeout_ms,
                                               config_.max_output_size_bytes);
 
@@ -83,8 +84,11 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
                             {{"hint", "Python is not installed or the paddleocr dependency is missing"}}, Name());
     }
     if (sp.timed_out) {
-        return MakeErrorDoc(ParserErrorCode::kParseTimeout, "OCR subprocess timeout",
+        return MakeErrorDoc(ParserErrorCode::kParseTimeout,
+                            "OCR subprocess timeout after " + FormatTimeoutLimit(timeout_ms) + " (" +
+                                timeout_source + ")",
                             {{"timeout_ms", timeout_ms},
+                             {"timeout_source", timeout_source},
                              {"pages_completed_before_timeout", -1}}, Name());
     }
     if (sp.output_truncated) {
@@ -101,7 +105,7 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
                             "PaddleOCR subprocess crashed",
                             {{"failed_pages", nlohmann::json::array()},
                              {"exit_code", sp.exit_code},
-                             {"stderr_tail", Tail(sp.stderr_data, 1024)}}, Name());
+                             {"stderr_tail", Utf8SafeTail(sp.stderr_data, 1024)}}, Name());
     }
 
     ParsedDoc doc = ParseBridgeJson(sp.stdout_data, filepath, Name());

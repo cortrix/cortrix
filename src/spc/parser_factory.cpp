@@ -193,13 +193,26 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
             }
             return ocr;
         }
-        // Both failed → ALL_PARSERS_FAILED (§4.1 step 4 double failure).
+        // Both failed → ALL_PARSERS_FAILED (§4.1 step 4 double failure). Keep each
+        // parser's own reason (timeout and its limit, exit code, output cap, ...)
+        // in the message and in structured_data.errors[], so the caller can tell a
+        // too-long document from a damaged one.
         if (!result.ok() && !ocr.ok()) {
+            const auto entry = [](const std::string& parser, const ParsedDoc& d) {
+                return nlohmann::json{{"parser", parser},
+                                      {"code", ParserErrorCodeString(d.status)},
+                                      {"message", d.error_msg},
+                                      {"structured_data", d.structured_data}};
+            };
+            const std::string primary_name = primary->Name();
+            const std::string fallback_name = fallback_->Name();
             return MakeErrorDoc(
                 ParserErrorCode::kAllParsersFailed,
-                "All parsers failed (primary + OCR fallback)",
-                {{"attempted",
-                  nlohmann::json::array({primary->Name(), fallback_->Name()})}});
+                "All parsers failed (primary + OCR fallback): " + primary_name + ": " +
+                    result.error_msg + "; " + fallback_name + ": " + ocr.error_msg,
+                {{"attempted", nlohmann::json::array({primary_name, fallback_name})},
+                 {"errors", nlohmann::json::array({entry(primary_name, result),
+                                                   entry(fallback_name, ocr)})}});
         }
         // Primary produced something usable (non-empty) but tripped the
         // low-confidence threshold; OCR added nothing → keep primary's result.

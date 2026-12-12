@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "cortrix/spc/hf_tokenizer.h"
+#include "cortrix/common/base64.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <algorithm>
@@ -55,33 +56,6 @@ int HfTokenizer::Utf8CharLen(uint8_t first_byte) {
 }
 
 namespace {
-
-// Standard base64 (RFC 4648) decoder for the Precompiled character map. Skips
-// whitespace, stops at '='. Returns false on any other character.
-bool Base64Decode(const std::string& in, std::string* out) {
-    out->clear();
-    out->reserve(in.size() / 4 * 3);
-    uint32_t buf = 0;
-    int bits = 0;
-    for (char ch : in) {
-        int v;
-        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
-        else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
-        else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
-        else if (ch == '+') v = 62;
-        else if (ch == '/') v = 63;
-        else if (ch == '=') break;
-        else if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') continue;
-        else return false;
-        buf = (buf << 6) | static_cast<uint32_t>(v);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out->push_back(static_cast<char>((buf >> bits) & 0xFF));
-        }
-    }
-    return true;
-}
 
 // darts-clone double-array unit layout (as written by SentencePiece's
 // normalizer builder and read by its Normalizer and by Hugging Face tokenizers).

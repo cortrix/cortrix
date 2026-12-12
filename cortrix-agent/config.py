@@ -10,7 +10,7 @@ Priority (highest -> lowest):
 import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Literal
+from typing import Literal, Optional
 
 
 def _load_yaml_agent_llm() -> dict:
@@ -119,6 +119,12 @@ class Settings(BaseSettings):
 
     # RAG / context
     max_context_blocks: int = 5
+    # Optional /query options (env RAG_GRANULARITY, RAG_INCLUDE_PARENT,
+    # RAG_PARENT_EXPAND_TOP_K, RAG_PARENT_MAX_BYTES). Unset = the server default.
+    rag_granularity: Optional[Literal["auto", "chunk", "doc", "both"]] = None
+    rag_include_parent: Optional[bool] = None
+    rag_parent_expand_top_k: Optional[int] = None
+    rag_parent_max_bytes: Optional[int] = None
     stream_response: bool = True
 
     # Server
