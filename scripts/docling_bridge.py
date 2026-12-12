@@ -91,6 +91,11 @@ def _classify_type(element):
 def _page_segments(item, text):
     """Split an element's text into (page_no, text) parts, one per page.
 
+    Returns (parts, kept_whole). kept_whole is True when the element has provenance
+    entries for more than one page but spans that cannot be used, so it was kept
+    whole under its first page; the caller counts those that run past the page
+    limit, because part of their later-page text is then indexed.
+
     Docling merges a paragraph that continues across a page break into one element
     with one provenance entry per page, each carrying the character span of that
     page's part. Splitting on those spans files each part under its own page, so
@@ -103,28 +108,37 @@ def _page_segments(item, text):
     """
     prov = getattr(item, "prov", None) or []
     if not prov:
-        return [(-1, text)]
+        return [(-1, text)], False
     first = prov[0].page_no
     if len(prov) == 1:
-        return [(first, text)]
+        return [(first, text)], False
+    parts = _split_on_spans(prov, text)
+    if parts is None:
+        return [(first, text)], True
+    return parts or [(first, text)], False
+
+
+def _split_on_spans(prov, text):
+    """The (page_no, text) parts given by the provenance spans, or None when the
+    spans do not describe the text."""
     parts = []
     last_end = 0
     for pv in prov:
         try:
             start, end = int(pv.charspan[0]), int(pv.charspan[1])
         except Exception:  # noqa: BLE001 - no usable span on this entry
-            return [(first, text)]
+            return None
         if start < last_end or end < start or end > len(text):
-            return [(first, text)]
+            return None
         # The text before this span (the paragraph's start, or the gap after the
         # previous span) is dropped by the split, so it must be a separator.
         if text[last_end:start].strip():
-            return [(first, text)]
+            return None
         parts.append((pv.page_no, text[start:end]))
         last_end = end
     # Likewise the text after the last span.
     if text[last_end:].strip():
-        return [(first, text)]
+        return None
     out = []
     for page_no, part in parts:
         part = part.strip()
@@ -134,7 +148,7 @@ def _page_segments(item, text):
             out[-1] = (page_no, out[-1][1] + " " + part)
         else:
             out.append((page_no, part))
-    return out or [(first, text)]
+    return out
 
 
 def _parent_section(element):
@@ -274,6 +288,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
     # Group elements by page, then assemble pages[]/paragraphs[] (v1.0.1).
     doc = result.document
     pages_map = {}  # page_num -> {"paragraphs": [...], "char_count": int}
+    kept_whole_past_limit = 0  # paragraphs kept whole that run past max_pages
     for element in doc.iterate_items():
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
@@ -287,7 +302,12 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         section = _parent_section(item)
         ctype = _classify_type(item)
         # A paragraph that runs over a page break becomes one part per page.
-        for page_no, part in _page_segments(item, text):
+        segments, kept_whole = _page_segments(item, text)
+        if kept_whole and max_pages and max_pages > 0:
+            last_page = max((getattr(pv, "page_no", 0) or 0) for pv in prov)
+            if segments[0][0] <= max_pages < last_page:
+                kept_whole_past_limit += 1
+        for page_no, part in segments:
             para = {
                 "text": part,
                 "page": page_no,
@@ -354,6 +374,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
             "page_count_total": total_pages,
             "truncated": truncated,
             "max_pages": max_pages or 0,
+            "paragraphs_kept_whole_past_limit": kept_whole_past_limit,
             "doc_language": lang_hint or "",
             "upload_timestamp": int(time.time() * 1000),
             "parse_time_ms": int((time.time() - start) * 1000),

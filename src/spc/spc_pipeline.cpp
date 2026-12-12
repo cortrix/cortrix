@@ -423,7 +423,9 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
     }
 
     // Pages past the page limit were dropped by the parser: index what was kept and
-    // publish the document ready with a warning that says so.
+    // publish the document ready with a warning that says so. A paragraph that runs
+    // past the limit without usable per-page spans was kept whole, so the warning
+    // names that exception rather than claim every later page is gone.
     if (d.metadata.pages_truncated) {
         const int limit = d.metadata.max_pages_applied;
         task.ready_warning =
@@ -432,6 +434,16 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
                                               : std::string("more")) +
             " pages; pages past the page limit (spc.max_pages = " + std::to_string(limit) +
             ") were not indexed";
+        const int whole = d.metadata.paragraphs_kept_whole_past_limit;
+        if (whole > 0) {
+            const bool one = whole == 1;
+            task.ready_warning += ", except part of " + std::to_string(whole) +
+                                  (one ? " paragraph that continues" : " paragraphs that continue") +
+                                  " past page " + std::to_string(limit) +
+                                  ": the parser gave no usable per-page spans to cut " +
+                                  (one ? "it" : "them") + " at the page break, so " +
+                                  (one ? "it was" : "they were") + " kept whole";
+        }
     }
 
     cortrix::chunker::ChunkerInput in;
