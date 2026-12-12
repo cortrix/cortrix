@@ -101,6 +101,10 @@ struct SPCConfig {
     std::string parse_pdf_script;
     std::string parse_word_script;
     int parser_timeout_s = 120;
+    // Page limit per document for both upload paths (multipart and JSON / SDK).
+    // Pages past it are not indexed and the ready document carries a warning.
+    // 0 = no limit. Env: CORTRIX_SPC_MAX_PAGES.
+    int max_pages = 2000;
     int chunk_size = 512;
     int chunk_overlap = 50;
     int embedding_batch_size = 4;  // 4 = good default for both GPU and CPU batching
@@ -281,6 +285,7 @@ CortrixConfig LoadConfig(const std::string& config_path);
 ///   - spc.chunk_overlap >= 0 and < chunk_size
 ///   - spc.task_timeout_s >= 0
 ///   - spc.parser_timeout_s >= 0
+///   - spc.max_pages >= 0
 ///   - spc.embedding_batch_size >= 1
 ///   - log.level in {"trace","debug","info","warn","error","critical","off"}
 ///   - log.format in {"json","text"}

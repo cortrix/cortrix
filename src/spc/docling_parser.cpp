@@ -11,9 +11,6 @@ namespace {
 
 // stderr tail kept in the error body (the full buffer is already capped at 64KB
 // by the subprocess runner; this trims it further for the JSON payload).
-std::string Tail(const std::string& s, size_t n) {
-    return s.size() <= n ? s : s.substr(s.size() - n);
-}
 
 }  // namespace
 
@@ -44,15 +41,17 @@ std::vector<std::string> DoclingParser::BuildArgv(const std::string& filepath,
 
 ParsedDoc DoclingParser::Parse(const std::string& filepath,
                                const ParserOptions& opts) {
-    // subprocess wall-clock budget = min(parser absolute, configured subprocess)
-    // so neither bound is exceeded; both are honored.
-    int timeout_ms = config_.subprocess_timeout_ms;
-    if (opts.subprocess_timeout_ms > 0 &&
-        opts.subprocess_timeout_ms < timeout_ms) {
-        timeout_ms = opts.subprocess_timeout_ms;
-    }
+    // The configured limit (spc.parser_timeout_s) applies unless a smaller
+    // per-document option was given; the message names whichever applied.
+    bool per_document = false;
+    const int timeout_ms = EffectiveParseTimeoutMs(config_.subprocess_timeout_ms,
+                                                   opts.subprocess_timeout_ms, &per_document);
+    const std::string timeout_source =
+        per_document ? "per-document parser option subprocess_timeout_ms" : "spc.parser_timeout_s";
 
-    const std::vector<std::string> argv = BuildArgv(filepath, opts);
+    ParserOptions argv_opts = opts;  // pass the limit that applies to the bridge
+    argv_opts.subprocess_timeout_ms = timeout_ms;
+    const std::vector<std::string> argv = BuildArgv(filepath, argv_opts);
     SubprocessResult sp = RunParserSubprocess(argv, timeout_ms,
                                               config_.max_output_size_bytes);
 
@@ -63,8 +62,11 @@ ParsedDoc DoclingParser::Parse(const std::string& filepath,
                             {{"hint", "Python is not installed or dependencies are missing"}}, Name());
     }
     if (sp.timed_out) {
-        return MakeErrorDoc(ParserErrorCode::kParseTimeout, "Subprocess timeout",
+        return MakeErrorDoc(ParserErrorCode::kParseTimeout,
+                            "Subprocess timeout after " + FormatTimeoutLimit(timeout_ms) + " (" +
+                                timeout_source + ")",
                             {{"timeout_ms", timeout_ms},
+                             {"timeout_source", timeout_source},
                              {"pages_completed_before_timeout", -1}}, Name());
     }
     if (sp.output_truncated) {
@@ -77,7 +79,7 @@ ParsedDoc DoclingParser::Parse(const std::string& filepath,
         return MakeErrorDoc(ParserErrorCode::kSubprocessCrashed,
                             "Subprocess exited with non-zero code",
                             {{"exit_code", sp.exit_code},
-                             {"stderr_tail", Tail(sp.stderr_data, 1024)}}, Name());
+                             {"stderr_tail", Utf8SafeTail(sp.stderr_data, 1024)}}, Name());
     }
 
     // --- exit 0: parse the §3.1 JSON payload (handles bridge-reported errors

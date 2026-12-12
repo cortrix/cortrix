@@ -62,6 +62,22 @@ TEST_F(ConfigTest, DefaultValues) {
     EXPECT_EQ(config.ns.data_dir, "./data");
 }
 
+// One page limit for both upload paths: default 2000, YAML spc.max_pages, env
+// CORTRIX_SPC_MAX_PAGES (wins), 0 = no limit, negative rejected.
+TEST_F(ConfigTest, SpcMaxPagesFromYamlAndEnv) {
+    EXPECT_EQ(LoadConfig("").spc.max_pages, 2000);
+    WriteYaml("spc:\n  max_pages: 500\n");
+    EXPECT_EQ(LoadConfig(yaml_path_).spc.max_pages, 500);
+    setenv("CORTRIX_SPC_MAX_PAGES", "0", 1);
+    EXPECT_EQ(LoadConfig(yaml_path_).spc.max_pages, 0);
+    unsetenv("CORTRIX_SPC_MAX_PAGES");
+    CortrixConfig bad = LoadConfig("");
+    bad.spc.max_pages = -1;
+    bool flagged = false;
+    for (const auto& e : ValidateConfig(bad)) flagged |= e.find("spc.max_pages") != std::string::npos;
+    EXPECT_TRUE(flagged);
+}
+
 TEST_F(ConfigTest, LoadFromYaml) {
     WriteYaml(R"(
 server:

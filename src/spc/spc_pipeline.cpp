@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <cstdint>
 #include "cortrix/spc/spc_pipeline.h"
 
@@ -57,6 +58,8 @@ std::string MetaToJson(const cortrix::spc::DocumentMetadata& m) {
     j["mime_type"] = m.mime_type;
     j["file_size_bytes"] = m.file_size_bytes;
     j["page_count"] = m.page_count;
+    if (m.page_count_total >= 0) j["page_count_total"] = m.page_count_total;
+    if (m.pages_truncated) j["pages_truncated"] = true;
     j["doc_language"] = m.doc_language;
     j["upload_timestamp"] = m.upload_timestamp;
     j["parse_time_ms"] = m.parse_time_ms;
@@ -154,7 +157,10 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
     int64_t retired = 0;
-    const int rc = store.doc_publish_version(task.doc_id, now_ms, &retired);
+    // A caveat (task.ready_warning, e.g. pages past the page limit) is written with
+    // the ready status in the same transaction as the version retirement.
+    const int rc =
+        store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
     if (rc == 0) return 0;
     if (rc == -2) {
         // The write refuses a deleted row. A row that is there and deleted was
@@ -371,10 +377,11 @@ int SPCPipeline::Process(SPCTask& task, resource::NamespaceFacade& facade) {
     }
     task.stage = SPCStage::kParsing;
 
-    // ParserOptions defaults are the F12-resolved CE values (max_pages / file-size
-    // limits / OCR fallback on); a per-task / NS override merge is a separate D3.5
-    // item, so use defaults here.
+    // ParserOptions defaults (file-size limits / OCR fallback on); the page limit is
+    // spc.max_pages, the same one the async upload path applies. A per-task / NS
+    // override merge is a separate D3.5 item.
     cortrix::spc::ParserOptions opts;
+    opts.max_pages = max_pages_;
     cortrix::spc::ParsedDoc d = parser_factory_.ParseDocument(task.source_path, opts);
     if (!d.ok()) {
         task.stage = SPCStage::kError;
@@ -401,6 +408,43 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         return -1;
     }
     task.stage = SPCStage::kChunking;
+
+    // Index the caller's file name, not the temporary copy the parser read (both
+    // upload paths parse a server-side file with a minted name). The title follows
+    // when the parser only derived it from that copy's name.
+    if (!task.original_filename.empty()) {
+        const std::string original =
+            std::filesystem::path(task.original_filename).filename().string();
+        const std::string parsed_stem = std::filesystem::path(d.metadata.filename).stem().string();
+        if (!d.metadata.doc_title.empty() && d.metadata.doc_title == parsed_stem) {
+            d.metadata.doc_title = std::filesystem::path(original).stem().string();
+        }
+        if (!original.empty()) d.metadata.filename = original;
+    }
+
+    // Pages past the page limit were dropped by the parser: index what was kept and
+    // publish the document ready with a warning that says so. A paragraph that runs
+    // past the limit without usable per-page spans was kept whole, so the warning
+    // names that exception rather than claim every later page is gone.
+    if (d.metadata.pages_truncated) {
+        const int limit = d.metadata.max_pages_applied;
+        task.ready_warning =
+            "CX_WARN_PAGES_TRUNCATED: indexed the first " + std::to_string(limit) + " of " +
+            (d.metadata.page_count_total >= 0 ? std::to_string(d.metadata.page_count_total)
+                                              : std::string("more")) +
+            " pages; pages past the page limit (spc.max_pages = " + std::to_string(limit) +
+            ") were not indexed";
+        const int whole = d.metadata.paragraphs_kept_whole_past_limit;
+        if (whole > 0) {
+            const bool one = whole == 1;
+            task.ready_warning += ", except part of " + std::to_string(whole) +
+                                  (one ? " paragraph that continues" : " paragraphs that continue") +
+                                  " past page " + std::to_string(limit) +
+                                  ": the parser gave no usable per-page spans to cut " +
+                                  (one ? "it" : "them") + " at the page break, so " +
+                                  (one ? "it was" : "they were") + " kept whole";
+        }
+    }
 
     cortrix::chunker::ChunkerInput in;
     in.doc_id = task.doc_id;

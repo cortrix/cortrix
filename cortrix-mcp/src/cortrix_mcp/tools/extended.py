@@ -40,10 +40,13 @@ def register(mcp) -> None:
         namespace: str = "",
         filename: str = "",
         metadata: Optional[dict] = None,
+        content_encoding: str = "",
     ) -> dict:
         """Asynchronously upload a large document (F42; POST /documents -> task_id).
 
         Always async: returns a DocumentTask with task_id; poll cortrix_task_status.
+        For a binary file send its bytes in base64 with content_encoding="base64";
+        the server decodes them before parsing.
         """
         ns = namespace or CORTRIX_NAMESPACE
         body: dict = {"namespace": ns, "content": content}
@@ -51,6 +54,8 @@ def register(mcp) -> None:
             body["filename"] = filename
         if metadata:
             body["metadata"] = metadata
+        if content_encoding:
+            body["content_encoding"] = content_encoding
         return request("POST", "/documents", json_body=body, timeout=120.0)
 
     @mcp.tool()

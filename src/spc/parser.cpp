@@ -105,6 +105,10 @@ DocumentMetadata ParseDocMeta(const nlohmann::json& j, const std::string& filepa
     m.mime_type = j.value("mime_type", "");
     m.file_size_bytes = j.value("file_size_bytes", static_cast<int64_t>(0));
     m.page_count = j.value("page_count", -1);
+    m.page_count_total = j.value("page_count_total", -1);
+    m.pages_truncated = j.value("truncated", false);
+    m.max_pages_applied = j.value("max_pages", 0);
+    m.paragraphs_kept_whole_past_limit = j.value("paragraphs_kept_whole_past_limit", 0);
     m.doc_language = j.value("doc_language", "");
     m.upload_timestamp = j.value("upload_timestamp", static_cast<int64_t>(0));
     m.parse_time_ms = j.value("parse_time_ms", static_cast<int64_t>(0));

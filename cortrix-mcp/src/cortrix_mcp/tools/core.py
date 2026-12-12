@@ -110,14 +110,18 @@ def register(mcp) -> None:
         namespace: str = "",
         filename: str = "",
         metadata: Optional[dict] = None,
+        content_encoding: str = "",
     ) -> dict:
         """Upload a document for indexing (async; POST /documents -> task_id).
 
         Args:
-            content: document content (or base64; use async_upload for large files).
+            content: document text, or a binary file's bytes in base64 together
+                with content_encoding="base64" (use async_upload for large files).
             namespace: target namespace (uses default if empty).
-            filename: optional original filename.
+            filename: optional original filename; its extension picks the parser.
             metadata: optional custom metadata.
+            content_encoding: "base64" when content is base64-encoded bytes (the
+                server decodes it before parsing); leave empty for text.
 
         Returns a DocumentTask with task_id; poll cortrix_task_status for progress.
         """
@@ -127,6 +131,8 @@ def register(mcp) -> None:
             body["filename"] = filename
         if metadata:
             body["metadata"] = metadata
+        if content_encoding:
+            body["content_encoding"] = content_encoding
         return request("POST", "/documents", json_body=body, timeout=120.0)
 
     @mcp.tool()

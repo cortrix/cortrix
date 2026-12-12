@@ -4,6 +4,7 @@ enable_testing()
 add_executable(cortrix_unit_tests
     sqlite_test_env.cpp
     unit/test_status.cpp
+    unit/test_base64.cpp
     unit/test_config.cpp
     unit/test_api_key_auth.cpp
     unit/test_auth_error.cpp

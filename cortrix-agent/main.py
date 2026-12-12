@@ -152,6 +152,12 @@ def build_app(
             client,
             namespace=settings.cortrix_namespace,
             top_k=settings.max_context_blocks,
+            query_options={
+                "granularity": settings.rag_granularity,
+                "include_parent": settings.rag_include_parent,
+                "parent_expand_top_k": settings.rag_parent_expand_top_k,
+                "parent_max_bytes": settings.rag_parent_max_bytes,
+            },
         )
 
     executor = ChatExecutor(rag, llm, model_name=mdl)

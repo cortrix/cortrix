@@ -74,7 +74,9 @@ def _source_path(item: Any) -> str:
 
 
 def _content(item: Any) -> str:
-    return str(getattr(item, "content", None) or getattr(item, "parent_content", None) or "")
+    # With parent expansion the server returns the matched chunk in `content` and
+    # its section in `parent_content`; the section is the useful context.
+    return str(getattr(item, "parent_content", None) or getattr(item, "content", None) or "")
 
 
 def normalize_query_result(result: Any) -> RagResult:
@@ -106,7 +108,7 @@ def normalize_query_result(result: Any) -> RagResult:
             src_from_md = md.get("source_path") if isinstance(md, dict) else None
             cid = item.get("child_id") or item.get("parent_id") or ("chunk#" + str(idx))
             src = src_from_md or item.get("source_path") or "unknown"
-            content = item.get("content") or item.get("parent_content") or item.get("chunk_text") or ""
+            content = item.get("parent_content") or item.get("content") or item.get("chunk_text") or ""
             score = item.get("score")
         else:
             cid = _chunk_id(item, idx)
@@ -153,10 +155,19 @@ class SdkRagProvider:
     alternative backend in V1.0.
     """
 
-    def __init__(self, client: Any, namespace: str = "default", top_k: int = 5) -> None:
+    def __init__(
+        self,
+        client: Any,
+        namespace: str = "default",
+        top_k: int = 5,
+        query_options: Optional[dict[str, Any]] = None,
+    ) -> None:
         self._client = client
         self.namespace = namespace
         self.top_k = top_k
+        # Extra /query options (granularity, include_parent, parent_expand_top_k,
+        # parent_max_bytes); only the ones that are set are sent.
+        self.query_options = {k: v for k, v in (query_options or {}).items() if v is not None}
 
     async def retrieve(self, query: str, *, namespace: Optional[str] = None) -> RagResult:
         """Run a semantic search via the SDK and normalize the result.
@@ -166,7 +177,7 @@ class SdkRagProvider:
         for this request (design P-1 request-level NS override).
         """
         ns = namespace or self.namespace
-        result = await self._client.search(ns, query, top_k=self.top_k)
+        result = await self._client.search(ns, query, top_k=self.top_k, **self.query_options)
         rag = normalize_query_result(result)
         logger.info("sdk_rag_retrieved", namespace=ns, chunks=len(rag.chunks))
         return rag

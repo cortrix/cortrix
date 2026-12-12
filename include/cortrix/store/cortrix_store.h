@@ -70,10 +70,12 @@ public:
     /// applied / -1 error, nothing applied. *retired is set only on 0.
     /// This default runs the existing calls one after another, so it can return -1
     /// with the ready write already applied.
+    /// `ready_message` is stored with the ready status (empty = none): a caveat the
+    /// document API reports as a warning, written in the same step as ready.
     virtual int doc_publish_version(const std::string& doc_id, int64_t now_ms,
-                                    int64_t* retired) {
+                                    int64_t* retired, const std::string& ready_message = "") {
         if (retired) *retired = 0;
-        const int rc = doc_update_status(doc_id, DocStatus::kReady);
+        const int rc = doc_update_status(doc_id, DocStatus::kReady, ready_message);
         if (rc != 0) return rc;
         CortrixDoc row;
         if (doc_get(doc_id, row) != 0) return -1;
