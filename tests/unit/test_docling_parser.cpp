@@ -480,6 +480,18 @@ TEST_F(SpanningParagraphBridge, ParagraphKeptWholePastAnActiveLimitIsCounted) {
     EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
 }
 
+// Without a page list on the document, the page total comes from the provenance, so
+// the later page of a paragraph kept whole still counts and the truncation is reported.
+TEST_F(SpanningParagraphBridge, PageTotalWithoutAPageListCountsAParagraphKeptWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, /*pages=*/0), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.metadata.page_count_total, 2);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
+}
+
 // Splitting drops whatever lies outside the spans, so that may only be whitespace.
 // Anything else there (an uncovered prefix, an uncovered suffix, or a gap between
 // two spans that is not a separator) keeps the paragraph whole and unchanged under

@@ -289,10 +289,13 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
     doc = result.document
     pages_map = {}  # page_num -> {"paragraphs": [...], "char_count": int}
     kept_whole_past_limit = 0  # paragraphs kept whole that run past max_pages
+    last_prov_page = 0  # highest page any element's provenance names
     for element in doc.iterate_items():
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
         prov = getattr(item, "prov", None)
+        for pv in prov or []:
+            last_prov_page = max(last_prov_page, getattr(pv, "page_no", 0) or 0)
         text = getattr(item, "text", "") or ""
         if not text:
             continue
@@ -322,14 +325,15 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
             bucket["paragraphs"].append(para)
             bucket["char_count"] += len(part)
 
-    # Pages in the source file (docling numbers them from 1); falls back to the
-    # highest page that produced text when the document object has no page list.
+    # Pages in the source file (docling numbers them from 1). Without a page list
+    # on the document object, falls back to the highest page any element came
+    # from, including later pages of a paragraph kept whole under its first page.
     try:
         total_pages = len(getattr(doc, "pages", None) or {})
     except Exception:  # noqa: BLE001
         total_pages = 0
-    if not total_pages and pages_map:
-        total_pages = max(pages_map)
+    if not total_pages:
+        total_pages = max([last_prov_page] + list(pages_map))
     truncated = bool(max_pages and max_pages > 0 and total_pages > max_pages)
 
     pages = []
