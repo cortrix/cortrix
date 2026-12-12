@@ -118,6 +118,7 @@ class QueryRequest:
     include_sources: Optional[bool] = None
     route: Optional[Literal["auto", "simple", "complex", "chat"]] = None
     rag_fusion: Optional[bool] = None
+    crag: Optional[bool] = None
     granularity: Optional[Literal["auto", "chunk", "doc", "both"]] = None
     include_parent: Optional[bool] = None
     parent_expand_top_k: Optional[int] = None
