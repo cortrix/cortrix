@@ -88,6 +88,55 @@ def _classify_type(element):
     return "TEXT"
 
 
+def _page_segments(item, text):
+    """Split an element's text into (page_no, text) parts, one per page.
+
+    Docling merges a paragraph that continues across a page break into one element
+    with one provenance entry per page, each carrying the character span of that
+    page's part. Splitting on those spans files each part under its own page, so
+    the page numbers are right and the page limit cuts at the page boundary, not
+    at the paragraph boundary. The spans must account for every character: what
+    lies before the first span, between two spans, or after the last one may only
+    be whitespace. When the spans do not describe the text (missing, out of order,
+    out of range, or leaving anything but whitespace outside them), the element is
+    kept whole under its first page, so no text is dropped.
+    """
+    prov = getattr(item, "prov", None) or []
+    if not prov:
+        return [(-1, text)]
+    first = prov[0].page_no
+    if len(prov) == 1:
+        return [(first, text)]
+    parts = []
+    last_end = 0
+    for pv in prov:
+        try:
+            start, end = int(pv.charspan[0]), int(pv.charspan[1])
+        except Exception:  # noqa: BLE001 - no usable span on this entry
+            return [(first, text)]
+        if start < last_end or end < start or end > len(text):
+            return [(first, text)]
+        # The text before this span (the paragraph's start, or the gap after the
+        # previous span) is dropped by the split, so it must be a separator.
+        if text[last_end:start].strip():
+            return [(first, text)]
+        parts.append((pv.page_no, text[start:end]))
+        last_end = end
+    # Likewise the text after the last span.
+    if text[last_end:].strip():
+        return [(first, text)]
+    out = []
+    for page_no, part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if out and out[-1][0] == page_no:
+            out[-1] = (page_no, out[-1][1] + " " + part)
+        else:
+            out.append((page_no, part))
+    return out or [(first, text)]
+
+
 def _parent_section(element):
     """Best-effort section heading for an element (empty if unknown)."""
     parent = getattr(element, "parent", None)
@@ -229,26 +278,29 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
         prov = getattr(item, "prov", None)
-        page_no = prov[0].page_no if prov else -1
         text = getattr(item, "text", "") or ""
         if not text:
             continue
         conf = 0.9
         if prov and hasattr(prov[0], "confidence") and prov[0].confidence is not None:
             conf = float(prov[0].confidence)
-        para = {
-            "text": text,
-            "page": page_no,
-            "section": _parent_section(item),
-            "type": _classify_type(item),
-            "confidence": conf,
-            "language": lang_hint or "",
-            "char_offset": -1,   # offsets are a downstream extension
-            "char_length": len(text),
-        }
-        bucket = pages_map.setdefault(page_no, {"paragraphs": [], "char_count": 0})
-        bucket["paragraphs"].append(para)
-        bucket["char_count"] += len(text)
+        section = _parent_section(item)
+        ctype = _classify_type(item)
+        # A paragraph that runs over a page break becomes one part per page.
+        for page_no, part in _page_segments(item, text):
+            para = {
+                "text": part,
+                "page": page_no,
+                "section": section,
+                "type": ctype,
+                "confidence": conf,
+                "language": lang_hint or "",
+                "char_offset": -1,   # offsets are a downstream extension
+                "char_length": len(part),
+            }
+            bucket = pages_map.setdefault(page_no, {"paragraphs": [], "char_count": 0})
+            bucket["paragraphs"].append(para)
+            bucket["char_count"] += len(part)
 
     # Pages in the source file (docling numbers them from 1); falls back to the
     # highest page that produced text when the document object has no page list.

@@ -147,6 +147,10 @@ spc:
   max_pages: 2000            # Pages indexed per document, for every upload path; pages past
                              # it are dropped and the ready document carries a
                              # CX_WARN_PAGES_TRUNCATED warning. 0 = no limit. Env: CORTRIX_SPC_MAX_PAGES
+                             # A paragraph that runs over the limit is cut at the page break,
+                             # using the per-page character spans the parser reports; one whose
+                             # spans are missing or leave any of its text (other than
+                             # whitespace) outside them is kept whole under its first page.
 
   # Vision LLM enhancement (optional): after OCR, use the vision_llm role's model to refine recognition quality
   # Also configure the vision_llm role section below and uncomment
