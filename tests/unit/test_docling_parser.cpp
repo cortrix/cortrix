@@ -435,6 +435,7 @@ TEST_F(SpanningParagraphBridge, PageLimitCutsInsideAParagraphThatRunsOverIt) {
     EXPECT_TRUE(doc.metadata.pages_truncated);
     EXPECT_EQ(doc.metadata.page_count_total, 2);
     EXPECT_EQ(doc.metadata.max_pages_applied, 1);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 0);
 }
 
 TEST_F(SpanningParagraphBridge, EachPartOfASpanningParagraphIsFiledUnderItsOwnPage) {
@@ -453,15 +454,42 @@ TEST_F(SpanningParagraphBridge, EachPartOfASpanningParagraphIsFiledUnderItsOwnPa
 
 // Spans that do not describe the text: the documented fallback keeps the paragraph
 // whole under its first page.
+const char* kUnusableSpans =
+    "ITEMS = [('Section one MARKER_PAGE_ONE and MARKER_PAGE_TWO', [(1, 0, 0), (2, 0, 0)])]\n";
+
 TEST_F(SpanningParagraphBridge, ParagraphWithoutUsableSpansStaysWholeUnderItsFirstPage) {
     if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
-    const char* bad =
-        "ITEMS = [('Section one MARKER_PAGE_ONE and MARKER_PAGE_TWO', [(1, 0, 0), (2, 0, 0)])]\n";
-    ParsedDoc doc = Run(Bridge(bad, 2), /*max_pages=*/0);
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, 2), /*max_pages=*/0);
     ASSERT_TRUE(doc.ok()) << doc.error_msg;
     ASSERT_EQ(doc.pages.size(), 1u);
     EXPECT_EQ(doc.pages[0].page_num, 1);
     EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 0) << "no limit, nothing to report";
+}
+
+// The same fallback under an active limit: the page-2 text is still indexed with the
+// page-1 part, and the bridge counts the paragraph so the truncation warning can say so.
+TEST_F(SpanningParagraphBridge, ParagraphKeptWholePastAnActiveLimitIsCounted) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, 2), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_NE(TextOf(doc.pages[0]).find("MARKER_PAGE_TWO"), std::string::npos);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.max_pages_applied, 1);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
+}
+
+// Without a page list on the document, the page total comes from the provenance, so
+// the later page of a paragraph kept whole still counts and the truncation is reported.
+TEST_F(SpanningParagraphBridge, PageTotalWithoutAPageListCountsAParagraphKeptWhole) {
+    if (RealBridge().empty()) GTEST_SKIP() << "docling_bridge.py not found from CWD";
+    ParsedDoc doc = Run(Bridge(kUnusableSpans, /*pages=*/0), /*max_pages=*/1);
+    ASSERT_TRUE(doc.ok()) << doc.error_msg;
+    ASSERT_EQ(doc.pages.size(), 1u);
+    EXPECT_EQ(doc.metadata.page_count_total, 2);
+    EXPECT_TRUE(doc.metadata.pages_truncated);
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 1);
 }
 
 // Splitting drops whatever lies outside the spans, so that may only be whitespace.
@@ -515,7 +543,7 @@ TEST_F(SpanningParagraphBridge, WhitespaceOutsideTheSpansDoesNotStopTheSplit) {
 TEST(ParseBridgeJsonTest, ReadsTruncationFields) {
     const char* json = R"JSON({"status": 0, "parser": "docling",
       "metadata": {"filename": "book.pdf", "page_count": 200, "page_count_total": 498,
-                   "truncated": true, "max_pages": 200},
+                   "truncated": true, "max_pages": 200, "paragraphs_kept_whole_past_limit": 3},
       "pages": [{"page_num": 1, "page_text": "x", "page_metadata": {"page_num": 1},
                  "paragraphs": [{"text": "x", "page": 1, "type": "TEXT", "confidence": 1.0}]}]})JSON";
     ParsedDoc doc = ParseBridgeJson(json, "/tmp/book.pdf", "docling");
@@ -523,11 +551,13 @@ TEST(ParseBridgeJsonTest, ReadsTruncationFields) {
     EXPECT_EQ(doc.metadata.page_count_total, 498);
     EXPECT_TRUE(doc.metadata.pages_truncated);
     EXPECT_EQ(doc.metadata.max_pages_applied, 200);
-    // An older bridge without the fields: unknown total, not truncated.
+    EXPECT_EQ(doc.metadata.paragraphs_kept_whole_past_limit, 3);
+    // An older bridge without the fields: unknown total, not truncated, nothing kept whole.
     ParsedDoc old = ParseBridgeJson(R"JSON({"status": 9, "parser": "docling", "pages": [],
       "metadata": {"filename": "blank.pdf", "page_count": 0}})JSON", "/tmp/b.pdf", "docling");
     EXPECT_EQ(old.metadata.page_count_total, -1);
     EXPECT_FALSE(old.metadata.pages_truncated);
+    EXPECT_EQ(old.metadata.paragraphs_kept_whole_past_limit, 0);
 }
 
 TEST(ParseBridgeJsonTest, EmptyDocumentIsOkNotError) {

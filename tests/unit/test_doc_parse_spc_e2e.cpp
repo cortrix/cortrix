@@ -311,12 +311,64 @@ TEST_F(DocParseSpcE2ETest, TruncatedParsePublishesReadyWithAWarning) {
     EXPECT_EQ(row.status, DocStatus::kReady);
     EXPECT_EQ(row.error_message.rfind("CX_WARN_PAGES_TRUNCATED: ", 0), 0u) << row.error_message;
     EXPECT_NE(row.error_message.find("200 of 498"), std::string::npos) << row.error_message;
+    EXPECT_EQ(row.error_message.find("kept whole"), std::string::npos) << row.error_message;
 
     bool tagged = false;
     for (const auto& b : BlocksOf(doc_id)) {
         tagged |= b.metadata_json.find("\"pages_truncated\":true") != std::string::npos;
     }
     EXPECT_TRUE(tagged) << "block metadata records the truncation";
+}
+
+// A paragraph that runs past the limit without usable per-page spans was kept whole,
+// so part of its later-page text is indexed: the warning names that exception.
+TEST_F(DocParseSpcE2ETest, TruncationWarningNamesAParagraphKeptWholePastTheLimit) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.page_count_total = 2;
+    parsed.metadata.pages_truncated = true;
+    parsed.metadata.max_pages_applied = 1;
+    parsed.metadata.paragraphs_kept_whole_past_limit = 1;
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+    ASSERT_TRUE(f.Acquire().ok());
+    CortrixDoc row;
+    ASSERT_EQ(f.store().doc_get(doc_id, row), 0);
+    EXPECT_EQ(row.status, DocStatus::kReady);
+    EXPECT_EQ(row.error_message,
+              "CX_WARN_PAGES_TRUNCATED: indexed the first 1 of 2 pages; pages past the page limit "
+              "(spc.max_pages = 1) were not indexed, except part of 1 paragraph that continues past "
+              "page 1: the parser gave no usable per-page spans to cut it at the page break, so it "
+              "was kept whole");
+}
+
+TEST_F(DocParseSpcE2ETest, TruncationWarningCountsParagraphsKeptWholePastTheLimit) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.page_count_total = 498;
+    parsed.metadata.pages_truncated = true;
+    parsed.metadata.max_pages_applied = 200;
+    parsed.metadata.paragraphs_kept_whole_past_limit = 3;
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+    ASSERT_TRUE(f.Acquire().ok());
+    CortrixDoc row;
+    ASSERT_EQ(f.store().doc_get(doc_id, row), 0);
+    EXPECT_NE(row.error_message.find(", except part of 3 paragraphs that continue past page 200: "
+                                     "the parser gave no usable per-page spans to cut them at the "
+                                     "page break, so they were kept whole"),
+              std::string::npos)
+        << row.error_message;
 }
 
 // E2E failure (symmetric): a real SPC write failure (vector AddPoints forced to fail → C2

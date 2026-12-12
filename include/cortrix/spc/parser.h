@@ -84,6 +84,10 @@ struct DocumentMetadata {
     int page_count_total = -1;     ///< Pages in the source file before the page limit (-1=unknown)
     bool pages_truncated = false;  ///< true when pages past max_pages were dropped
     int max_pages_applied = 0;     ///< The page limit the parser applied (0 = none)
+    /// Paragraphs that continue past the page limit but were kept whole under their first page,
+    /// because the parser gave no usable per-page spans to cut them at the page break; part of
+    /// their later-page text is indexed. 0 when the parser does not report it.
+    int paragraphs_kept_whole_past_limit = 0;
     std::string doc_language;      ///< Primary document language — F35 {{doc_language}} / consumed by F03
     int64_t upload_timestamp = 0;  ///< Upload timestamp (Unix epoch ms) — F35 {{upload_timestamp}}
     int64_t parse_time_ms = 0;     ///< Parse duration

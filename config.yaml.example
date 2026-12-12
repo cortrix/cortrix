@@ -150,7 +150,8 @@ spc:
                              # A paragraph that runs over the limit is cut at the page break,
                              # using the per-page character spans the parser reports; one whose
                              # spans are missing or leave any of its text (other than
-                             # whitespace) outside them is kept whole under its first page.
+                             # whitespace) outside them is kept whole under its first page,
+                             # and the warning then says how many such paragraphs there are.
 
   # Vision LLM enhancement (optional): after OCR, use the vision_llm role's model to refine recognition quality
   # Also configure the vision_llm role section below and uncomment
