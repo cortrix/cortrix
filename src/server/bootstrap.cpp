@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -76,6 +77,7 @@
 // [V1.0 acceptance · Wave2 integration] A3 startup validation / A4+TC4 F13 agent_trace
 // global wiring / A6 doc-summary discover route / F query-trace EngineInstrumentation.
 #include "cortrix/onnx/startup_validator.h"               // A3 F22 fail-fast ONNX validation
+#include "cortrix/onnx/onnx_cli.h"
 #include "cortrix/auth/auth_middleware.h"                 // A6 WithAuth for the discover route
 #include "cortrix/doc_summary/discover_handler.h"         // A6 GET /documents/discover
 #include "cortrix/agent_trace/agent_trace_schema.h"       // TC4 agent_trace in global catalog.db
@@ -200,6 +202,11 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         return *rc;
     }
 
+    if (auto rc = cortrix::onnx::MaybeRunRuntimeVersionCli(argc, argv, std::cout, std::cerr);
+        rc.has_value()) {
+        return *rc;
+    }
+
     // Parse --config <path> argument
     std::string config_path;
     for (int i = 1; i < argc; ++i) {
@@ -235,6 +242,10 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             std::cerr << "  - " << error << '\n';
         }
         return 1;
+    }
+
+    if (cortrix::onnx::HasCheckOnnxFlag(argc, argv)) {
+        return cortrix::onnx::RunCheckOnnxCli(config, std::cout, std::cerr);
     }
 
     // 2. Initialize logging

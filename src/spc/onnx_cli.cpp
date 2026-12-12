@@ -29,6 +29,30 @@ OnnxMetrics::StartupResult OutcomeFromStatus(const Status& status) {
 
 }  // namespace
 
+std::optional<int> MaybeRunRuntimeVersionCli(int argc, char* argv[],
+                                           std::ostream& out, std::ostream& err) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) != "--runtime-version") continue;
+        if (Runtime::IsRuntimeLinked()) {
+            const auto version = Runtime::GetRuntimeVersion();
+            if (!version.empty()) {
+                out << version << '\n';
+                return 0;
+            }
+        }
+        err << "error: ONNX Runtime is not linked into this cortrix-server build\n";
+        return 1;
+    }
+    return std::nullopt;
+}
+
+bool HasCheckOnnxFlag(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--check-onnx") return true;
+    }
+    return false;
+}
+
 int RenderCheckOnnxReport(const StartupValidator::ValidationReport& report,
                           std::ostream& out, std::ostream& err) {
     // Record the outcome (TC-15) — the dry-run is the same validation an Agent

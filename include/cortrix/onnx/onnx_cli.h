@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <ostream>
 #include <string>
 
@@ -17,18 +18,23 @@ namespace cortrix::onnx {
 /// structured fields; on success the per-check OK lines go to `out` (stdout).
 ///
 /// Pure rendering over a given report → fully testable with no real server /
-/// no real models. This is the dry-run path's core; the `main.cpp` argv
-/// dispatch that builds the report from a loaded config and calls this is the
-/// thin D3.5 wiring (see RunCheckOnnxCli).
+/// no real models. RunServer dispatches the dry-run through RunCheckOnnxCli
+/// after loading and validating the config, before starting the server.
 int RenderCheckOnnxReport(const StartupValidator::ValidationReport& report,
                           std::ostream& out, std::ostream& err);
 
 /// Full `--check-onnx` entry: collect registered models from `config`, run
 /// StartupValidator::ValidateVerbose, render via RenderCheckOnnxReport. Returns
-/// the exit code. Standalone-usable, but its CALLER (the argv branch in
-/// main.cpp, before server boot) is D3.5 wiring — kept out of this Story's
-/// scope to honor the D3 standalone rule.
+/// the exit code. Called by RunServer before logging and server startup.
 int RunCheckOnnxCli(const CortrixConfig& config,
                     std::ostream& out, std::ostream& err);
+
+/// Print the loaded runtime version and exit without starting the server.
+/// Returns nullopt unless an argument after the program name is --runtime-version.
+std::optional<int> MaybeRunRuntimeVersionCli(int argc, char* argv[],
+                                           std::ostream& out, std::ostream& err);
+
+/// Recognize --check-onnx after the program name for validation without server startup.
+bool HasCheckOnnxFlag(int argc, char* argv[]);
 
 }  // namespace cortrix::onnx

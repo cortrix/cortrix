@@ -58,6 +58,8 @@ Do not use this single-library procedure for the CUDA flavor. For CUDA, update
 the pinned ORT version, URL/hash, and compatible CUDA/cuDNN image together,
 rebuild `deploy/Dockerfile.cuda`, then run the CUDA capability smoke.
 
+`cortrix-server --runtime-version` prints the loaded ONNX Runtime version (for example, `1.17.1`) and exits without starting the server.
+
 ```bash
 # 1. Back up the current library (tag it with the version you are replacing).
 sudo cp /usr/local/lib/libonnxruntime.so \
