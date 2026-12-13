@@ -143,6 +143,19 @@ for contract in 'org.opencontainers.image.revision' 'model-manifest.tsv' \
     fi
 done
 
+echo "Test 6: CUDA Dockerfile ships the same QuickStart deploy files"
+CUDA_DOCKERFILE="$DEPLOY_DIR/Dockerfile.cuda"
+for contract in 'COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv' \
+    'COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh' \
+    'COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt' \
+    'COPY deploy/download-models.sh /app/scripts/download-models.sh'; do
+    if contains "$DOCKERFILE" "$contract" && contains "$CUDA_DOCKERFILE" "$contract"; then
+        pass "both Dockerfiles contain: $contract"
+    else
+        fail "Dockerfile and Dockerfile.cuda differ on: $contract"
+    fi
+done
+
 if [ "${CORTRIX_TEST_DOCKER_BUILD:-0}" = "1" ]; then
     if docker build --build-arg CORTRIX_SOURCE_REVISION=test-revision \
         -t cortrix:quickstart-contract-test -f "$DOCKERFILE" "$PROJECT_DIR"; then
