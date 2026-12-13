@@ -38,7 +38,8 @@ fi
 for contract in 'CORTRIX_PROFILE:-quickstart' 'CORTRIX_LLM_ENABLED:-false' \
     'CORTRIX_AGENT_ENABLED:-false' 'CORTRIX_QUICKSTART_BOOTSTRAP_ENABLED:-true' \
     'real embedding/reranker asset is missing or unsafe' \
-    "rm -f \"\$CORTRIX_QUICKSTART_READY_FILE\""; do
+    "rm -f \"\$CORTRIX_QUICKSTART_READY_FILE\"" \
+    'is read-only and spc.python_bin does not point at the parser venv'; do
     if contains "$ENTRYPOINT" "$contract"; then
         pass "entrypoint contains $contract"
     else
