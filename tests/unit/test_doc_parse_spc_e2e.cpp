@@ -193,6 +193,25 @@ protected:
         return out;
     }
 
+    // Run one statement on the test-ns database through a scoped façade.
+    void ExecSql(const std::string& sql) {
+        resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+        ASSERT_TRUE(f.Acquire().ok());
+        char* err = nullptr;
+        ASSERT_EQ(sqlite3_exec(f.store().db_handle(), sql.c_str(), nullptr, nullptr, &err),
+                  SQLITE_OK)
+            << (err ? err : "");
+        sqlite3_free(err);
+    }
+
+    DocStatus StatusOf(const std::string& doc_id) {
+        resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+        EXPECT_TRUE(f.Acquire().ok());
+        CortrixDoc row;
+        EXPECT_EQ(f.store().doc_get(doc_id, row), 0);
+        return row.status;
+    }
+
     // Create a queued task, mark it processing (as the worker would), return it.
     async::TaskInfo SeedProcessingTask(const std::string& doc_id) {
         async::TaskInfo t;
@@ -388,6 +407,25 @@ TEST_F(DocParseSpcE2ETest, SpcWriteFailureRollsBackAndFinalizesFailed) {
 
     // C2 rollback wiped any partially-inserted blocks — nothing persisted.
     EXPECT_EQ(BlocksOf(doc_id).size(), 0u);
+}
+
+// E2E, the ready write fails on every try: the document's chunks are stored, but its
+// row cannot be marked ready (the write is aborted each time). The retries do not
+// change what follows: the task is finalized COMPLETED, and the row is left in
+// processing with its chunks in place.
+TEST_F(DocParseSpcE2ETest, ReadyWriteFailingOnEveryTryLeavesTheTaskCompletedAndTheRowProcessing) {
+    const std::string doc_id = SeedDoc();
+    ExecSql("CREATE TRIGGER abort_ready BEFORE UPDATE OF status ON documents WHEN OLD.doc_id = '" +
+            doc_id + "' AND NEW.status = 'ready' BEGIN SELECT RAISE(ABORT, 'forced'); END");
+
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    Status s = proc.ProcessTask(task);
+
+    EXPECT_TRUE(s.ok()) << s.message();
+    EXPECT_EQ(mgr_.GetTask(task.task_id).value().status, async::task_status::kCompleted);
+    EXPECT_EQ(StatusOf(doc_id), DocStatus::kProcessing);
+    EXPECT_GT(BlocksOf(doc_id).size(), 0u);
 }
 
 // E2E (truly async, main.cpp 7b topology): a kTaskDocParse submitted to the REAL scheduler
