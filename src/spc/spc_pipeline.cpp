@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
@@ -134,6 +135,12 @@ constexpr const char* kUnpublishedMessage =
     "could not mark this version ready; any earlier version stays in place, and the "
     "next upload of this file, or its next change or event, replaces it";
 
+// A ready write that failed is tried again this many times, for a document whose task
+// has no version to withdraw. Each try already waits the store's lock wait, so the
+// pause between tries is short.
+constexpr int kReadyWriteRetries = 3;
+constexpr std::chrono::milliseconds kReadyWriteRetryPause{100};
+
 }  // namespace
 
 SPCPipeline::SPCPipeline(cortrix::spc::DocumentParserFactory& parser_factory,
@@ -159,8 +166,18 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
     int64_t retired = 0;
     // A caveat (task.ready_warning, e.g. pages past the page limit) is written with
     // the ready status in the same transaction as the version retirement.
-    const int rc =
-        store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    int rc = store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    // A new version of an uploaded or watched file that cannot be marked ready is
+    // withdrawn below. A task of any other type has no such step, so its write is
+    // tried again first: the usual cause is a database another writer kept busy past
+    // the store's lock wait, and that passes. On the SQLite store a failed write
+    // applied nothing.
+    const bool versioned =
+        task.source_type == "http_upload" || task.source_type == "watch_dir";
+    for (int retry = 0; rc == -1 && !versioned && retry < kReadyWriteRetries; ++retry) {
+        std::this_thread::sleep_for(kReadyWriteRetryPause);
+        rc = store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    }
     if (rc == 0) return 0;
     if (rc == -2) {
         // The write refuses a deleted row. A row that is there and deleted was
@@ -182,9 +199,10 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
     // The version could not be marked ready. A new version of an uploaded or watched
     // file is then deleted while an earlier version of the file is live, so the two are
     // never served together. The task's type decides: a task of another type, such as
-    // a batch task that reuses the id of an uploaded row, never deletes it, and keeps
-    // today's outcome (logged, done, the row left processing until restart recovery).
-    if (task.source_type == "http_upload" || task.source_type == "watch_dir") {
+    // a batch task that reuses the id of an uploaded row, never deletes it. Once its
+    // retries have failed too, it keeps today's outcome (logged, done, the row left
+    // processing until restart recovery).
+    if (versioned) {
         const int wrc = store.doc_withdraw_version(task.doc_id, now_ms, kWithdrawnMessage);
         if (wrc == 0) {
             CORTRIX_LOG_WARN("spc",
@@ -221,8 +239,8 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
         task.error_message = kUnpublishedMessage;
         return -1;
     }
-    CORTRIX_LOG_WARN("spc", "ready write failed for doc_id={} ns={} rc={}", task.doc_id,
-                     facade.namespace_id(), rc);
+    CORTRIX_LOG_WARN("spc", "ready write failed for doc_id={} ns={} rc={} after {} tries",
+                     task.doc_id, facade.namespace_id(), rc, kReadyWriteRetries + 1);
     return 0;
 }
 
