@@ -11,6 +11,8 @@
 # enforcement by NVIDIA Container Toolkit.
 # ==========================================================
 
+ARG CORTRIX_SOURCE_REVISION=local-source
+
 # ========== Stage 1: C++ Builder ==========
 FROM ubuntu:22.04@sha256:0d779ea97881505f5ef0039336ee85edba27519bdba968c284c86ee066a973c8 AS builder
 
@@ -51,8 +53,13 @@ COPY tests          cortrix/tests/
 
 # CMake selects the official ONNX Runtime 1.17.1 Linux x86_64 GPU asset and
 # verifies its repository-locked SHA-256 before extraction.
+# CORTRIX_SOURCE_REVISION (the image build arg) feeds the cortrix_build_info
+# metric; the build context has no .git. Non-hex values such as the default
+# "local-source" give an empty commit label.
+ARG CORTRIX_SOURCE_REVISION
 RUN mkdir -p build && cd build && \
     cmake -DCMAKE_BUILD_TYPE=Release \
+          -DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}" \
           -DBUILD_TESTS=OFF \
           -DCORTRIX_ONNX_RUNTIME_FLAVOR=cuda \
           ../cortrix && \

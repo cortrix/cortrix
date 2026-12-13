@@ -14,6 +14,7 @@
 #include <sqlite3.h>
 
 #include "cortrix/logging/logging.h"
+#include "cortrix/common/build_info.h"
 #include "cortrix/common/version.h"  // [P5] single SoT for the version string
 #include "cortrix/auth/api_key_auth.h"
 // [D3.5 r2 · Wave P · P1] P08-CE auth: platform.db + bootstrap + API Keys REST.
@@ -1449,7 +1450,8 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // OpenMetrics endpoint on a loopback-only, separate port. The MetricsServer
     // always renders the DeployMetrics gauges (disk/shutdown/uptime/build_info); the
     // §5.3 subsystem recorders are AddSource()'d below.
-    cortrix::deploy::DeployMetrics::Instance().SetBuildInfo(cortrix::kCortrixVersion, "", "");
+    cortrix::deploy::DeployMetrics::Instance().SetBuildInfo(
+        cortrix::kCortrixVersion, cortrix::BuildGitCommit(), cortrix::BuildDate());
     cortrix::deploy::DeployMetrics::Instance().MarkStart();
     int metrics_port = 9091;
     if (const char* value = std::getenv("CORTRIX_METRICS_PORT"); value && *value) {
