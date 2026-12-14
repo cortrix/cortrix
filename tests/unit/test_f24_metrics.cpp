@@ -39,7 +39,9 @@ TEST_F(DeployMetricsTest, BuildInfoCarriesCompiledCommitAndDate) {
     EXPECT_EQ(commit.find_first_not_of("0123456789abcdefABCDEF"), std::string::npos);
     // Date: CMake generates a UTC timestamp unless overridden with an empty value.
     EXPECT_FALSE(date.empty());
-    M().SetBuildInfo("9.9.9", commit, date);
+    // A variable, not a literal: scripts/sync_version.py expects exactly one SetBuildInfo("<semver>" in this file.
+    const std::string version = "9.9.9";
+    M().SetBuildInfo(version, commit, date);
     const std::string out = M().Render();
     EXPECT_TRUE(Contains(out, "git_commit=\"" + commit + "\""));
     EXPECT_TRUE(Contains(out, "build_date=\"" + date + "\""));
