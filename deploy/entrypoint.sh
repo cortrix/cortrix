@@ -50,10 +50,11 @@ if [ "$CORTRIX_WEB_UI_ENABLED" = "true" ]; then
 fi
 # ---------- 1b. First-run provisioning (PROFILE != lite) ----------
 # Models and the docling/paddleocr parser stack are NOT baked into the image;
-# on first run (PROFILE=quickstart, the default) they are provisioned into the /data
-# volume so they persist across restarts (only the first boot pays the cost).
-# PROFILE=lite skips this: txt/md ingestion + BM25 still work, embedding runs in
-# stub mode, and PDF/image parsing is unavailable.
+# quickstart (the default) and full provision models into the /data volume on
+# first run so they persist across restarts. Only full provisions the parser
+# stack; quickstart and lite keep the plain-text (txt/md) parser path.
+# PROFILE=lite skips provisioning: txt/md ingestion + BM25 still work, embedding
+# runs in stub mode, and PDF/Office/HTML/image parsing is unavailable.
 export CORTRIX_PROFILE="${CORTRIX_PROFILE:-quickstart}"
 case "$CORTRIX_PROFILE" in
     quickstart|full|lite) ;;

@@ -81,7 +81,8 @@ ParsedDoc PaddleOCRParser::Parse(const std::string& filepath,
     if (!sp.launched) {
         return MakeErrorDoc(ParserErrorCode::kSubprocessFailed,
                             "Failed to launch PaddleOCR bridge subprocess",
-                            {{"hint", "Python is not installed or the paddleocr dependency is missing"}}, Name());
+                            {{"hint", "Python is not installed or the paddleocr dependency is missing"},
+                             {"launch_failed", true}, {"python_path", config_.python_path}}, Name());
     }
     if (sp.timed_out) {
         return MakeErrorDoc(ParserErrorCode::kParseTimeout,

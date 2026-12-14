@@ -150,6 +150,8 @@ TEST_F(PaddleOCRParserTest, LaunchFailure_SubprocessFailed) {
     ParsedDoc doc = p.Parse("/tmp/scan.pdf");
     EXPECT_EQ(doc.status, ParserErrorCode::kSubprocessFailed);
     EXPECT_EQ(doc.structured_data["code"], "CX_ERR_SUBPROCESS_FAILED");
+    EXPECT_EQ(doc.structured_data["python_path"], cfg.python_path);
+    EXPECT_EQ(doc.structured_data["launch_failed"], true);
     EXPECT_NE(doc.structured_data["hint"].get<std::string>().find("paddleocr"),
               std::string::npos);
 }

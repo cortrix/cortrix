@@ -59,7 +59,8 @@ ParsedDoc DoclingParser::Parse(const std::string& filepath,
     if (!sp.launched) {
         return MakeErrorDoc(ParserErrorCode::kSubprocessFailed,
                             "Failed to launch Docling bridge subprocess",
-                            {{"hint", "Python is not installed or dependencies are missing"}}, Name());
+                            {{"hint", "Python is not installed or dependencies are missing"},
+                             {"launch_failed", true}, {"python_path", config_.python_path}}, Name());
     }
     if (sp.timed_out) {
         return MakeErrorDoc(ParserErrorCode::kParseTimeout,
