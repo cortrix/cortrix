@@ -234,8 +234,10 @@ COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
 
 # Liveness monitor run by supervisord (see deploy/supervisord.conf).
 COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh
+# Parser status the entrypoint reports on /health (see deploy/entrypoint.sh).
+COPY deploy/parser-status.sh /app/scripts/parser-status.sh
 RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh \
-    /app/scripts/health-monitor.sh
+    /app/scripts/health-monitor.sh /app/scripts/parser-status.sh
 
 # Install Python deps from wheels (fast, no compilation)
 # Fail the build loudly if the cortrix-agent deps cannot install — a silent

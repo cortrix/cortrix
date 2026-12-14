@@ -16,7 +16,7 @@ echo "Cortrix Docker QuickStart contract tests"
 echo "Test 1: required files and shell syntax"
 for file in Dockerfile docker-compose.yml cortrix.yaml supervisord.conf \
     entrypoint.sh healthcheck.sh download-models.sh quickstart-bootstrap.sh \
-    health-monitor.sh model-manifest.tsv fixtures/quickstart-demo.txt; do
+    health-monitor.sh parser-status.sh model-manifest.tsv fixtures/quickstart-demo.txt; do
     if [ -f "$DEPLOY_DIR/$file" ]; then
         pass "$file exists"
     else
@@ -24,7 +24,7 @@ for file in Dockerfile docker-compose.yml cortrix.yaml supervisord.conf \
     fi
 done
 for file in entrypoint.sh healthcheck.sh download-models.sh quickstart-bootstrap.sh \
-    health-monitor.sh; do
+    health-monitor.sh parser-status.sh; do
     if bash -n "$DEPLOY_DIR/$file"; then
         pass "$file syntax is valid"
     else
@@ -153,6 +153,7 @@ for contract in 'COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv' 
     'COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh' \
     'COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt' \
     'COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh' \
+    'COPY deploy/parser-status.sh /app/scripts/parser-status.sh' \
     'COPY deploy/download-models.sh /app/scripts/download-models.sh'; do
     if contains "$DOCKERFILE" "$contract" && contains "$CUDA_DOCKERFILE" "$contract"; then
         pass "both Dockerfiles contain: $contract"

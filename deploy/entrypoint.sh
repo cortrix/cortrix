@@ -327,7 +327,7 @@ PYWARM
         echo "[provision] parser python_bin -> $CORTRIX_OCR_VENV/bin/python3"
     elif [ -x "$CORTRIX_OCR_VENV/bin/python3" ] && \
          ! grep -Eq "^[[:space:]]+python_bin:[[:space:]]*['\"]?$CORTRIX_OCR_VENV/bin/python3['\"]?[[:space:]]*(#.*)?$" /app/config/cortrix.yaml; then
-        echo "[provision] WARN: /app/config/cortrix.yaml is read-only and spc.python_bin does not point at the parser venv; PDF/image parsing will fail with \"All parsers failed\" until the mounted config sets spc.python_bin to $CORTRIX_OCR_VENV/bin/python3"
+        echo "[provision] WARN: /app/config/cortrix.yaml is read-only and spc.python_bin does not point at the parser venv; PDF and image uploads will fail with CX_ERR_PARSE_FAILED (parser_error names spc.python_bin) until the mounted config sets spc.python_bin to $CORTRIX_OCR_VENV/bin/python3"
     fi
     fi
 fi
@@ -337,16 +337,13 @@ fi
 # "healthy". The server reads CORTRIX_PARSER_STATUS and adds a components.parser
 # entry, degrading overall status only when "unavailable". States:
 #   disabled    — PROFILE=lite/quickstart, OCR intentionally off (not an error)
-#   ok          — docling imports, OCR ready
-#   unavailable — full profile but the parser stack failed to provision (the alarm)
+#   ok          — the interpreter in spc.python_bin imports docling, OCR ready
+#   unavailable — full profile but that interpreter cannot import docling: the
+#                 parser stack failed to provision, or a read-only config still
+#                 names the system python3 (the alarm)
 # Left unset on dev/native runs → the server omits the component (prior behavior).
-if [ "$CORTRIX_PROFILE" = "lite" ] || [ "$CORTRIX_PROFILE" = "quickstart" ]; then
-    export CORTRIX_PARSER_STATUS="disabled"
-elif "$CORTRIX_OCR_VENV/bin/python3" -c "import docling" >/dev/null 2>&1; then
-    export CORTRIX_PARSER_STATUS="ok"
-else
-    export CORTRIX_PARSER_STATUS="unavailable"
-fi
+CORTRIX_PARSER_STATUS="$(/app/scripts/parser-status.sh "$CORTRIX_PROFILE" /app/config/cortrix.yaml)"
+export CORTRIX_PARSER_STATUS
 
 # F02 reranker. Non-lite profiles require the pinned real model; lite is the
 # only explicit stub profile.

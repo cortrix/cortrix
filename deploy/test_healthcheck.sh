@@ -311,6 +311,55 @@ else
     fail "health monitor mishandles zero-padded settings 030 and 0600 (first restart at second $(head -n 1 "$SIM_STATE/restarts" 2>/dev/null))"
 fi
 
+# --- Parser status on /health: the interpreter the config names decides it ---
+PARSER_STATUS="$DEPLOY_DIR/parser-status.sh"
+CONFIG_YAML="$DEPLOY_DIR/cortrix.yaml"
+if bash -n "$PARSER_STATUS" && \
+   contains "$ENTRYPOINT" '/app/scripts/parser-status.sh "$CORTRIX_PROFILE" /app/config/cortrix.yaml' && \
+   ! grep -F 'is read-only and spc.python_bin' "$ENTRYPOINT" | grep -Fq 'All parsers failed' && \
+   not_contains "$CONFIG_YAML" 'All parsers failed' && \
+   contains "$ENTRYPOINT" 'PDF and image uploads will fail with CX_ERR_PARSE_FAILED'; then
+    pass "entrypoint reports the parser status of the configured interpreter and names the current error"
+else
+    fail "entrypoint parser status or read-only config warning is stale"
+fi
+
+# Stub interpreters: one imports docling, one does not. The PATH stub python3
+# stands in for a system Python without the parser stack.
+mkdir -p "$STUB_DIR/py" "$STUB_DIR/py-path"
+cat > "$STUB_DIR/py/with-docling" <<'STUB'
+#!/bin/bash
+[ "$1" = "-c" ] && [ "$2" = "import docling" ]
+STUB
+printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/py/without-docling"
+cp "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
+chmod +x "$STUB_DIR/py/with-docling" "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
+parser_status_for() {  # profile, config text
+    printf '%s\n' "$2" > "$STUB_DIR/parser-config.yaml"
+    PATH="$STUB_DIR/py-path:$PATH" bash "$PARSER_STATUS" "$1" "$STUB_DIR/parser-config.yaml"
+}
+WITH="$STUB_DIR/py/with-docling"
+WITHOUT="$STUB_DIR/py/without-docling"
+for case_line in \
+    "quickstart|spc:\n  python_bin: $WITH|disabled" \
+    "lite|spc:\n  python_bin: $WITH|disabled" \
+    "full|spc:\n  python_bin: $WITH|ok" \
+    "full|spc:\n  python_bin: \"$WITH\"  # parser venv|ok" \
+    "full|spc:\n  python_bin: $WITHOUT|unavailable" \
+    "full|spc:\n  python_bin: python3|unavailable" \
+    "full|spc:\n  parser_timeout_s: 120|unavailable"; do
+    profile="${case_line%%|*}"
+    rest="${case_line#*|}"
+    config="$(printf '%b' "${rest%|*}")"
+    expected="${case_line##*|}"
+    actual="$(parser_status_for "$profile" "$config")"
+    if [ "$actual" = "$expected" ]; then
+        pass "parser status is $expected for profile $profile with config: $(echo "$config" | tr '\n' ' ')"
+    else
+        fail "parser status is $actual, expected $expected, for profile $profile with config: $(echo "$config" | tr '\n' ' ')"
+    fi
+done
+
 TOTAL=$((PASS + FAIL))
 echo "Results: $PASS/$TOTAL passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
