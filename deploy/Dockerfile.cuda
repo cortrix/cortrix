@@ -185,8 +185,10 @@ COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
 
 # Liveness monitor run by supervisord (see deploy/supervisord.conf).
 COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh
+# Parser status the entrypoint reports on /health (see deploy/entrypoint.sh).
+COPY deploy/parser-status.sh /app/scripts/parser-status.sh
 RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh \
-    /app/scripts/health-monitor.sh
+    /app/scripts/health-monitor.sh /app/scripts/parser-status.sh
 
 RUN pip3 install --no-cache-dir /tmp/wheels/*.whl && rm -rf /tmp/wheels
 

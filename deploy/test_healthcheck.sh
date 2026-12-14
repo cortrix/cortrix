@@ -311,6 +311,76 @@ else
     fail "health monitor mishandles zero-padded settings 030 and 0600 (first restart at second $(head -n 1 "$SIM_STATE/restarts" 2>/dev/null))"
 fi
 
+# --- Parser status on /health: the interpreter the config names decides it ---
+PARSER_STATUS="$DEPLOY_DIR/parser-status.sh"
+CONFIG_YAML="$DEPLOY_DIR/cortrix.yaml"
+if bash -n "$PARSER_STATUS" && \
+   contains "$ENTRYPOINT" '/app/scripts/parser-status.sh "$CORTRIX_PROFILE" /app/config/cortrix.yaml' && \
+   ! grep -F 'is read-only and spc.python_bin' "$ENTRYPOINT" | grep -Fq 'All parsers failed' && \
+   not_contains "$CONFIG_YAML" 'All parsers failed' && \
+   contains "$ENTRYPOINT" 'PDF and image uploads will fail with CX_ERR_PARSE_FAILED'; then
+    pass "entrypoint reports the parser status of the configured interpreter and names the current error"
+else
+    fail "entrypoint parser status or read-only config warning is stale"
+fi
+
+# Stub interpreters: one imports docling, one does not. The PATH stub python3
+# stands in for a system Python without the parser stack: it fails the docling
+# probe and hands everything else (the script's YAML read) to the real python3.
+REAL_PYTHON3="$(command -v python3 || true)"
+if [ -z "$REAL_PYTHON3" ] || ! "$REAL_PYTHON3" -c 'import yaml' >/dev/null 2>&1; then
+    echo "  [SKIP] parser status behavior (needs python3 with PyYAML, as in the image)"
+else
+    mkdir -p "$STUB_DIR/py" "$STUB_DIR/py-path"
+    cat > "$STUB_DIR/py/with-docling" <<'STUB'
+#!/bin/bash
+[ "$1" = "-c" ] && [ "$2" = "import docling" ]
+STUB
+    printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/py/without-docling"
+    cat > "$STUB_DIR/py-path/python3" <<STUB
+#!/bin/bash
+if [ "\$1" = "-c" ] && [ "\$2" = "import docling" ]; then exit 1; fi
+exec "$REAL_PYTHON3" "\$@"
+STUB
+    chmod +x "$STUB_DIR/py/with-docling" "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
+    WITH="$STUB_DIR/py/with-docling"
+    WITHOUT="$STUB_DIR/py/without-docling"
+    check_parser_status() {  # expected status, profile, description, config text
+        printf '%s\n' "$4" > "$STUB_DIR/parser-config.yaml"
+        local actual
+        actual="$(PATH="$STUB_DIR/py-path:$PATH" bash "$PARSER_STATUS" "$2" "$STUB_DIR/parser-config.yaml")"
+        if [ "$actual" = "$1" ]; then
+            pass "parser status is $1 for profile $2: $3"
+        else
+            fail "parser status is $actual, expected $1, for profile $2: $3"
+        fi
+    }
+    check_parser_status disabled quickstart "quickstart, even with a working interpreter" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status disabled lite "lite, even with a working interpreter" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status ok full "spc.python_bin imports docling" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status ok full "quoted value with a trailing comment" \
+        "$(printf 'spc:\n  python_bin: "%s"  # parser venv' "$WITH")"
+    check_parser_status ok full "quoted key" \
+        "$(printf 'spc:\n  "python_bin": %s' "$WITH")"
+    check_parser_status ok full "flow mapping" \
+        "$(printf 'spc: {python_bin: %s, parser_timeout_s: 120}' "$WITH")"
+    check_parser_status unavailable full "spc.python_bin does not import docling" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITHOUT")"
+    check_parser_status unavailable full "flow mapping that does not import docling" \
+        "$(printf 'spc: {python_bin: %s}' "$WITHOUT")"
+    check_parser_status unavailable full "an earlier python_bin in another section is ignored" \
+        "$(printf 'agent:\n  python_bin: %s\nspc:\n  python_bin: %s' "$WITH" "$WITHOUT")"
+    check_parser_status unavailable full "python_bin only in another section means the default python3" \
+        "$(printf 'agent:\n  python_bin: %s\nspc:\n  parser_timeout_s: 120' "$WITH")"
+    check_parser_status unavailable full "the system python3" \
+        "$(printf 'spc:\n  python_bin: python3')"
+    check_parser_status unavailable full "an empty python_bin" \
+        "$(printf 'spc:\n  python_bin: ""')"
+fi
+
 TOTAL=$((PASS + FAIL))
 echo "Results: $PASS/$TOTAL passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

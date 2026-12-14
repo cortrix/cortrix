@@ -59,6 +59,7 @@ deploy/
 !deploy/download-models.sh
 !deploy/quickstart-bootstrap.sh
 !deploy/health-monitor.sh
+!deploy/parser-status.sh
 !deploy/model-manifest.tsv
 !deploy/fixtures/
 !deploy/fixtures/quickstart-demo.txt

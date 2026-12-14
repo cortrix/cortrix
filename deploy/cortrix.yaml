@@ -56,7 +56,8 @@ query_complexity:
 # (/data/ocr_venv) once it exists, enabling docling/paddleocr for PDF/image.
 # If you bind-mount your own config read-only, entrypoint.sh cannot do that:
 # set spc.python_bin to /data/ocr_venv/bin/python3 in your file, otherwise PDF
-# and image uploads fail with "All parsers failed" (the container logs a warning).
+# and image uploads fail with CX_ERR_PARSE_FAILED (the container logs a warning,
+# and /health reports the parser as unavailable).
 spc:
   python_bin: python3
 
