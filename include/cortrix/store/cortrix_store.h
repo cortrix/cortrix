@@ -10,6 +10,11 @@ struct sqlite3;
 
 namespace cortrix {
 
+/// doc_id of the synthetic document that owns a namespace's memory blocks: the
+/// blocks table references documents(doc_id), so every memory block points at it.
+/// It is not a user document, and doc_count() leaves it out.
+inline constexpr const char* kMemoryDocId = "__cortrix_memory__";
+
 /// Metadata + full-text search vtable interface.
 /// Return value convention: 0 = success, -1 = generic error, -2 = not found, -3 = already exists
 class CortrixStore {
@@ -134,6 +139,7 @@ public:
                                     CortrixDoc& doc) = 0;
     virtual int doc_find_by_hash(const std::string& content_hash,
                                   CortrixDoc& doc) = 0;
+    /// Number of documents, not counting the synthetic memory document (kMemoryDocId).
     virtual int doc_count(int64_t* count) = 0;
 
     // ---- Block CRUD ----

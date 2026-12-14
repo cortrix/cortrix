@@ -12,6 +12,7 @@
 #include "cortrix/common/data_types.h"
 #include "cortrix/id/hash.h"
 #include "cortrix/logging/logging.h"
+#include "cortrix/store/cortrix_store.h"
 #include "cortrix/spc/onnx_embedder.h"
 #include "cortrix/store/cortrix_store.h"
 #include "cortrix/store/iindex.h"
@@ -27,10 +28,9 @@ namespace {
 uint64_t MemBlockId(const std::string& ulid) { return id::HashChildIdToBlockId(ulid); }
 
 // Memory facts are blocks, and the blocks table FK-references documents(doc_id). All
-// extracted memories in a namespace share one stable synthetic "memory document" so
-// the FK is satisfied without tying a fact to a real ingested doc. Idempotent: created
-// once per namespace store, reused thereafter.
-constexpr const char* kMemoryDocId = "__cortrix_memory__";
+// extracted memories in a namespace share one stable synthetic "memory document"
+// (kMemoryDocId, cortrix_store.h) so the FK is satisfied without tying a fact to a real
+// ingested doc. Idempotent: created once per namespace store, reused thereafter.
 
 void EnsureMemoryDoc(CortrixStore& store) {
     CortrixDoc existing;
