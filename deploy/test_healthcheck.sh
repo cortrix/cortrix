@@ -325,40 +325,61 @@ else
 fi
 
 # Stub interpreters: one imports docling, one does not. The PATH stub python3
-# stands in for a system Python without the parser stack.
-mkdir -p "$STUB_DIR/py" "$STUB_DIR/py-path"
-cat > "$STUB_DIR/py/with-docling" <<'STUB'
+# stands in for a system Python without the parser stack: it fails the docling
+# probe and hands everything else (the script's YAML read) to the real python3.
+REAL_PYTHON3="$(command -v python3 || true)"
+if [ -z "$REAL_PYTHON3" ] || ! "$REAL_PYTHON3" -c 'import yaml' >/dev/null 2>&1; then
+    echo "  [SKIP] parser status behavior (needs python3 with PyYAML, as in the image)"
+else
+    mkdir -p "$STUB_DIR/py" "$STUB_DIR/py-path"
+    cat > "$STUB_DIR/py/with-docling" <<'STUB'
 #!/bin/bash
 [ "$1" = "-c" ] && [ "$2" = "import docling" ]
 STUB
-printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/py/without-docling"
-cp "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
-chmod +x "$STUB_DIR/py/with-docling" "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
-parser_status_for() {  # profile, config text
-    printf '%s\n' "$2" > "$STUB_DIR/parser-config.yaml"
-    PATH="$STUB_DIR/py-path:$PATH" bash "$PARSER_STATUS" "$1" "$STUB_DIR/parser-config.yaml"
-}
-WITH="$STUB_DIR/py/with-docling"
-WITHOUT="$STUB_DIR/py/without-docling"
-for case_line in \
-    "quickstart|spc:\n  python_bin: $WITH|disabled" \
-    "lite|spc:\n  python_bin: $WITH|disabled" \
-    "full|spc:\n  python_bin: $WITH|ok" \
-    "full|spc:\n  python_bin: \"$WITH\"  # parser venv|ok" \
-    "full|spc:\n  python_bin: $WITHOUT|unavailable" \
-    "full|spc:\n  python_bin: python3|unavailable" \
-    "full|spc:\n  parser_timeout_s: 120|unavailable"; do
-    profile="${case_line%%|*}"
-    rest="${case_line#*|}"
-    config="$(printf '%b' "${rest%|*}")"
-    expected="${case_line##*|}"
-    actual="$(parser_status_for "$profile" "$config")"
-    if [ "$actual" = "$expected" ]; then
-        pass "parser status is $expected for profile $profile with config: $(echo "$config" | tr '\n' ' ')"
-    else
-        fail "parser status is $actual, expected $expected, for profile $profile with config: $(echo "$config" | tr '\n' ' ')"
-    fi
-done
+    printf '#!/bin/bash\nexit 1\n' > "$STUB_DIR/py/without-docling"
+    cat > "$STUB_DIR/py-path/python3" <<STUB
+#!/bin/bash
+if [ "\$1" = "-c" ] && [ "\$2" = "import docling" ]; then exit 1; fi
+exec "$REAL_PYTHON3" "\$@"
+STUB
+    chmod +x "$STUB_DIR/py/with-docling" "$STUB_DIR/py/without-docling" "$STUB_DIR/py-path/python3"
+    WITH="$STUB_DIR/py/with-docling"
+    WITHOUT="$STUB_DIR/py/without-docling"
+    check_parser_status() {  # expected status, profile, description, config text
+        printf '%s\n' "$4" > "$STUB_DIR/parser-config.yaml"
+        local actual
+        actual="$(PATH="$STUB_DIR/py-path:$PATH" bash "$PARSER_STATUS" "$2" "$STUB_DIR/parser-config.yaml")"
+        if [ "$actual" = "$1" ]; then
+            pass "parser status is $1 for profile $2: $3"
+        else
+            fail "parser status is $actual, expected $1, for profile $2: $3"
+        fi
+    }
+    check_parser_status disabled quickstart "quickstart, even with a working interpreter" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status disabled lite "lite, even with a working interpreter" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status ok full "spc.python_bin imports docling" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITH")"
+    check_parser_status ok full "quoted value with a trailing comment" \
+        "$(printf 'spc:\n  python_bin: "%s"  # parser venv' "$WITH")"
+    check_parser_status ok full "quoted key" \
+        "$(printf 'spc:\n  "python_bin": %s' "$WITH")"
+    check_parser_status ok full "flow mapping" \
+        "$(printf 'spc: {python_bin: %s, parser_timeout_s: 120}' "$WITH")"
+    check_parser_status unavailable full "spc.python_bin does not import docling" \
+        "$(printf 'spc:\n  python_bin: %s' "$WITHOUT")"
+    check_parser_status unavailable full "flow mapping that does not import docling" \
+        "$(printf 'spc: {python_bin: %s}' "$WITHOUT")"
+    check_parser_status unavailable full "an earlier python_bin in another section is ignored" \
+        "$(printf 'agent:\n  python_bin: %s\nspc:\n  python_bin: %s' "$WITH" "$WITHOUT")"
+    check_parser_status unavailable full "python_bin only in another section means the default python3" \
+        "$(printf 'agent:\n  python_bin: %s\nspc:\n  parser_timeout_s: 120' "$WITH")"
+    check_parser_status unavailable full "the system python3" \
+        "$(printf 'spc:\n  python_bin: python3')"
+    check_parser_status unavailable full "an empty python_bin" \
+        "$(printf 'spc:\n  python_bin: ""')"
+fi
 
 TOTAL=$((PASS + FAIL))
 echo "Results: $PASS/$TOTAL passed, $FAIL failed"

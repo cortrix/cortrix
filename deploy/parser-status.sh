@@ -24,12 +24,31 @@ case "$PROFILE" in
         ;;
 esac
 
-# spc.python_bin, without quotes or a trailing comment; the server's default is python3.
-PYTHON="$(sed -nE "s/^[[:space:]]+python_bin:[[:space:]]*['\"]?([^'\"#[:space:]]+)['\"]?.*$/\1/p" \
-    "$CONFIG" 2>/dev/null | head -n 1)"
-[ -n "$PYTHON" ] || PYTHON=python3
+# Read spc.python_bin as the server does: from the spc mapping of the YAML
+# document (block or flow style, quoted or plain key). When the key is absent
+# the server uses python3; when it is present, even empty, the server uses it.
+CONFIGURED="$(python3 - "$CONFIG" <<'PY' 2>/dev/null
+import sys
 
-if "$PYTHON" -c "import docling" >/dev/null 2>&1; then
+import yaml
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        document = yaml.safe_load(stream)
+except (OSError, yaml.YAMLError):
+    document = None
+spc = document.get("spc") if isinstance(document, dict) else None
+if isinstance(spc, dict) and "python_bin" in spc:
+    value = spc["python_bin"]
+    print("set:" + ("" if value is None else str(value)))
+PY
+)"
+case "$CONFIGURED" in
+    set:*) PYTHON="${CONFIGURED#set:}" ;;
+    *) PYTHON=python3 ;;
+esac
+
+if [ -n "$PYTHON" ] && "$PYTHON" -c "import docling" >/dev/null 2>&1; then
     echo ok
 else
     echo unavailable
