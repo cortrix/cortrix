@@ -43,11 +43,17 @@ sha256_file() {
     fi
 }
 
-# Wait as long as the health monitor lets a starting server load its models
-# (deploy/health-monitor.sh reads the same setting), so a slow first start
-# that the monitor allows also completes the bootstrap.
-STARTUP_WAIT_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
-case "$STARTUP_WAIT_S" in '' | *[!0-9]*) STARTUP_WAIT_S=600 ;; esac
+# Wait at least as long as the health monitor lets a starting server load its
+# models (deploy/health-monitor.sh reads the same two settings), so a slow first
+# start that the monitor accepts also completes the bootstrap. The monitor first
+# sees a new server process up to one check interval after it starts, and its
+# last check inside the grace period can land up to one more interval later, so
+# the bootstrap waits the grace period plus two check intervals.
+STARTUP_GRACE_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
+MONITOR_INTERVAL_S="${CORTRIX_HEALTH_MONITOR_INTERVAL_S:-30}"
+case "$STARTUP_GRACE_S" in '' | *[!0-9]*) STARTUP_GRACE_S=600 ;; esac
+case "$MONITOR_INTERVAL_S" in '' | *[!0-9]*) MONITOR_INTERVAL_S=30 ;; esac
+STARTUP_WAIT_S=$((STARTUP_GRACE_S + 2 * MONITOR_INTERVAL_S))
 echo "[quickstart] waiting for the Cortrix API (up to ${STARTUP_WAIT_S} seconds)"
 LIVE=0
 LIVE_DEADLINE=$(( $(date +%s) + STARTUP_WAIT_S ))

@@ -183,54 +183,100 @@ for state in BACKOFF STOPPED; do
     fi
 done
 
-# --- QuickStart bootstrap waits as long as the monitor's grace period ---
-# A simulated clock: the date stub reads it and the sleep stub advances it, so
-# minutes of waiting run in about a second. The liveness stub succeeds once the
-# clock reaches LIVE_AT; every other request answers HTTP 500, which stops the
-# bootstrap right after the liveness wait.
-mkdir -p "$STUB_DIR/clock-bin"
-cat > "$STUB_DIR/clock-bin/date" <<'STUB'
+# --- The QuickStart bootstrap keeps waiting for every start the monitor accepts ---
+# Both run against one simulated clock, with the defaults (30-second checks,
+# 600-second grace period): the date stub reads the clock and the sleep stub
+# advances it, so minutes run in about a second. The server process starts at
+# second 0 and answers liveness from second LIVE_AT; the monitor first sees it
+# at its first check, second 30. Every other request answers HTTP 500, which
+# stops the bootstrap right after its liveness wait. The rest of the bootstrap
+# reads fixed /app and /data paths and runs only in the container.
+mkdir -p "$STUB_DIR/sim-bin"
+cat > "$STUB_DIR/sim-bin/date" <<'STUB'
 #!/bin/bash
-if [ "$*" = "+%s" ]; then cat "$BOOT_STATE/clock"; else exec /bin/date "$@"; fi
+if [ "$*" = "+%s" ]; then cat "$SIM_STATE/clock"; else exec /bin/date "$@"; fi
 STUB
-cat > "$STUB_DIR/clock-bin/sleep" <<'STUB'
+cat > "$STUB_DIR/sim-bin/sleep" <<'STUB'
 #!/bin/bash
-echo $(( $(cat "$BOOT_STATE/clock") + ${1%%.*} )) > "$BOOT_STATE/clock"
+clock=$(( $(cat "$SIM_STATE/clock") + ${1%%.*} ))
+echo "$clock" > "$SIM_STATE/clock"
+# End a monitor run once the clock passes SIM_LIMIT (the monitor loops forever).
+if [ -n "${SIM_LIMIT:-}" ] && [ "$clock" -gt "$SIM_LIMIT" ]; then kill "$PPID"; fi
 STUB
-cat > "$STUB_DIR/clock-bin/curl" <<'STUB'
+cat > "$STUB_DIR/sim-bin/curl" <<'STUB'
 #!/bin/bash
 case "$*" in
-    */api/v1/system/health/live*) [ "$(cat "$BOOT_STATE/clock")" -ge "$LIVE_AT" ] ;;
-    *) printf '500' ;;
+    */api/v1/system/health/live*)
+        if [ "$(cat "$SIM_STATE/clock")" -ge "$LIVE_AT" ]; then printf 200; exit 0; fi
+        printf 000
+        exit 7 ;;
+    *) printf 500 ;;
 esac
 STUB
-chmod +x "$STUB_DIR/clock-bin/date" "$STUB_DIR/clock-bin/sleep" "$STUB_DIR/clock-bin/curl"
-run_bootstrap() {  # scenario name, simulated second at which liveness starts answering
-    export BOOT_STATE="$STUB_DIR/$1"
-    mkdir -p "$BOOT_STATE"
-    echo 0 > "$BOOT_STATE/clock"
-    PATH="$STUB_DIR/clock-bin:$PATH" LIVE_AT="$2" \
-        CORTRIX_QUICKSTART_READY_FILE="$BOOT_STATE/quickstart/ready.json" \
-        bash "$BOOTSTRAP" > "$BOOT_STATE/log" 2>&1
+cat > "$STUB_DIR/sim-bin/supervisorctl" <<'STUB'
+#!/bin/bash
+case "$*" in
+    *" pid cortrix-server") cat "$SIM_STATE/pid" ;;
+    *" status cortrix-server") echo "cortrix-server RUNNING stub" ;;
+    *" restart cortrix-server")
+        cat "$SIM_STATE/clock" >> "$SIM_STATE/restarts"
+        echo $(( $(cat "$SIM_STATE/pid") + 1 )) > "$SIM_STATE/pid" ;;
+esac
+STUB
+chmod +x "$STUB_DIR/sim-bin/"*
+sim_state() {  # scenario name
+    export SIM_STATE="$STUB_DIR/$1"
+    mkdir -p "$SIM_STATE"
+    echo 0 > "$SIM_STATE/clock"
+    echo 100 > "$SIM_STATE/pid"
+}
+monitor_accepts() {  # simulated second at which the server starts answering
+    sim_state "monitor-$1"
+    # The sleep stub ends the run with SIGTERM; the subshell keeps bash quiet about it.
+    (PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT="$1" SIM_LIMIT=$(($1 + 120)) \
+        bash "$MONITOR" > "$SIM_STATE/log" 2>&1; true) 2>/dev/null
+    [ "$(count_lines "$SIM_STATE/restarts")" -eq 0 ]
+}
+bootstrap_passes_liveness() {  # simulated second at which the server starts answering
+    sim_state "bootstrap-$1"
+    PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT="$1" \
+        CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+        bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1
+    contains "$SIM_STATE/log" '[quickstart] creating the source-backed demo namespace'
 }
 
-# A server that becomes live at second 400, after the old 360-second wait but
-# inside the default 600-second grace period, gets past the liveness wait.
-run_bootstrap live-at-400 400
-if contains "$BOOT_STATE/log" '[quickstart] creating the source-backed demo namespace' && \
-   not_contains "$BOOT_STATE/log" 'server liveness did not become available'; then
-    pass "QuickStart bootstrap waits for a server that becomes live at second 400"
+# The monitor's window: first seen at second 30 plus a 600-second grace period.
+if monitor_accepts 630 && ! monitor_accepts 631; then
+    pass "health monitor accepts a server live by second 630 and restarts one that is not"
 else
-    fail "QuickStart bootstrap gave up before a server that becomes live at second 400"
+    fail "health monitor's acceptance window is not first sight (second 30) plus the grace period"
 fi
 
-# A server that never becomes live fails the bootstrap when the wait runs out.
-run_bootstrap never-live 100000
-if contains "$BOOT_STATE/log" 'server liveness did not become available within 600 seconds' && \
-   [ "$(cat "$BOOT_STATE/clock")" -ge 600 ] && [ "$(cat "$BOOT_STATE/clock")" -le 610 ]; then
-    pass "QuickStart bootstrap stops waiting for liveness after 600 seconds"
+# Every start the monitor accepts also gets past the bootstrap's liveness wait,
+# including starts after second 600 that only the monitor's late first look allows.
+MISSED=""
+for live_at in 400 600 610 620 630; do
+    if monitor_accepts "$live_at" && ! bootstrap_passes_liveness "$live_at"; then
+        MISSED="$MISSED $live_at"
+    fi
+done
+if [ -z "$MISSED" ]; then
+    pass "QuickStart bootstrap keeps waiting for every start the health monitor accepts"
 else
-    fail "QuickStart bootstrap did not stop waiting for liveness after 600 seconds (clock $(cat "$BOOT_STATE/clock"))"
+    fail "QuickStart bootstrap gave up on starts the health monitor accepted (second$MISSED)"
+fi
+
+# A server that never becomes live fails the bootstrap once the grace period
+# plus two check intervals has passed.
+sim_state bootstrap-never
+PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=100000 \
+    CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+    bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1
+if contains "$SIM_STATE/log" 'server liveness did not become available within 660 seconds' && \
+   [ "$(cat "$SIM_STATE/clock")" -ge 660 ] && [ "$(cat "$SIM_STATE/clock")" -le 670 ]; then
+    pass "QuickStart bootstrap stops waiting for liveness after 660 seconds"
+else
+    fail "QuickStart bootstrap did not stop waiting for liveness after 660 seconds (clock $(cat "$SIM_STATE/clock"))"
 fi
 
 TOTAL=$((PASS + FAIL))

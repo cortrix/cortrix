@@ -15,9 +15,9 @@
 # When the server is not running at all, the monitor leaves it to supervisord
 # while supervisord is still retrying or the server was stopped on purpose, and
 # restarts it once supervisord has given up (FATAL) or it exited (EXITED).
-# deploy/quickstart-bootstrap.sh waits for liveness for the same
-# CORTRIX_SERVER_STARTUP_GRACE_S, so a start the monitor allows also completes
-# the QuickStart bootstrap.
+# deploy/quickstart-bootstrap.sh waits for liveness for the grace period plus
+# two check intervals, so a start the monitor accepts also completes the
+# QuickStart bootstrap.
 set -u
 
 SUPERVISOR_CONF=/etc/supervisor/conf.d/cortrix.conf
