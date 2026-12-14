@@ -46,10 +46,15 @@ COPY tests       cortrix/tests/
 
 # Build cortrix-server. Configure downloads are retried in a fresh build tree
 # because upstream TLS connections can terminate mid-transfer.
+# CORTRIX_SOURCE_REVISION (the image build arg) feeds the cortrix_build_info
+# metric; the build context has no .git. Non-hex values such as the default
+# "local-source" give an empty commit label.
+ARG CORTRIX_SOURCE_REVISION
 RUN attempt=1; \
     while true; do \
         rm -rf build && mkdir -p build; \
         if cd build && cmake -DCMAKE_BUILD_TYPE=Release \
+            -DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}" \
             -DBUILD_TESTS=OFF ../cortrix; then \
             cd /build; \
             break; \

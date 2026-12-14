@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "cortrix/common/build_info.h"
 #include "cortrix/deploy/deploy_metrics.h"
 
 // F24-S5/S6 coverage: the deployment/system gauges (disk_usage_ratio /
@@ -29,6 +30,21 @@ TEST_F(DeployMetricsTest, DiskUsageRatioGaugeClampsAndRoundTrips) {
     EXPECT_DOUBLE_EQ(M().DiskUsageRatio(), 1.0);
     M().SetDiskUsageRatio(-0.3);  // clamp low
     EXPECT_DOUBLE_EQ(M().DiskUsageRatio(), 0.0);
+}
+
+TEST_F(DeployMetricsTest, BuildInfoCarriesCompiledCommitAndDate) {
+    const std::string commit = cortrix::BuildGitCommit();
+    const std::string date = cortrix::BuildDate();
+    // Commit: hex when a checkout (or -DCORTRIX_GIT_COMMIT) supplied one, else "".
+    EXPECT_EQ(commit.find_first_not_of("0123456789abcdefABCDEF"), std::string::npos);
+    // Date: CMake generates a UTC timestamp unless overridden with an empty value.
+    EXPECT_FALSE(date.empty());
+    // A variable, not a literal: scripts/sync_version.py expects exactly one SetBuildInfo("<semver>" in this file.
+    const std::string version = "9.9.9";
+    M().SetBuildInfo(version, commit, date);
+    const std::string out = M().Render();
+    EXPECT_TRUE(Contains(out, "git_commit=\"" + commit + "\""));
+    EXPECT_TRUE(Contains(out, "build_date=\"" + date + "\""));
 }
 
 TEST_F(DeployMetricsTest, ShutdownStatusGaugeClampsToZeroOneTwo) {

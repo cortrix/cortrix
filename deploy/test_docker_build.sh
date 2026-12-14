@@ -167,6 +167,18 @@ else
     echo "  [SKIP] Docker image build (set CORTRIX_TEST_DOCKER_BUILD=1)"
 fi
 
+echo "Test 7: both Dockerfiles pass the source revision into CMake"
+for dockerfile in "$DOCKERFILE" "$DEPLOY_DIR/Dockerfile.cuda"; do
+    for contract in 'ARG CORTRIX_SOURCE_REVISION=local-source' \
+        '-DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}"'; do
+        if contains "$dockerfile" "$contract"; then
+            pass "$(basename "$dockerfile") contains $contract"
+        else
+            fail "$(basename "$dockerfile") is missing $contract"
+        fi
+    done
+done
+
 TOTAL=$((PASS + FAIL))
 echo "Results: $PASS/$TOTAL passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
