@@ -231,7 +231,11 @@ COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv
 # Source-backed QuickStart bootstrap and its project-authored fixture.
 COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh
 COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
-RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh
+
+# Liveness monitor run by supervisord (see deploy/supervisord.conf).
+COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh
+RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh \
+    /app/scripts/health-monitor.sh
 
 # Install Python deps from wheels (fast, no compilation)
 # Fail the build loudly if the cortrix-agent deps cannot install — a silent
