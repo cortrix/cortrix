@@ -17,11 +17,20 @@ std::string ToLower(std::string s) {
     return s;
 }
 
-std::string ParserRuntimeGuidance(const std::string& ext) {
+std::string ParserRuntimeGuidance(const std::string& ext, const std::string& python_path,
+                                  bool launch_failed) {
+    if (launch_failed) {
+        return "Could not start the parser interpreter '" + python_path +
+               "' (spc.python_bin). Every upload, including .txt and .md, needs it; "
+               "check that spc.python_bin points at an existing Python 3 executable.";
+    }
     return "The parser for ." + ext +
-           " is not installed in this deployment; plain-text formats (txt, md) still work. "
+           " is not installed for interpreter '" + python_path +
+           "' (spc.python_bin); plain-text formats (txt, md) still work. "
            "In the Cortrix container image, start with CORTRIX_PROFILE=full to install "
-           "the document parser stack; from source, install scripts/requirements-parser.txt.";
+           "the document parser stack; if the deployment already uses full, check that "
+           "spc.python_bin points at the interpreter that has it. From source, install "
+           "scripts/requirements-parser.txt into that interpreter.";
 }
 
 // Error ParsedDocs use the shared cortrix::spc::MakeErrorDoc (parser.cpp) so the
@@ -186,12 +195,24 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
     // --- 3. primary parse execution ---
     ParsedDoc result = primary->Parse(filepath, opts);
     if (result.status == ParserErrorCode::kSubprocessFailed) {
-        const std::string guidance = ParserRuntimeGuidance(ext);
-        if (!result.error_msg.empty()) result.error_msg += ". ";
-        result.error_msg += guidance;
         if (!result.structured_data.is_object()) {
             result.structured_data = nlohmann::json::object();
         }
+        const auto python = result.structured_data.find("python_path");
+        const std::string python_path =
+            python != result.structured_data.end() && python->is_string()
+                ? python->get<std::string>()
+                : (IsImageExt(ext) ? config_.paddleocr.python_path : config_.docling.python_path);
+        const bool launch_failed = result.structured_data.contains("launch_failed") &&
+                                   result.structured_data["launch_failed"] == true;
+        const std::string guidance = ParserRuntimeGuidance(ext, python_path, launch_failed);
+        if (!result.error_msg.empty()) result.error_msg += ". ";
+        result.error_msg += guidance;
+        const auto hint = result.structured_data.find("hint");
+        if (hint != result.structured_data.end() && hint->is_string()) {
+            result.structured_data["parser_hint"] = *hint;
+        }
+        result.structured_data["python_path"] = python_path;
         result.structured_data["hint"] = guidance;
         result.structured_data["extension"] = ext;
         return result;

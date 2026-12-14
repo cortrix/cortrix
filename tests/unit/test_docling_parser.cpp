@@ -134,6 +134,8 @@ TEST_F(ScriptEnv, Docling_SubprocessFailed_BadPython) {
     EXPECT_EQ(doc.status, ParserErrorCode::kSubprocessFailed);
     EXPECT_FALSE(doc.retryable);
     EXPECT_EQ(doc.structured_data["code"], "CX_ERR_SUBPROCESS_FAILED");
+    EXPECT_EQ(doc.structured_data["python_path"], cfg.python_path);
+    EXPECT_EQ(doc.structured_data["launch_failed"], true);
 }
 
 TEST_F(ScriptEnv, Docling_SubprocessCrashed_NonZeroExit) {

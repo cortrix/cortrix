@@ -50,7 +50,7 @@ struct Fixture {
     StubParser* primary;
     StubParser* fallback;
 
-    Fixture() {
+    explicit Fixture(const ParserFactoryConfig& cfg = {}) : config(cfg) {
         auto p = std::make_unique<StubParser>(
             "docling", std::vector<std::string>{"pdf", "docx", "pptx", "xlsx",
                                                 "html", "md", "txt"});
@@ -264,6 +264,68 @@ TEST(ParserFactoryTest, Factory_SubprocessFailed_NoFallback) {
     EXPECT_EQ(doc.structured_data["detail"], "missing dependency");
     EXPECT_EQ(doc.category, missing.category);
     EXPECT_EQ(doc.retryable, missing.retryable);
+}
+
+TEST(ParserFactoryTest, Factory_SubprocessFailed_LaunchFailure_NamesInterpreter) {
+    Fixture fx;
+    TempFile txt(".txt", 1024);
+    fx.primary->SetResult(MakeErrorDoc(
+        ParserErrorCode::kSubprocessFailed, "Failed to launch Docling bridge subprocess",
+        {{"hint", "Python is not installed or dependencies are missing"},
+         {"launch_failed", true}, {"python_path", "/opt/missing/python3"}}));
+
+    ParsedDoc doc = fx.factory.ParseDocument(txt.path());
+    ASSERT_TRUE(doc.structured_data["hint"].is_string());
+    for (const auto& text : {doc.error_msg, doc.structured_data["hint"].get<std::string>()}) {
+        EXPECT_NE(text.find("/opt/missing/python3"), std::string::npos);
+        EXPECT_NE(text.find("spc.python_bin"), std::string::npos);
+        EXPECT_EQ(text.find("plain-text formats (txt, md) still work"), std::string::npos);
+        EXPECT_EQ(text.find("CORTRIX_PROFILE=full"), std::string::npos);
+    }
+    EXPECT_EQ(doc.structured_data["parser_hint"], "Python is not installed or dependencies are missing");
+    EXPECT_EQ(fx.fallback->call_count(), 0);
+}
+
+TEST(ParserFactoryTest, Factory_SubprocessFailed_MissingDependency_NamesInterpreter) {
+    ParserFactoryConfig config;
+    config.docling.python_path = "/usr/bin/python3-custom";
+    Fixture fx(config);
+    TempFile pptx(".pptx", 1024);
+    fx.primary->SetResult(MakeErrorDoc(
+        ParserErrorCode::kSubprocessFailed, "docling not installed: No module named 'docling'",
+        {{"code", "CX_ERR_SUBPROCESS_FAILED"}, {"hint", "pip install -r requirements-parser.txt"}}));
+
+    ParsedDoc doc = fx.factory.ParseDocument(pptx.path());
+    ASSERT_TRUE(doc.structured_data["hint"].is_string());
+    for (const auto& text : {doc.error_msg, doc.structured_data["hint"].get<std::string>()}) {
+        EXPECT_NE(text.find("/usr/bin/python3-custom"), std::string::npos);
+        EXPECT_NE(text.find("spc.python_bin"), std::string::npos);
+        EXPECT_NE(text.find("CORTRIX_PROFILE=full"), std::string::npos);
+        EXPECT_NE(text.find("already uses full"), std::string::npos);
+        EXPECT_NE(text.find("spc.python_bin points at the interpreter that has it"), std::string::npos);
+    }
+    EXPECT_EQ(doc.structured_data["python_path"], "/usr/bin/python3-custom");
+    EXPECT_EQ(doc.structured_data["parser_hint"], "pip install -r requirements-parser.txt");
+    EXPECT_EQ(fx.fallback->call_count(), 0);
+}
+
+TEST(ParserFactoryTest, Factory_SubprocessFailed_ImageUsesOcrInterpreter) {
+    ParserFactoryConfig config;
+    config.docling.python_path = "/opt/docling/python3";
+    config.paddleocr.python_path = "/opt/ocr/python3";
+    Fixture fx(config);
+    TempFile png(".png", 1024);
+    fx.fallback->SetResult(MakeErrorDoc(
+        ParserErrorCode::kSubprocessFailed, "paddleocr not installed",
+        {{"python_path", nullptr}, {"hint", "Install paddleocr"}}));
+
+    ParsedDoc doc = fx.factory.ParseDocument(png.path());
+    EXPECT_EQ(doc.structured_data["python_path"], config.paddleocr.python_path);
+    EXPECT_NE(doc.error_msg.find(config.paddleocr.python_path), std::string::npos);
+    EXPECT_EQ(doc.error_msg.find(config.docling.python_path), std::string::npos);
+    EXPECT_EQ(doc.structured_data["parser_hint"], "Install paddleocr");
+    EXPECT_EQ(fx.primary->call_count(), 0);
+    EXPECT_EQ(fx.fallback->call_count(), 1);
 }
 
 // --- NeedsFallback unit logic (public for direct testing) ---
