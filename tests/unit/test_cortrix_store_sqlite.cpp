@@ -118,6 +118,27 @@ TEST_F(StoreSqliteTest, DocCreateAutoId) {
     EXPECT_NE(doc1.doc_id, doc2.doc_id);  // each doc gets a distinct id
 }
 
+// doc_count leaves out the synthetic document that anchors memory blocks.
+TEST_F(StoreSqliteTest, DocCountExcludesMemoryDocument) {
+    CortrixDoc doc1, doc2, memory_doc;
+    doc1.source_type = "upload";
+    doc1.source_path = "a.txt";
+    doc2.source_type = "upload";
+    doc2.source_path = "b.txt";
+    memory_doc.doc_id = kMemoryDocId;
+    memory_doc.source_type = "memory";
+    memory_doc.source_path = kMemoryDocId;
+    ASSERT_EQ(store_->doc_create(doc1), 0);
+    ASSERT_EQ(store_->doc_create(doc2), 0);
+    ASSERT_EQ(store_->doc_create(memory_doc), 0);
+
+    CortrixDoc stored;
+    ASSERT_EQ(store_->doc_get(kMemoryDocId, stored), 0);  // the row exists...
+    int64_t count = -1;
+    ASSERT_EQ(store_->doc_count(&count), 0);
+    EXPECT_EQ(count, 2);  // ...but is not counted as a document
+}
+
 // Test 5: DocUpdateStatus - pending→processing→ready
 TEST_F(StoreSqliteTest, DocUpdateStatus) {
     CortrixDoc doc;

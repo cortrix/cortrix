@@ -1147,10 +1147,12 @@ int CortrixStoreSqlite::doc_count(int64_t* count) {
     if (TryConsumeOpFault()) return -1;  // testing seam (F23 §4.5)
     std::lock_guard<std::mutex> lock(mu_);
 
-    const char* sql = "SELECT COUNT(*) FROM documents";
+    // The synthetic memory document only anchors memory blocks; it is not a user document.
+    const char* sql = "SELECT COUNT(*) FROM documents WHERE doc_id <> ?";
     sqlite3_stmt* stmt = nullptr;
     int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
     if (rc != SQLITE_OK) return -1;
+    sqlite3_bind_text(stmt, 1, kMemoryDocId, -1, SQLITE_STATIC);
 
     rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW) {

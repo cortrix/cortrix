@@ -240,7 +240,7 @@ class Memory:
     memory_id: str
     content: str
     memory_type: Literal["fact", "preference", "event"]
-    status: Literal["valid", "invalidated"]
+    status: Literal["active", "tentative", "invalidated"]
     source_session_id: Optional[str] = None
     source_interaction_id: Optional[str] = None
     created_at: Optional[str] = None

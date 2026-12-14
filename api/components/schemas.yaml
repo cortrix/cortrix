@@ -779,8 +779,8 @@ components:
           description: "fact/preference are immune to decay; event decays by exp(-λ×age)"
         status:
           type: string
-          enum: [valid, invalidated]
-          description: "invalidated = deprecated but retained (always retained, never overwritten)"
+          enum: [active, tentative, invalidated]
+          description: "active and tentative are current (tentative is reserved for a memory that is not yet confirmed); invalidated = deprecated but retained (always retained, never overwritten)"
         source_session_id:
           type: string
           nullable: true
