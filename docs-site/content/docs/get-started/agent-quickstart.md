@@ -4,7 +4,7 @@ description: Hand setup and verification to a terminal-capable AI agent.
 weight: 30
 ---
 
-On this page you'll get a task brief you can hand to a terminal-capable AI agent. The agent installs Cortrix `v1.0.0-rc.2` on your machine, verifies it, and returns a structured report.
+On this page you'll get a task brief you can hand to a terminal-capable AI agent. The agent installs the latest commit on the Cortrix `main` branch on your machine, verifies it, and returns a structured report. Cortrix has no stable release yet, and `main` changes over time, so two installs can get different commits.
 
 This path runs the same loopback-only Docker flow as the [Quickstart](/docs/get-started/quickstart/). It's a local first-value setup, not an internet-facing, cloud, security, or production deployment procedure.
 
@@ -15,20 +15,20 @@ The AI agent needs to be able to use your local filesystem, Git, Docker, Docker 
 ## Contract identity {#contract-identity}
 
 ```text
-Contract: cortrix-agent-quickstart/v1
+Contract: cortrix-agent-quickstart/v2
 Repository: https://github.com/cortrix/cortrix.git
-Release: v1.0.0-rc.2
-Commit: resolve and record the full commit referenced by the release tag
+Branch: main
+Commit: whatever main points to at install time; record the full commit
 API bind: 127.0.0.1:8420
 ```
 
-Both the release tag and the full commit it resolves to must be recorded. A checkout of the mutable `main` branch doesn't satisfy this contract.
+The full commit that `main` points to at install time must be recorded. Because `main` is a moving branch and not a stable release, the recorded commit is the only way to tell later which code was installed.
 
 ## What the agent may do {#allowed}
 
 - Inspect local prerequisites: Git, Docker, Docker Compose, `curl`, disk, network, and ports.
 - Create one new installation directory.
-- Clone the declared repository and check out the declared release.
+- Clone the declared repository and check out the `main` branch.
 - Build and start the documented Docker Compose stack.
 - Download the pinned model files that stack needs.
 - Call the readiness and query endpoints on the loopback address.
@@ -52,12 +52,12 @@ Both the release tag and the full commit it resolves to must be recorded. A chec
 Give your AI agent this brief exactly as written. It's contract text, so don't reword it:
 
 ```text {title="Agent task"}
-Install Cortrix locally under the cortrix-agent-quickstart/v1 contract.
+Install Cortrix locally under the cortrix-agent-quickstart/v2 contract.
 
 Use only this repository and installation target:
 - Repository: https://github.com/cortrix/cortrix.git
-- Release: v1.0.0-rc.2
-- Resolved commit: record the full commit from the exact release tag
+- Branch: main
+- Commit: the latest commit on main at install time; record the full commit
 
 Work in a new local directory. Do not modify, reset, delete, or reuse an
 existing Cortrix checkout.
@@ -69,7 +69,7 @@ another service. If a prerequisite is missing or the target directory already
 exists, stop and report the blocker. Do not use sudo or install system-level
 dependencies without asking me.
 
-Clone the exact release, verify the origin URL, verify the exact tag, and record the full commit resolved by that tag. Start only the documented loopback Docker Compose path with CORTRIX_SOURCE_REVISION set to the checked-out commit.
+Clone the main branch, verify the origin URL, verify that the checked-out branch is main, and record the full commit that HEAD points to. Start only the documented loopback Docker Compose path with CORTRIX_SOURCE_REVISION set to the checked-out commit.
 
 Do not request or use any LLM or cloud provider key. Do not change firewall,
 DNS, proxy, VPN, or system security settings. Do not expose a non-loopback
@@ -91,14 +91,13 @@ every required assertion passes.
 The agent must create a new `cortrix` directory under a parent directory you approve. If `cortrix` already exists there, it must stop rather than overwrite or reuse it.
 
 ```bash
-git clone --branch v1.0.0-rc.2 --depth 1 \
+git clone --branch main --depth 1 \
   https://github.com/cortrix/cortrix.git cortrix
 cd cortrix
 test "$(git remote get-url origin)" = "https://github.com/cortrix/cortrix.git"
-test "$(git describe --tags --exact-match)" = "v1.0.0-rc.2"
-CORTRIX_SOURCE_REVISION="$(git rev-parse HEAD)"
-test "$(printf '%s' "$CORTRIX_SOURCE_REVISION" | wc -c | tr -d ' ')" = "40"
-CORTRIX_SOURCE_REVISION="$CORTRIX_SOURCE_REVISION" \
+test "$(git rev-parse --abbrev-ref HEAD)" = "main"
+git rev-parse HEAD
+CORTRIX_SOURCE_REVISION="$(git rev-parse HEAD)" \
   docker compose -f deploy/docker-compose.yml up --build --wait
 ```
 
@@ -131,10 +130,10 @@ The result must contain content from `quickstart-demo.txt` and a numeric `rerank
 
 ```text {title="Report format"}
 CORTRIX_AGENT_QUICKSTART=PASS|FAIL
-contract=cortrix-agent-quickstart/v1
+contract=cortrix-agent-quickstart/v2
 repository=https://github.com/cortrix/cortrix.git
-release=v1.0.0-rc.2
-commit=<observed full commit resolved by the exact release tag>
+branch=main
+commit=<full commit observed>
 installation_directory=<absolute path>
 platform=<os and architecture>
 docker_version=<observed version>
@@ -153,7 +152,7 @@ warnings=<none or exact warnings>
 blocker=<none or exact blocker>
 ```
 
-`PASS` requires all of these: the exact repository and release, the 40-character commit that the tag resolves to, a loopback-only bind, readiness, source content, numeric rerank scores, external LLM roles left off, and a running service.
+`PASS` requires all of these: the exact repository, the `main` branch, a recorded full commit, a loopback-only bind, readiness, source content, numeric rerank scores, external LLM roles left off, and a running service.
 
 ## Failure behavior {#failure}
 
@@ -161,7 +160,7 @@ The agent must stop and return `FAIL` when:
 
 - A prerequisite is missing.
 - The target directory already exists.
-- The tag or commit doesn't match what was expected.
+- The clone isn't the `main` branch of the expected repository.
 - The API port is in use.
 - The Docker build, a download, an integrity check, startup, or readiness fails.
 - The query fails or lacks the required source content.

@@ -4,7 +4,7 @@ description: Start Cortrix locally with Docker and run your first query.
 weight: 20
 ---
 
-In this quickstart you'll start Cortrix `v1.0.0-rc.2` on your machine with Docker and run a reranked query against the bundled demo document. The whole path uses real local embedding and reranking models, and you don't need a key for any LLM service.
+In this quickstart you'll start the latest commit on the Cortrix `main` branch on your machine with Docker and run a reranked query against the bundled demo document. The whole path uses real local embedding and reranking models, and you don't need a key for any LLM service. Cortrix has no stable release yet, so `main` changes over time and two installs can get different commits.
 
 If you'd rather have an AI agent run these steps, see [Install with an AI agent](/docs/get-started/agent-quickstart/).
 
@@ -24,7 +24,7 @@ You don't need a `.env` file, an LLM provider key, model tooling on the host, or
 ### Clone and start {#clone-and-start}
 
 ```bash
-git clone --branch v1.0.0-rc.2 --depth 1 \
+git clone --branch main --depth 1 \
   https://github.com/cortrix/cortrix.git
 cd cortrix
 CORTRIX_SOURCE_REVISION="$(git rev-parse HEAD)" \
