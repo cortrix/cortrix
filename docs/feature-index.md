@@ -92,7 +92,6 @@ final subsection.
 | # | Name | What it is |
 |---|---|---|
 | MEM01 | Memory scoring | Type-aware decay: facts and preferences are immune, events decay. |
-| MEM02 | LLM memory extraction | Facts extracted from conversations with contradiction detection, audit trail and revocation. |
 | MEM03 | Memory transparency | List, create, edit and invalidate endpoints over a user's stored memory. |
 | MEM04 | Memory immunity | Per-session opt-out from memory extraction. |
 | MEM05 | Per-user isolation | `user_id` enforced on every memory search. |
@@ -134,4 +133,5 @@ resolved; nothing in this subsection is a shipped capability.
 | F16a | DB manual import | The import endpoints and task model are in the tree, but import against a live external database is not wired in this line. Listed as `In development` in [Compatibility](compatibility.md). |
 | F43 | Block hotness self-learning | Comments mark the hooks reserved for it; no shipped behavior. |
 | F44 | Benchmark suite | The BEIR evaluation harness is maintained outside this repository; comments and a placeholder Dockerfile under `tests/benchmark/beir/` reference it. |
+| MEM02 | LLM memory extraction | The extraction pipeline (facts from conversations, with contradiction detection, audit trail and revocation) is in the tree, but extraction is not supported in this line. Listed as `In development` in [Compatibility](compatibility.md). |
 | P01 | Multi-tenancy and quota | Interface-reserved seams only (e.g. scatter-plan coordination); the capability is unreleased. |
