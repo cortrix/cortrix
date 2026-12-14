@@ -43,17 +43,24 @@ sha256_file() {
     fi
 }
 
-echo "[quickstart] waiting for the Cortrix API"
+# Wait as long as the health monitor lets a starting server load its models
+# (deploy/health-monitor.sh reads the same setting), so a slow first start
+# that the monitor allows also completes the bootstrap.
+STARTUP_WAIT_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
+case "$STARTUP_WAIT_S" in '' | *[!0-9]*) STARTUP_WAIT_S=600 ;; esac
+echo "[quickstart] waiting for the Cortrix API (up to ${STARTUP_WAIT_S} seconds)"
 LIVE=0
-for _attempt in $(seq 1 180); do
+LIVE_DEADLINE=$(( $(date +%s) + STARTUP_WAIT_S ))
+while :; do
     if curl --fail --silent --show-error --max-time 4 \
         "$BASE_URL/api/v1/system/health/live" >/dev/null 2>&1; then
         LIVE=1
         break
     fi
+    [ "$(date +%s)" -lt "$LIVE_DEADLINE" ] || break
     sleep 2
 done
-[ "$LIVE" -eq 1 ] || fail "server liveness did not become available within 360 seconds"
+[ "$LIVE" -eq 1 ] || fail "server liveness did not become available within ${STARTUP_WAIT_S} seconds"
 
 echo "[quickstart] creating the source-backed demo namespace"
 HTTP_CODE="$(curl --silent --show-error --max-time 10 \

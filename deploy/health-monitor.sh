@@ -11,6 +11,13 @@
 # it, unless CORTRIX_SERVER_STARTUP_GRACE_S seconds have passed since the
 # monitor first saw that process. Once a process has answered, the next failed
 # check restarts it.
+#
+# When the server is not running at all, the monitor leaves it to supervisord
+# while supervisord is still retrying or the server was stopped on purpose, and
+# restarts it once supervisord has given up (FATAL) or it exited (EXITED).
+# deploy/quickstart-bootstrap.sh waits for liveness for the same
+# CORTRIX_SERVER_STARTUP_GRACE_S, so a start the monitor allows also completes
+# the QuickStart bootstrap.
 set -u
 
 SUPERVISOR_CONF=/etc/supervisor/conf.d/cortrix.conf
@@ -29,7 +36,20 @@ while true; do
 
     pid="$(supervisorctl -c "$SUPERVISOR_CONF" pid cortrix-server 2>/dev/null)"
     case "$pid" in
-        '' | 0 | *[!0-9]*) continue ;;  # not running: supervisord's autorestart owns it
+        '' | 0 | *[!0-9]*)
+            # Not running. While supervisord is still retrying (BACKOFF) or the
+            # server was stopped on purpose (STOPPED), leave it alone. Once
+            # supervisord has given up (FATAL, after its start retries) or the
+            # process exited without being restarted (EXITED), restart it.
+            state="$(supervisorctl -c "$SUPERVISOR_CONF" status cortrix-server 2>/dev/null | awk '{print $2}')"
+            case "$state" in
+                FATAL | EXITED)
+                    echo "[health-monitor] cortrix-server is $state, requesting restart"
+                    supervisorctl -c "$SUPERVISOR_CONF" restart cortrix-server
+                    ;;
+            esac
+            continue
+            ;;
     esac
 
     now="$(date +%s)"
