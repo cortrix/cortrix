@@ -26,6 +26,9 @@ STARTUP_GRACE_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
 LIVE_URL="http://127.0.0.1:${CORTRIX_HTTP_PORT:-8420}/api/v1/system/health/live"
 case "$INTERVAL_S" in '' | *[!0-9]*) INTERVAL_S=30 ;; esac
 case "$STARTUP_GRACE_S" in '' | *[!0-9]*) STARTUP_GRACE_S=600 ;; esac
+# Read zero-padded values such as 08 as decimal, not octal.
+INTERVAL_S=$((10#$INTERVAL_S))
+STARTUP_GRACE_S=$((10#$STARTUP_GRACE_S))
 
 answered_pid=""   # server process that has answered liveness at least once
 seen_pid=""       # server process found by the previous check

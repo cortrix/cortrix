@@ -198,7 +198,7 @@ if [ "$*" = "+%s" ]; then cat "$SIM_STATE/clock"; else exec /bin/date "$@"; fi
 STUB
 cat > "$STUB_DIR/sim-bin/sleep" <<'STUB'
 #!/bin/bash
-clock=$(( $(cat "$SIM_STATE/clock") + ${1%%.*} ))
+clock=$(( $(cat "$SIM_STATE/clock") + 10#${1%%.*} ))
 echo "$clock" > "$SIM_STATE/clock"
 # End a monitor run once the clock passes SIM_LIMIT (the monitor loops forever).
 if [ -n "${SIM_LIMIT:-}" ] && [ "$clock" -gt "$SIM_LIMIT" ]; then kill "$PPID"; fi
@@ -277,6 +277,38 @@ if contains "$SIM_STATE/log" 'server liveness did not become available within 66
     pass "QuickStart bootstrap stops waiting for liveness after 660 seconds"
 else
     fail "QuickStart bootstrap did not stop waiting for liveness after 660 seconds (clock $(cat "$SIM_STATE/clock"))"
+fi
+
+# Zero-padded settings are read as decimal, not octal: 08 is 8 (not an invalid
+# octal number), and 030 is 30 (not 24).
+sim_state bootstrap-zero-padded-08
+PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=0 CORTRIX_HEALTH_MONITOR_INTERVAL_S=08 \
+    CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+    bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1
+if contains "$SIM_STATE/log" 'waiting for the Cortrix API (up to 616 seconds)' && \
+   contains "$SIM_STATE/log" '[quickstart] creating the source-backed demo namespace'; then
+    pass "QuickStart bootstrap reads a check interval of 08 as 8 seconds"
+else
+    fail "QuickStart bootstrap mishandles a check interval of 08"
+fi
+sim_state bootstrap-zero-padded-030
+PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=100000 CORTRIX_HEALTH_MONITOR_INTERVAL_S=030 \
+    CORTRIX_SERVER_STARTUP_GRACE_S=0600 \
+    CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+    bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1
+if contains "$SIM_STATE/log" 'server liveness did not become available within 660 seconds'; then
+    pass "QuickStart bootstrap reads 030 and 0600 as 30 and 600 seconds"
+else
+    fail "QuickStart bootstrap mishandles zero-padded settings 030 and 0600"
+fi
+sim_state monitor-zero-padded
+(PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=631 SIM_LIMIT=751 \
+    CORTRIX_HEALTH_MONITOR_INTERVAL_S=030 CORTRIX_SERVER_STARTUP_GRACE_S=0600 \
+    bash "$MONITOR" > "$SIM_STATE/log" 2>&1; true) 2>/dev/null
+if [ "$(head -n 1 "$SIM_STATE/restarts" 2>/dev/null)" = "630" ]; then
+    pass "health monitor reads 030 and 0600 as 30 and 600 seconds"
+else
+    fail "health monitor mishandles zero-padded settings 030 and 0600 (first restart at second $(head -n 1 "$SIM_STATE/restarts" 2>/dev/null))"
 fi
 
 TOTAL=$((PASS + FAIL))

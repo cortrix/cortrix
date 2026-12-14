@@ -53,6 +53,9 @@ STARTUP_GRACE_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
 MONITOR_INTERVAL_S="${CORTRIX_HEALTH_MONITOR_INTERVAL_S:-30}"
 case "$STARTUP_GRACE_S" in '' | *[!0-9]*) STARTUP_GRACE_S=600 ;; esac
 case "$MONITOR_INTERVAL_S" in '' | *[!0-9]*) MONITOR_INTERVAL_S=30 ;; esac
+# Read zero-padded values such as 08 as decimal, not octal.
+STARTUP_GRACE_S=$((10#$STARTUP_GRACE_S))
+MONITOR_INTERVAL_S=$((10#$MONITOR_INTERVAL_S))
 STARTUP_WAIT_S=$((STARTUP_GRACE_S + 2 * MONITOR_INTERVAL_S))
 echo "[quickstart] waiting for the Cortrix API (up to ${STARTUP_WAIT_S} seconds)"
 LIVE=0
