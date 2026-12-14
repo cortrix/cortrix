@@ -1,6 +1,7 @@
 #include "cortrix/onnx/onnx_cli.h"
 
 #include <cstdio>
+#include <fstream>
 #include <string>
 
 #include "cortrix/config/config.h"
@@ -53,6 +54,13 @@ bool HasCheckOnnxFlag(int argc, char* argv[]) {
     return false;
 }
 
+bool CheckOnnxConfigReadable(const std::string& config_path, std::ostream& err) {
+    if (config_path.empty() || std::ifstream(config_path).good()) return true;
+    err << "[FAIL] config file cannot be read: " << config_path << '\n'
+        << "  action: pass the --config path the running service uses\n";
+    return false;
+}
+
 int RenderCheckOnnxReport(const StartupValidator::ValidationReport& report,
                           std::ostream& out, std::ostream& err) {
     // Record the outcome (TC-15) — the dry-run is the same validation an Agent
@@ -63,6 +71,10 @@ int RenderCheckOnnxReport(const StartupValidator::ValidationReport& report,
         out << "[OK] ONNX Runtime: " << report.runtime_version
             << " (major=" << report.runtime_major
             << ", matches CMake expectation)\n";
+        if (report.models.empty()) {
+            out << "[WARN] No ONNX models are registered by this config; only the runtime was checked. "
+                   "Pass the service's --config to check its models.\n";
+        }
         for (const auto& m : report.models) {
             if (m.checked) {
                 out << "[OK] Model " << m.model_path << ": opset " << m.model_opset

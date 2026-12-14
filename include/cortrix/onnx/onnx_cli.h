@@ -16,6 +16,7 @@ namespace cortrix::onnx {
 /// returns the process exit code (0 = all checks passed, 1 = a check failed).
 /// On failure the report goes to `err` (stderr) with the CX_ERR_* code +
 /// structured fields; on success the per-check OK lines go to `out` (stdout).
+/// A successful report with no registered models also prints a [WARN] line.
 ///
 /// Pure rendering over a given report → fully testable with no real server /
 /// no real models. RunServer dispatches the dry-run through RunCheckOnnxCli
@@ -36,5 +37,8 @@ std::optional<int> MaybeRunRuntimeVersionCli(int argc, char* argv[],
 
 /// Recognize --check-onnx after the program name for validation without server startup.
 bool HasCheckOnnxFlag(int argc, char* argv[]);
+
+/// Accept an omitted config; report an unreadable explicit path for --check-onnx.
+bool CheckOnnxConfigReadable(const std::string& config_path, std::ostream& err);
 
 }  // namespace cortrix::onnx

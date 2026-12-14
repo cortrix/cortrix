@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -26,6 +30,12 @@ class Argv {
     explicit Argv(std::initializer_list<std::string> args) : args_(args) {
         for (auto& arg : args_) argv_.push_back(arg.data());
     }
+    Argv(const Argv& other) : args_(other.args_) {
+        for (auto& arg : args_) argv_.push_back(arg.data());
+    }
+    Argv& operator=(const Argv&) = delete;
+    Argv(Argv&&) = delete;
+    Argv& operator=(Argv&&) = delete;
     int argc() const { return static_cast<int>(argv_.size()); }
     char** argv() { return argv_.data(); }
 
@@ -73,6 +83,54 @@ TEST_F(OnnxCliTest, CheckOnnxRecognizesOnlyExactFlagAfterProgramName) {
     }
 }
 
+TEST_F(OnnxCliTest, ArgvCopyOwnsStringsAfterSourceIsDestroyed) {
+    std::optional<Argv> source(std::in_place,
+                              std::initializer_list<std::string>{"cortrix-server", "--check-onnx"});
+    Argv copy(*source);
+    EXPECT_NE(copy.argv()[1], source->argv()[1]);
+    source.reset();
+    EXPECT_TRUE(HasCheckOnnxFlag(copy.argc(), copy.argv()));
+    EXPECT_STREQ(copy.argv()[1], "--check-onnx");
+}
+
+TEST_F(OnnxCliTest, CheckOnnxConfigReadableAcceptsEmptyPath) {
+    std::ostringstream err;
+    EXPECT_TRUE(CheckOnnxConfigReadable("", err));
+    EXPECT_TRUE(err.str().empty());
+}
+
+TEST_F(OnnxCliTest, CheckOnnxConfigReadableReportsMissingAndAcceptsReadableFile) {
+    char pattern[] = "/tmp/cortrix-onnx-cli-XXXXXX";
+    const char* dir = mkdtemp(pattern);
+    ASSERT_NE(dir, nullptr);
+    const auto path = std::filesystem::path(dir) / "config.yaml";
+    std::ostringstream err;
+    EXPECT_FALSE(CheckOnnxConfigReadable(path.string(), err));
+    EXPECT_NE(err.str().find("[FAIL] config file cannot be read: " + path.string()), std::string::npos);
+    EXPECT_NE(err.str().find("action: pass the --config path the running service uses"), std::string::npos);
+    {
+        std::ofstream file(path);
+        EXPECT_TRUE(file.good());
+        file << "{}\n";
+    }
+    std::ostringstream readable_err;
+    EXPECT_TRUE(CheckOnnxConfigReadable(path.string(), readable_err));
+    EXPECT_TRUE(readable_err.str().empty());
+    std::filesystem::remove_all(dir);
+}
+
+TEST_F(OnnxCliTest, RenderPassReportWithoutModelsWarns) {
+    StartupValidator::ValidationReport report;
+    report.status = Status::Ok();
+    report.runtime_version = "1.17.1";
+    report.runtime_major = 1;
+    std::ostringstream out, err;
+    EXPECT_EQ(RenderCheckOnnxReport(report, out, err), 0);
+    EXPECT_NE(out.str().find("\n[WARN]"), std::string::npos);
+    EXPECT_NE(out.str().find("All checks passed"), std::string::npos);
+    EXPECT_TRUE(err.str().empty());
+}
+
 // TC-11: dry-run PASS → exit 0, stdout all-OK, stderr empty.
 TEST_F(OnnxCliTest, RenderPassReport) {
     StartupValidator::ValidationReport report;
@@ -88,6 +146,7 @@ TEST_F(OnnxCliTest, RenderPassReport) {
     EXPECT_EQ(code, 0);
     EXPECT_NE(out.str().find("[OK] ONNX Runtime: 1.17.1"), std::string::npos);
     EXPECT_NE(out.str().find("opset 17 in [7, 19]"), std::string::npos);
+    EXPECT_EQ(out.str().find("[WARN]"), std::string::npos);
     EXPECT_NE(out.str().find("All checks passed"), std::string::npos);
     EXPECT_TRUE(err.str().empty());
     // Outcome metric recorded as ok.
@@ -107,6 +166,7 @@ TEST_F(OnnxCliTest, RenderPassReportWithSkippedModel) {
     std::ostringstream out, err;
     EXPECT_EQ(RenderCheckOnnxReport(report, out, err), 0);
     EXPECT_NE(out.str().find("[SKIP] Model /models/absent.onnx"), std::string::npos);
+    EXPECT_EQ(out.str().find("[WARN]"), std::string::npos);
 }
 
 // TC-12: dry-run FAIL (opset incompatible) → exit 1, stderr has code +
@@ -161,6 +221,7 @@ TEST_F(OnnxCliTest, RunCheckOnnxCliStubConfigPasses) {
     std::ostringstream out, err;
     int code = RunCheckOnnxCli(config, out, err);
     EXPECT_EQ(code, 0);
+    EXPECT_NE(out.str().find("\n[WARN]"), std::string::npos);
     EXPECT_NE(out.str().find("All checks passed"), std::string::npos);
     if (Runtime::IsRuntimeLinked()) {
         // Info gauge populated from the loaded runtime version.

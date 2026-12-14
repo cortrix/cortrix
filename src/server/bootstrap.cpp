@@ -233,6 +233,11 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     //  13. Start SPC workers + HTTP listen
     // ---------------------------------------------------------------
 
+    if (cortrix::onnx::HasCheckOnnxFlag(argc, argv) &&
+        !cortrix::onnx::CheckOnnxConfigReadable(config_path, std::cerr)) {
+        return 1;
+    }
+
     // 1. Load config
     auto config = cortrix::LoadConfig(config_path);
     const auto config_errors = cortrix::ValidateConfig(config);
