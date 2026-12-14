@@ -170,7 +170,12 @@ COPY scripts/docling_bridge.py \
      scripts/requirements-parser.txt /app/scripts/
 
 COPY deploy/download-models.sh /app/scripts/download-models.sh
-RUN chmod +x /app/scripts/download-models.sh
+COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv
+
+# Source-backed QuickStart bootstrap and its project-authored fixture.
+COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh
+COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
+RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh
 
 RUN pip3 install --no-cache-dir /tmp/wheels/*.whl && rm -rf /tmp/wheels
 
