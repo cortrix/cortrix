@@ -325,6 +325,9 @@ PYWARM
     if [ -x "$CORTRIX_OCR_VENV/bin/python3" ] && [ -w /app/config/cortrix.yaml ]; then
         sed -i "s|^  python_bin:.*|  python_bin: $CORTRIX_OCR_VENV/bin/python3|" /app/config/cortrix.yaml
         echo "[provision] parser python_bin -> $CORTRIX_OCR_VENV/bin/python3"
+    elif [ -x "$CORTRIX_OCR_VENV/bin/python3" ] && \
+         ! grep -Eq "^[[:space:]]+python_bin:[[:space:]]*['\"]?$CORTRIX_OCR_VENV/bin/python3['\"]?[[:space:]]*(#.*)?$" /app/config/cortrix.yaml; then
+        echo "[provision] WARN: /app/config/cortrix.yaml is read-only and spc.python_bin does not point at the parser venv; PDF/image parsing will fail with \"All parsers failed\" until the mounted config sets spc.python_bin to $CORTRIX_OCR_VENV/bin/python3"
     fi
     fi
 fi
