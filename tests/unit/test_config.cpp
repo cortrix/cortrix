@@ -1301,5 +1301,20 @@ TEST_F(ConfigTest, SpcChunkerChildSizeBoundedByRerankerWhenConfigured) {
     EXPECT_FALSE(HasError(ValidateConfig(config), "max_seq_length"));
 }
 
+TEST_F(ConfigTest, SpcChunkerChildSizeBoundedByEmbeddingWhenConfigured) {
+    WriteYaml("embedding:\n  max_seq_length: 512\nspc:\n  chunker:\n    child_size: 600\n");
+    auto config = LoadConfig(yaml_path_);
+    // Stub mode (no embedding model) truncates nothing, so no bound applies.
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
+    config.embedding.model_path = "/models/bge-m3/model.onnx";
+    EXPECT_TRUE(HasError(ValidateConfig(config), "spc.chunker.child_size=600"));
+    EXPECT_TRUE(HasError(ValidateConfig(config), "embedding.max_seq_length (512)"));
+    config.embedding.max_seq_length = 1024;
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
+    config.spc.chunker.child_size = 512;
+    config.embedding.max_seq_length = 512;
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
+}
+
 }  // namespace
 }  // namespace cortrix

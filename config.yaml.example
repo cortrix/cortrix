@@ -133,8 +133,10 @@ spc:
   chunk_overlap: 50          # use the chunker block below for that
   chunker:                   # Parent/child chunking, in tokens. Changes apply only to documents
     parent_size: 1024        #   ingested afterwards; re-ingest existing documents to apply them.
-    child_size: 200          # Range 50-8192; must be <= parent_size and, when a reranker model is
-                             #   configured, <= the reranker input limit (512)
+    child_size: 200          # Range 50-8192; must be <= parent_size, <= embedding.max_seq_length
+                             #   when an embedding model is configured (longer children would be
+                             #   truncated before they are embedded), and <= the reranker input
+                             #   limit (512) when a reranker model is configured
     child_overlap: 20        # Range 0-100; must be < child_size
   embedding_batch_size: 1    # Chunks vectorized per batch
   onnx_intra_threads: 4      # ONNX inference intra-op parallel thread count

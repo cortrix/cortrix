@@ -579,13 +579,25 @@ std::vector<std::string> ValidateConfig(const CortrixConfig& config) {
         Status chunker_status = chunker::ChunkerGuc::ValidateConfig(config.spc.chunker);
         if (!chunker_status.ok()) {
             errors.push_back(chunker_status.message());
-        } else if (!config.reranker.model_dir.empty()) {
-            // A child is also the reranker passage, so it must fit the reranker input.
-            const int max_seq = reranker::RerankerConfig{}.max_seq_length;
-            if (config.spc.chunker.child_size > max_seq) {
+        } else {
+            // A child is the text that gets embedded, so it must fit the embedding input;
+            // a longer child would be truncated and its tail would not be in its vector.
+            // An empty model path is stub mode, which truncates nothing.
+            if (!config.embedding.model_path.empty() &&
+                config.spc.chunker.child_size > config.embedding.max_seq_length) {
                 errors.push_back(
                     "spc.chunker.child_size=" + std::to_string(config.spc.chunker.child_size) +
-                    " must be <= reranker max_seq_length (" + std::to_string(max_seq) + ")");
+                    " must be <= embedding.max_seq_length (" +
+                    std::to_string(config.embedding.max_seq_length) + ")");
+            }
+            // A child is also the reranker passage, so it must fit the reranker input.
+            if (!config.reranker.model_dir.empty()) {
+                const int max_seq = reranker::RerankerConfig{}.max_seq_length;
+                if (config.spc.chunker.child_size > max_seq) {
+                    errors.push_back(
+                        "spc.chunker.child_size=" + std::to_string(config.spc.chunker.child_size) +
+                        " must be <= reranker max_seq_length (" + std::to_string(max_seq) + ")");
+                }
             }
         }
     }
