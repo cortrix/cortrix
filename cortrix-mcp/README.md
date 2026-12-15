@@ -326,7 +326,7 @@ unchanged.
 
 ## Compatibility Notes
 
-- Python dependency: `mcp>=2.0.0,<3.0.0`.
+- Python dependency: `mcp>=2.3.0,<3.0.0`.
 - Modern protocol: `2026-07-28` via `server/discover`.
 - Legacy protocol: `2025-11-25` via the initialize handshake.
 - Transport: local stdio. Cortrix does not currently expose a remote or
