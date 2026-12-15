@@ -180,6 +180,22 @@ jobs:
             fi
           done
 
+  python_mcp_313:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: cortrix-mcp tests on Python 3.13
+        run: |
+          set -e
+          pip install -q -e "cortrix-mcp[test]"
+          (cd cortrix-mcp && python -m pytest tests -m "not slow" -q)
+
   lint:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -230,7 +246,7 @@ jobs:
   # the gate, and `if: always()` guarantees the check always reports.
   pr-gate:
     if: always()
-    needs: [changes, classifier_test, cpp_unit, python_unit, frontend_unit, lint]
+    needs: [changes, classifier_test, cpp_unit, python_unit, python_mcp_313, frontend_unit, lint]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
