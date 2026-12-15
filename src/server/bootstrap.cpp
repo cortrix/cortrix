@@ -549,7 +549,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         f06_factory.SetFallbackParser(std::make_unique<cortrix::spc::PaddleOCRParser>(pc));
     }
 
-    cortrix::chunker::ParentChildChunker pc_chunker(cortrix::chunker::ChunkerConfig{});
+    // spc.chunker.{parent_size,child_size,child_overlap} flow in here (validated by
+    // ValidateConfig above); every other ChunkerConfig field keeps its default.
+    cortrix::chunker::ParentChildChunker pc_chunker(config.spc.chunker);
     cortrix::BlockAssembler assembler;
     // [D3.5 wire · gap①] F03 enricher (plan B, F03 §2.7.bis): the connection triple
     // comes from the config.yaml `enricher_llm` role (symmetric with doc_summary_llm);

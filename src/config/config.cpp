@@ -11,6 +11,8 @@
 #include "yaml-cpp/yaml.h"
 #include "cortrix/logging/logging.h"
 #include "cortrix/ml/execution_provider.h"
+#include "cortrix/chunker/chunker_guc.h"
+#include "cortrix/reranker/reranker_config.h"
 
 namespace cortrix {
 
@@ -240,6 +242,12 @@ void LoadFromYaml(const std::string& path, CortrixConfig& config) {
         if (s["max_pages"]) config.spc.max_pages = s["max_pages"].as<int>();
         if (s["chunk_size"]) config.spc.chunk_size = s["chunk_size"].as<int>();
         if (s["chunk_overlap"]) config.spc.chunk_overlap = s["chunk_overlap"].as<int>();
+        if (s["chunker"]) {
+            auto c = s["chunker"];
+            if (c["parent_size"]) config.spc.chunker.parent_size = c["parent_size"].as<int>();
+            if (c["child_size"]) config.spc.chunker.child_size = c["child_size"].as<int>();
+            if (c["child_overlap"]) config.spc.chunker.child_overlap = c["child_overlap"].as<int>();
+        }
         if (s["embedding_batch_size"]) config.spc.embedding_batch_size = s["embedding_batch_size"].as<int>();
         if (s["onnx_intra_threads"]) config.spc.onnx_intra_threads = s["onnx_intra_threads"].as<int>();
         if (s["onnx_inter_threads"]) config.spc.onnx_inter_threads = s["onnx_inter_threads"].as<int>();
@@ -566,6 +574,32 @@ std::vector<std::string> ValidateConfig(const CortrixConfig& config) {
         errors.push_back("spc.chunk_overlap must be < spc.chunk_size (" +
                          std::to_string(config.spc.chunk_size) + "), got " +
                          std::to_string(config.spc.chunk_overlap));
+    }
+    {
+        Status chunker_status = chunker::ChunkerGuc::ValidateConfig(config.spc.chunker);
+        if (!chunker_status.ok()) {
+            errors.push_back(chunker_status.message());
+        } else {
+            // A child is the text that gets embedded, so it must fit the embedding input;
+            // a longer child would be truncated and its tail would not be in its vector.
+            // An empty model path is stub mode, which truncates nothing.
+            if (!config.embedding.model_path.empty() &&
+                config.spc.chunker.child_size > config.embedding.max_seq_length) {
+                errors.push_back(
+                    "spc.chunker.child_size=" + std::to_string(config.spc.chunker.child_size) +
+                    " must be <= embedding.max_seq_length (" +
+                    std::to_string(config.embedding.max_seq_length) + ")");
+            }
+            // A child is also the reranker passage, so it must fit the reranker input.
+            if (!config.reranker.model_dir.empty()) {
+                const int max_seq = reranker::RerankerConfig{}.max_seq_length;
+                if (config.spc.chunker.child_size > max_seq) {
+                    errors.push_back(
+                        "spc.chunker.child_size=" + std::to_string(config.spc.chunker.child_size) +
+                        " must be <= reranker max_seq_length (" + std::to_string(max_seq) + ")");
+                }
+            }
+        }
     }
     if (config.spc.max_queue_size < 1) {
         errors.push_back("spc.max_queue_size must be >= 1, got " +
