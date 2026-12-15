@@ -7,7 +7,7 @@ weight: 30
 On this page you'll write memories explicitly through the API, then list, edit, and delete them.
 
 > [!NOTE]
-> The output on this page is real output from `v1.0.0-rc.2`. It differs from the OpenAPI spec in several places: a memory's `status` is `active` where the spec lists `valid` and `invalidated`; the default `page_size` is 50 where the spec says 20; and the responses to editing and deleting a memory have a different shape, and need an `ns` parameter the spec doesn't declare.
+> The output on this page was recorded on `v1.0.0-rc.2`. Builds from `main` may differ, so check what your server returns. It differs from the OpenAPI spec in several places: a memory's `status` is `active` where the spec lists `valid` and `invalidated`; the default `page_size` is 50 where the spec says 20; and the responses to editing and deleting a memory have a different shape, and need an `ns` parameter the spec doesn't declare.
 
 ## Prerequisites {#prerequisites}
 

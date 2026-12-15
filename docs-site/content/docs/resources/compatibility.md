@@ -7,7 +7,7 @@ weight: 10
 Check here for the status of each Cortrix capability before you make a production, security, benchmark, or integration decision.
 
 > [!IMPORTANT]
-> Cortrix is in pre-release. The current version is `v1.0.0-rc.2`. Nothing in this documentation is a production-readiness commitment yet. Verify it in your own environment before you use it in production.
+> Cortrix is in pre-release. There's no stable release yet. The latest pre-release tag is `v1.0.0-rc.2`; the Quickstart installs the latest commit on `main`, which still reports version `1.0.0-rc.2`. Nothing in this documentation is a production-readiness commitment yet. Verify it in your own environment before you use it in production.
 
 ## What each status means {#status-labels}
 

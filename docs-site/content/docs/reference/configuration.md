@@ -5,7 +5,7 @@ description: Every key in config.yaml, with its default.
 weight: 30
 ---
 
-Every key in the configuration file is listed here. Defaults come from `config.yaml.example` in the `v1.0.0-rc.2` repository.
+Every key in the configuration file is listed here. Defaults come from `config.yaml.example` at `v1.0.0-rc.2`. Builds from `main` may differ, so check `config.yaml.example` in the commit you install.
 
 For how to configure Cortrix and for common scenarios, see [Configuration](/docs/deploy/configuration/). When a key also has an environment variable, the environment variable wins.
 
