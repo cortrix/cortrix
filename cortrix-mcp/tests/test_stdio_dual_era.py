@@ -99,6 +99,21 @@ def test_real_stdio_tool_annotations(mode):
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_real_stdio_advertises_no_list_changed_notifications(mode):
+    async def exercise() -> None:
+        async with Client(stdio_client(_parameters()), mode=mode) as client:
+            capabilities = client.server_capabilities
+            assert capabilities.tools is not None
+            assert capabilities.tools.list_changed is False
+            for capability in (capabilities.prompts, capabilities.resources):
+                assert capability is None or capability.list_changed is False
+            if capabilities.resources is not None:
+                assert capabilities.resources.subscribe is False
+
+    anyio.run(exercise)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
 def test_real_stdio_representative_success_and_identity(mode):
     async def exercise() -> None:
         async with Client(stdio_client(_parameters(harness=True)), mode=mode) as client:
