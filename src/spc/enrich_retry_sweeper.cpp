@@ -11,6 +11,7 @@
 #include "cortrix/resource/namespace_facade.h"
 #include "cortrix/resource/namespace_pool.h"
 #include "cortrix/spc_enricher/enrich_state_store.h"
+#include "cortrix/spc_enricher/enricher_metrics.h"
 
 namespace cortrix::spc {
 
@@ -109,11 +110,24 @@ int EnrichRetrySweeper::RunSweepNow(const std::string& only_ns) {
     const int64_t now = NowUnix();
     const int cap = MaxDocsPerSweep();
     int enqueued = 0;
+    int64_t pending = 0, failed = 0;
     for (const auto& ns : namespaces) {
         resource::NamespaceFacade facade(pool_, ns);
         if (!facade.Acquire().ok()) continue;  // unloaded/failed NS → next tick
         sqlite3* db = facade.store().db_handle();
         if (!db) continue;
+
+        if (only_ns.empty()) {
+            auto counts = CountEnrichStates(db);
+            if (counts.ok()) {
+                pending += counts.value().pending_retry;
+                failed += counts.value().failed_permanent;
+            } else {
+                CORTRIX_LOG_WARN("spc", "enrich sweep count failed ns={}: {}", ns,
+                                 counts.status().message());
+                continue;
+            }
+        }
 
         // Fetch EVERY due document and let the cap bound how many this tick
         // attempts. A document skipped below keeps its place at the front of the
@@ -208,6 +222,9 @@ int EnrichRetrySweeper::RunSweepNow(const std::string& only_ns) {
                              ns, due.value().size(), attempted, skipped_active,
                              lookup_failed, lease_failed, created, merged, submit_failed);
         }
+    }
+    if (only_ns.empty()) {
+        EnricherMetrics::Instance().SetEnrichStateGauges(pending, failed);
     }
     if (enqueued > 0 && workers_) workers_->Notify();
     return enqueued;

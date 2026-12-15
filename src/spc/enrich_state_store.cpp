@@ -672,4 +672,32 @@ Result<EnrichStateCounts> CountEnrichStates(sqlite3* db) {
     return c;
 }
 
+Result<EnrichStateCounts> CountEnrichStatesForDoc(sqlite3* db, const std::string& doc_id) {
+    if (!db) return Status::InvalidArgument("CountEnrichStatesForDoc: null db");
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "SELECT status, COUNT(*) FROM enrich_state WHERE doc_id = ? GROUP BY status";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return SqlErr(db, "prepare count document enrich_state");
+    }
+    if (sqlite3_bind_text(stmt, 1, doc_id.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return SqlErr(db, "bind count document enrich_state");
+    }
+    EnrichStateCounts c;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char* status = sqlite3_column_text(stmt, 0);
+        const std::string s = status ? reinterpret_cast<const char*>(status) : "";
+        const int64_t n = sqlite3_column_int64(stmt, 1);
+        c.total += n;
+        if (s == kEnrichStatusOk) c.ok += n;
+        else if (s == kEnrichStatusPendingRetry) c.pending_retry += n;
+        else if (s == kEnrichStatusFailedPermanent) c.failed_permanent += n;
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) return SqlErr(db, "count document enrich_state");
+    return c;
+}
+
 }  // namespace cortrix::spc

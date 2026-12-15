@@ -150,6 +150,9 @@ struct EnrichStateCounts {
 /// Coverage counters for the namespace (ops API / metrics gauge source).
 Result<EnrichStateCounts> CountEnrichStates(sqlite3* db);
 
+/// Coverage counters restricted to one document's enrich_state rows.
+Result<EnrichStateCounts> CountEnrichStatesForDoc(sqlite3* db, const std::string& doc_id);
+
 /// addendum §3.7 G4 — legacy/silent-degrade audit. Scans the namespace's child
 /// blocks against the CONFIGURED chain members and synthesizes 'pending_retry'
 /// rows (due at now_unix) for chunks whose artifacts are missing:

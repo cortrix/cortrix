@@ -39,6 +39,33 @@ protected:
     sqlite3* db_ = nullptr;
 };
 
+TEST_F(EnrichStateStoreTest, CountEnrichStatesForDocCountsOnlyThatDocument) {
+    ASSERT_TRUE(UpsertEnrichState(db_, MakeRow(1, "doc'a", kEnrichStatusOk)).ok());
+    ASSERT_TRUE(UpsertEnrichState(db_, MakeRow(2, "doc'a", kEnrichStatusPendingRetry)).ok());
+    ASSERT_TRUE(UpsertEnrichState(db_, MakeRow(3, "doc'a", kEnrichStatusFailedPermanent)).ok());
+    ASSERT_TRUE(UpsertEnrichState(db_, MakeRow(4, "doc-b", kEnrichStatusPendingRetry)).ok());
+    ASSERT_TRUE(UpsertEnrichState(db_, MakeRow(5, "doc-b", kEnrichStatusPendingRetry)).ok());
+    auto a = CountEnrichStatesForDoc(db_, "doc'a");
+    ASSERT_TRUE(a.ok());
+    EXPECT_EQ(a.value().total, 3);
+    EXPECT_EQ(a.value().ok, 1);
+    EXPECT_EQ(a.value().pending_retry, 1);
+    EXPECT_EQ(a.value().failed_permanent, 1);
+    auto b = CountEnrichStatesForDoc(db_, "doc-b");
+    ASSERT_TRUE(b.ok());
+    EXPECT_EQ(b.value().total, 2);
+    EXPECT_EQ(b.value().ok, 0);
+    EXPECT_EQ(b.value().pending_retry, 2);
+    EXPECT_EQ(b.value().failed_permanent, 0);
+    auto missing = CountEnrichStatesForDoc(db_, "unknown");
+    ASSERT_TRUE(missing.ok());
+    EXPECT_EQ(missing.value().total, 0);
+    EXPECT_EQ(missing.value().ok, 0);
+    EXPECT_EQ(missing.value().pending_retry, 0);
+    EXPECT_EQ(missing.value().failed_permanent, 0);
+    EXPECT_FALSE(CountEnrichStatesForDoc(nullptr, "doc'a").ok());
+}
+
 TEST_F(EnrichStateStoreTest, MigrateIsIdempotentAndRejectsUnknownVersions) {
     EnrichStateSchemaProvider provider;
     EXPECT_EQ(provider.CurrentVersion(), 2);

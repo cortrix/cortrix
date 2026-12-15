@@ -119,6 +119,11 @@ int EnricherMetrics::QueueDepth() const {
     return queue_depth_.load(std::memory_order_relaxed);
 }
 
+void EnricherMetrics::SetEnrichStateGauges(int64_t pending, int64_t failed) {
+    enrich_pending_chunks_.store(pending, std::memory_order_relaxed);
+    enrich_failed_chunks_.store(failed, std::memory_order_relaxed);
+}
+
 // --- batch_size_actual (histogram, §3.6) ---
 
 void EnricherMetrics::ObserveBatchSizeActual(int batch_size) {
@@ -186,6 +191,13 @@ std::string EnricherMetrics::RenderOpenMetrics() const {
     os << "cortrix_enricher_queue_depth_current "
        << queue_depth_.load(std::memory_order_relaxed) << "\n";
 
+    os << "# TYPE cortrix_enrich_pending_chunks gauge\n";
+    os << "cortrix_enrich_pending_chunks "
+       << enrich_pending_chunks_.load(std::memory_order_relaxed) << "\n";
+    os << "# TYPE cortrix_enrich_failed_chunks gauge\n";
+    os << "cortrix_enrich_failed_chunks "
+       << enrich_failed_chunks_.load(std::memory_order_relaxed) << "\n";
+
     os << "# TYPE cortrix_enricher_batch_size_actual histogram\n";
     RenderHist(os, "cortrix_enricher_batch_size_actual", batch_bkt_.data(),
                kBatchBucketCount, kBatchBoundStr,
@@ -222,6 +234,7 @@ void EnricherMetrics::ResetForTest() {
     endpoint_probe_failed_.store(0, std::memory_order_relaxed);
     truncated_.store(0, std::memory_order_relaxed);
     queue_depth_.store(0, std::memory_order_relaxed);
+    SetEnrichStateGauges(0, 0);
     for (auto& b : batch_bkt_) b.store(0, std::memory_order_relaxed);
     batch_sum_.store(0, std::memory_order_relaxed);
     batch_count_.store(0, std::memory_order_relaxed);

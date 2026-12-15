@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -88,7 +89,13 @@ public:
     static constexpr int kDefaultAsyncMaxPages = 2000;        // topic 1.3
 
     /// Build the §6.3 progress body (incl. meta) for a task row. Exposed for tests.
-    static nlohmann::json BuildProgressBody(const TaskInfo& task);
+    static nlohmann::json BuildProgressBody(
+        const TaskInfo& task, const nlohmann::json& enrichment_coverage = nullptr);
+
+    using EnrichmentCoverageFn = std::function<nlohmann::json(
+        const std::string& namespace_id, const std::string& doc_id)>;
+    /// Install before serving requests; the resolver reads live document coverage.
+    void SetEnrichmentCoverageResolver(EnrichmentCoverageFn fn);
 
 private:
     int AsyncThresholdPages() const;
@@ -99,6 +106,7 @@ private:
     TaskManager* mgr_;
     WorkerPool* pool_;
     const IGlobalConfig* config_;
+    EnrichmentCoverageFn enrichment_coverage_resolver_;
 };
 
 }  // namespace cortrix::async

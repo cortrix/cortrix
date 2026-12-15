@@ -49,7 +49,12 @@ int DocumentTaskHandler::AsyncMaxPages() const {
     return kDefaultAsyncMaxPages;
 }
 
-nlohmann::json DocumentTaskHandler::BuildProgressBody(const TaskInfo& task) {
+void DocumentTaskHandler::SetEnrichmentCoverageResolver(EnrichmentCoverageFn fn) {
+    enrichment_coverage_resolver_ = std::move(fn);
+}
+
+nlohmann::json DocumentTaskHandler::BuildProgressBody(
+    const TaskInfo& task, const nlohmann::json& enrichment_coverage) {
     // §6.3 Progress API body + topic 5 meta (5 fields). retryable_if_fail mirrors
     // the persisted error_code's registry retryability when failed, else true.
     nlohmann::json body;
@@ -64,6 +69,10 @@ nlohmann::json DocumentTaskHandler::BuildProgressBody(const TaskInfo& task) {
     body["updated_at"] = task.updated_at;
     body["doc_id"] = task.doc_id.empty() ? nlohmann::json(nullptr)
                                          : nlohmann::json(task.doc_id);
+    body["enrichment_coverage"] =
+        task.status == task_status::kCompleted && !task.doc_id.empty() &&
+                enrichment_coverage.is_object()
+            ? enrichment_coverage : nlohmann::json(nullptr);
     body["trace_id"] = task.trace_id.empty() ? nlohmann::json(nullptr)
                                              : nlohmann::json(task.trace_id);
 
@@ -195,7 +204,20 @@ HttpResult DocumentTaskHandler::GetProgress(const std::string& task_id) {
     }
     HttpResult r;
     r.status = 200;
-    r.body = BuildProgressBody(got.value());
+    const auto& task = got.value();
+    nlohmann::json coverage = nullptr;
+    // Shape {total, ok, pending_retry, failed_permanent} over this document's
+    // enrich_state rows, matching backfill counts. Read at request time so later
+    // backfill repairs show up; null when the enrich stage left no rows.
+    if (task.status == task_status::kCompleted && !task.doc_id.empty() &&
+        enrichment_coverage_resolver_) {
+        try {
+            coverage = enrichment_coverage_resolver_(task.namespace_id, task.doc_id);
+        } catch (...) {
+            coverage = nullptr;
+        }
+    }
+    r.body = BuildProgressBody(task, coverage);
     return r;
 }
 
