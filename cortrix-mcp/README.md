@@ -1,5 +1,7 @@
 # cortrix-mcp
 
+<!-- mcp-name: io.github.cortrix/cortrix-mcp -->
+
 Cortrix MCP Server — exposes the Cortrix HTTP API as **30 MCP tools + 2 admin tools**
 over the Model Context Protocol (stdio), so IDE agents like **Claude Code**, **Cline**,
 and **Cursor** can index documents, run hybrid semantic search, manage conversation
