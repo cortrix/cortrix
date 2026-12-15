@@ -5,7 +5,7 @@ weight: 20
 search_keywords: [cortrix_query]
 ---
 
-`cortrix-mcp` provides 31 tools in `v1.0.0-rc.2`. The tool names and parameters come from the tool list returned by a running MCP server.
+`cortrix-mcp` provides 31 tools in `v1.0.0-rc.2`. The tool names and parameters come from the tool list returned by a running MCP server on that tag. Builds from `main` may differ, so check the tool list your server returns.
 
 A `*` after a parameter name means it's required. A tool that isn't given a `namespace` uses the default namespace set by the `CORTRIX_NAMESPACE` environment variable.
 

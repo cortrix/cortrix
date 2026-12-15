@@ -10,7 +10,7 @@ Cortrix is open source semantic storage built for AI agents. It's agent-native s
 It provides a semantic storage server with namespaces, documents, blocks, hybrid search, memory APIs, and agent-oriented access paths. It's designed for agents and applications that need a programmable retrieval layer rather than a one-off vector database wrapper.
 
 > [!IMPORTANT]
-> Cortrix is in active pre-release. The current version is `v1.0.0-rc.2`. Interfaces and features are at different levels of maturity, and authentication, authorization, and production readiness are not established. See [Compatibility and status](/docs/resources/compatibility/).
+> Cortrix is in active pre-release. There's no stable release yet. The latest pre-release tag is `v1.0.0-rc.2`, and the [Quickstart](/docs/get-started/quickstart/) installs the latest commit on `main`, which still reports version `1.0.0-rc.2`. Interfaces and features are at different levels of maturity, and authentication, authorization, and production readiness are not established. See [Compatibility and status](/docs/resources/compatibility/).
 
 ## What is semantic storage? {#what-is-semantic-storage}
 

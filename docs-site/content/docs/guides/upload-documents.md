@@ -7,7 +7,7 @@ weight: 10
 On this page you'll create a namespace, upload documents in two different ways, confirm they've been processed, and learn how to delete one.
 
 > [!NOTE]
-> The output on this page is real output from `v1.0.0-rc.2`. It differs from the OpenAPI spec in several places: upload results use the statuses `pending` and `skipped` where the spec lists `queued`, `updating`, and `unchanged`; a finished task reports `completed` where the spec says `ready`; `source_type` can be `file`, which isn't in the spec's list; timestamps are epoch milliseconds; and the validation error shown at the end has a `code`, `request_id`, and `timestamp` that don't match the spec's patterns. Write client code against what the server returns, and recheck after an upgrade.
+> The output on this page was recorded on `v1.0.0-rc.2`. Builds from `main` may differ, so check what your server returns. It differs from the OpenAPI spec in several places: upload results use the statuses `pending` and `skipped` where the spec lists `queued`, `updating`, and `unchanged`; a finished task reports `completed` where the spec says `ready`; `source_type` can be `file`, which isn't in the spec's list; timestamps are epoch milliseconds; and the validation error shown at the end has a `code`, `request_id`, and `timestamp` that don't match the spec's patterns. Write client code against what the server returns, and recheck after an upgrade.
 
 ## Prerequisites {#prerequisites}
 

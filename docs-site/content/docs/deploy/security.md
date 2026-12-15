@@ -11,7 +11,7 @@ Read this before you deploy Cortrix anywhere beyond your own machine. It covers 
 
 ## Default protections {#defaults}
 
-The bundled Compose deployment is configured this way in `v1.0.0-rc.2`:
+The bundled Compose deployment is configured this way as of `v1.0.0-rc.2`. Compose builds from the commit you check out, so confirm these settings in `deploy/docker-compose.yml` for that commit:
 
 - **It listens only on the loopback address.** The Compose deployment publishes the API at `127.0.0.1:8420`, so other machines can't reach it.
 - **Admin endpoints accept loopback requests only.** An admin request from a non-loopback address gets 403 `CX_ERR_ADMIN_LOOPBACK_REQUIRED`.

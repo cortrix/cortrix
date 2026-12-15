@@ -50,7 +50,7 @@ For the scope and limits of the measurements, see [Benchmark evidence](/docs/res
 
 ## Release artifacts {#artifacts}
 
-GitHub provides source archives for the tag automatically. RC2 doesn't promise a separately published container image or prebuilt binary unless the GitHub pre-release page explicitly attaches one. To use Cortrix, build it from source. See the [Quickstart](/docs/get-started/quickstart/).
+GitHub provides source archives for the tag automatically. RC2 doesn't promise a separately published container image or prebuilt binary unless the GitHub pre-release page explicitly attaches one. To use the RC2 tag, build it from source at `v1.0.0-rc.2`. The [Quickstart](/docs/get-started/quickstart/) builds the latest commit on `main` instead.
 
 ## Full changelog {#full-changelog}
 
