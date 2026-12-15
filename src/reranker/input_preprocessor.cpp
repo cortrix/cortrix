@@ -23,7 +23,8 @@ size_t Utf8SafeBoundary(const std::string& text, size_t pos) {
 int InputPreprocessor::ApproxTokenCount(const std::string& text) {
     // Identical heuristic to SPC recursive_chunker's ApproxTokenCount so the
     // reranker's length judgment aligns with how chunks were sized upstream:
-    // ASCII words ≈ (len+2)/3 tokens (~1.3 tok/word), CJK/3-byte chars ≈ 2 tokens.
+    // ASCII words ≈ (len+2)/3 tokens (~1.3 tok/word), non-ASCII chars (CJK
+    // included) = 1 token each.
     if (text.empty()) return 0;
     int tokens = 0;
     size_t i = 0;
@@ -42,7 +43,7 @@ int InputPreprocessor::ApproxTokenCount(const std::string& text) {
             size_t word_len = i - word_start;
             tokens += std::max(1, static_cast<int>((word_len + 2) / 3));
         } else {
-            tokens += (c >= 0xE0) ? 2 : 1;
+            tokens += 1;
             if (c >= 0xF0) i += 4;
             else if (c >= 0xE0) i += 3;
             else i += 2;
@@ -88,7 +89,7 @@ std::string InputPreprocessor::TruncateToTokens(const std::string& text, int max
             }
             seg_tokens = std::max(1, static_cast<int>((i - seg_start + 2) / 3));
         } else {
-            seg_tokens = (c >= 0xE0) ? 2 : 1;
+            seg_tokens = 1;
             if (c >= 0xF0) i += 4;
             else if (c >= 0xE0) i += 3;
             else i += 2;

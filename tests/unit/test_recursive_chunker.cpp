@@ -347,6 +347,28 @@ TEST(RecursiveChunkerTest, TokenCount_MixedAsciiAndCjk) {
     ASSERT_GE(chunks.size(), 1u);
 }
 
+TEST(RecursiveChunkerTest, TokenCount_CjkOneTokenPerCharacter) {
+    // Each non-ASCII character counts as 1 token, the same estimate the parent
+    // level uses (EstimateTokens), so a 200-token child holds about 200 Chinese
+    // characters rather than 100.
+    ChunkConfig config;
+    config.chunk_size = 200;
+    config.chunk_overlap = 0;
+    RecursiveChunker chunker(config);
+
+    std::string bmp;  // 100 x U+4E2D (3-byte UTF-8)
+    for (int i = 0; i < 100; ++i) bmp += "\xe4\xb8\xad";
+    auto chunks = chunker.Chunk(bmp);
+    ASSERT_EQ(chunks.size(), 1u);
+    EXPECT_EQ(chunks[0].token_count_approx, 100);
+
+    std::string supplementary;  // 10 x U+20000 (4-byte UTF-8, CJK Extension B)
+    for (int i = 0; i < 10; ++i) supplementary += "\xf0\xa0\x80\x80";
+    chunks = chunker.Chunk(supplementary);
+    ASSERT_EQ(chunks.size(), 1u);
+    EXPECT_EQ(chunks[0].token_count_approx, 10);
+}
+
 // ============================================================
 // Utf8SafeBoundary edge cases
 // ============================================================
