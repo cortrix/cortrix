@@ -101,7 +101,11 @@ class CortrixMCPServer(MCPServer):
             register = super(CortrixMCPServer, self).tool(
                 name=name,
                 title=title,
-                description=description,
+                # Python 3.13+ strips docstring indentation at compile time and older
+                # versions do not; cleandoc makes the description identical on all of them.
+                description=description
+                if description is not None
+                else (inspect.cleandoc(function.__doc__) if function.__doc__ else None),
                 annotations=annotations if annotations is not None else _annotations_for(tool_name),
                 icons=icons,
                 meta=meta,

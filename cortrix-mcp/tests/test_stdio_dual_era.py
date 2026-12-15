@@ -18,7 +18,7 @@ from cortrix_mcp.mcp_server import ADDITIVE_TOOLS, DESTRUCTIVE_TOOLS, READ_ONLY_
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
 # list_interactions permits an omitted user_id and describes the server's scope.
-BASELINE_MANIFEST_SHA256 = "c0a00172c18f606a6bd9f2c6fcc40ff713e2fdf7b969bc69857830f778d6dcc7"
+BASELINE_MANIFEST_SHA256 = "72c30a26e4ad994405fe94ecfbe6ade973e94cdb09262664f1c94cf25484daeb"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:

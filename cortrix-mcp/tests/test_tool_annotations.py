@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import anyio
 from cortrix_mcp import server
 from cortrix_mcp.mcp_server import (
@@ -68,3 +70,9 @@ def test_read_only_mode_registers_only_read_only_annotated_tools():
     tools = _tools(mcp)
     assert {t.name for t in tools} == set(READ_ONLY_TOOLS)
     assert all(t.annotations.read_only_hint is True for t in tools)
+
+
+def test_tool_descriptions_are_cleaned_docstrings():
+    for tool in _tools(server.mcp):
+        assert tool.description, tool.name
+        assert tool.description == inspect.cleandoc(tool.description), tool.name
