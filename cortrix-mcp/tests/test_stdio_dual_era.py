@@ -13,6 +13,7 @@ import pytest
 from mcp import Client, MCPError, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from cortrix_mcp import __version__
+from cortrix_mcp.mcp_server import ADDITIVE_TOOLS, DESTRUCTIVE_TOOLS, READ_ONLY_TOOLS
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
@@ -76,6 +77,23 @@ def test_real_stdio_dual_era_surface_and_admin_denial(mode, expected_protocol):
             assert denied.is_error is True
             assert denied.structured_content["code"] == "CX_ERR_MCP_ADMIN_REQUIRED"
             assert denied.structured_content["category"] == "auth"
+
+    anyio.run(exercise)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_real_stdio_tool_annotations(mode):
+    async def exercise() -> None:
+        async with Client(stdio_client(_parameters()), mode=mode) as client:
+            tools = (await client.list_tools()).tools
+            assert len(tools) == 32
+            assert all(tool.annotations is not None for tool in tools)
+            by_name = {tool.name: tool.annotations for tool in tools}
+            assert {n for n, a in by_name.items() if a.read_only_hint is True} == set(READ_ONLY_TOOLS)
+            assert {n for n, a in by_name.items() if a.destructive_hint is True} == set(DESTRUCTIVE_TOOLS)
+            assert {
+                n for n, a in by_name.items() if a.read_only_hint is False and a.destructive_hint is False
+            } == set(ADDITIVE_TOOLS)
 
     anyio.run(exercise)
 
