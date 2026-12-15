@@ -43,7 +43,7 @@ inline constexpr int kChildrenPerParentMin = 1, kChildrenPerParentMax = 10;
 class ChunkerGuc {
 public:
     /// Validate every ranged field of `config` against its § 2.3 range, plus the
-    /// cross-field invariant child_size ≤ parent_size. Returns OK or the first
+    /// cross-field invariants child_size ≤ parent_size and child_overlap < child_size. Returns OK or the first
     /// offending field's Status (InvalidArgument, message names the field + value
     /// + range). Does NOT check child_size ≤ max_seq_length — that needs the
     /// reranker config and lives in ChunkerStartupValidator (F34-1).

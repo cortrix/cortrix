@@ -341,5 +341,29 @@ TEST(ParentChildChunkerTest, ParagraphFallsBackToPageTextWhenNoParagraphs) {
     EXPECT_EQ(r.value().stats.succeeded_pages, 1u);
 }
 
+// --- Configured child size ------------------------------------------------------
+
+TEST(ParentChildChunkerTest, LargerChildSizeProducesLongerChildrenOnCjkText) {
+    // One long CJK paragraph, ~3000 characters (about 3000 tokens).
+    std::string unit = "\xe4\xb8\xad\xe6\x96\x87\xe6\xa3\x80\xe7\xb4\xa2\xe6\xb5\x8b\xe8\xaf\x95\xe6\xae\xb5\xe8\x90\xbd";  // 8 chars
+    std::string para;
+    for (int i = 0; i < 375; ++i) para += unit;
+    auto input = MakeInput({MakePage(1, {para})});
+
+    auto max_child_tokens = [&](int child_size) {
+        ChunkerConfig cfg;
+        cfg.child_size = child_size;
+        auto r = ParentChildChunker(cfg).Chunk(input);
+        EXPECT_TRUE(r.ok()) << r.status().message();
+        uint32_t m = 0;
+        for (const auto& c : r.value().children) m = std::max(m, c.token_count);
+        return m;
+    };
+    const uint32_t def = max_child_tokens(200);
+    const uint32_t big = max_child_tokens(400);
+    EXPECT_GT(big, def);
+    EXPECT_GT(big, 200u);
+}
+
 }  // namespace
 }  // namespace cortrix::chunker
