@@ -69,6 +69,12 @@ RULES = (
         "pep440",
     ),
     Rule(
+        "cortrix-mcp/server.json",
+        rf'"version": "(?P<value>{PEP440_TOKEN})"',
+        "pep440",
+        2,
+    ),
+    Rule(
         "cortrix-mcp/Dockerfile",
         rf"cortrix-mcp==(?P<value>{PEP440_TOKEN})",
         "pep440",
