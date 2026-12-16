@@ -150,7 +150,9 @@ public:
     /// exists but could not be acquired from the pool. It is called only after
     /// Acquire() fails, never on the success path. Returning false reports the row
     /// as CX_ERR_NS_NOT_FOUND; returning true, or no check at all, keeps
-    /// CX_ERR_INDEX_CORRUPT with index_state "unavailable".
+    /// CX_ERR_INDEX_CORRUPT with index_state "unavailable". A check that cannot
+    /// tell (for example, its own lookup failed) must return true: false is a
+    /// claim that the name is wrong.
     ///
     /// Install it only when the caller may learn which namespaces exist. With auth
     /// enabled it stays unset: authorization has already rejected every namespace

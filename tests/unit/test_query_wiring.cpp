@@ -1419,7 +1419,9 @@ public:
     static constexpr const char* kTenant = "owner-tenant";
     static constexpr const char* kKey = "missing-ns-route-key";
 
-    explicit MissingNamespaceRoute(bool auth_enabled) {
+    // `catalog_lookup_fails`: the server's permission service reads a database
+    // without a namespaces table, so every existence lookup returns no answer.
+    explicit MissingNamespaceRoute(bool auth_enabled, bool catalog_lookup_fails = false) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         harness_ = std::make_unique<cortrix::doc_summary::test::DiscoveryPoolHarness>(
             std::filesystem::temp_directory_path() /
@@ -1445,9 +1447,16 @@ public:
                                nullptr, nullptr, nullptr),
                   SQLITE_OK);
 
+        cortrix::tenant::PermissionService* perm = &authz_->service();
+        if (catalog_lookup_fails) {
+            EXPECT_EQ(sqlite3_open(":memory:", &empty_db_), SQLITE_OK);
+            failing_perm_ = std::make_unique<cortrix::tenant::PermissionService>(empty_db_);
+            perm = failing_perm_.get();
+        }
+
         EXPECT_TRUE(embedder_.Init().ok());
         wiring_ = std::make_unique<CrossNsQueryWiring>(
-            harness_->ipool(), embedder_, fusion_, authz_->service(),
+            harness_->ipool(), embedder_, fusion_, *perm,
             /*sparse_registry=*/nullptr, /*llm=*/nullptr, /*engine_instr=*/nullptr,
             /*reranker_model_dir=*/"",
             /*query_complexity_model_dir=*/"/definitely/missing/query-complexity",
@@ -1467,6 +1476,8 @@ public:
         server_.stop();
         if (listen_.joinable()) listen_.join();
         wiring_.reset();
+        failing_perm_.reset();
+        if (empty_db_ != nullptr) sqlite3_close(empty_db_);
     }
 
     httplib::Result Query(const std::vector<std::string>& namespaces,
@@ -1489,6 +1500,8 @@ private:
     std::unique_ptr<cortrix::doc_summary::test::DiscoveryPoolHarness> harness_;
     ApiKeyAuth auth_;
     std::unique_ptr<cortrix::test::NamespaceAuthzHarness> authz_;
+    sqlite3* empty_db_ = nullptr;
+    std::unique_ptr<cortrix::tenant::PermissionService> failing_perm_;
     cortrix::OnnxEmbedder embedder_{"", 128};
     RRFFusion fusion_{60};
     httplib::Server server_;
@@ -1557,6 +1570,29 @@ TEST(QueryWiringMissingNamespaceTest, AuthDisabledTellsMissingFromUnloaded) {
             EXPECT_EQ(f["structured_data"], (json{{"namespace", missing}})) << missing;
         }
     }
+}
+
+// The catalog cannot answer whether a namespace exists: never claim the name is
+// wrong. Every namespace the pool cannot hand out keeps CX_ERR_INDEX_CORRUPT /
+// unavailable, the row it had before the existence check existed.
+TEST(QueryWiringMissingNamespaceTest, AuthDisabledCatalogLookupErrorKeepsIndexUnavailable) {
+    MissingNamespaceRoute route(/*auth_enabled=*/false, /*catalog_lookup_fails=*/true);
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kUnloaded,
+                            MissingNamespaceRoute::kDeleted, MissingNamespaceRoute::kNeverCreated});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json j = json::parse(res->body);
+    EXPECT_EQ(j["meta"]["namespaces_succeeded"], json::array({MissingNamespaceRoute::kLoaded}))
+        << res->body;
+    ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 3u) << res->body;
+    for (const char* ns : {MissingNamespaceRoute::kUnloaded, MissingNamespaceRoute::kDeleted,
+                           MissingNamespaceRoute::kNeverCreated}) {
+        const json f = FailedEntry(j, ns);
+        ASSERT_TRUE(f.is_object()) << ns << ": " << res->body;
+        EXPECT_EQ(f["error_code"], "CX_ERR_INDEX_CORRUPT") << ns;
+        EXPECT_EQ(f["structured_data"]["index_state"], "unavailable") << ns;
+    }
+    EXPECT_EQ(res->body.find("CX_ERR_NS_NOT_FOUND"), std::string::npos) << res->body;
 }
 
 // With auth enabled nothing changes: a missing namespace rejects the whole request

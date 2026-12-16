@@ -37,20 +37,22 @@ bool PermissionService::NsExists(const NsId& ns_id) {
     return exists;
 }
 
-bool PermissionService::NsIsLive(const NsId& ns_id) {
+std::optional<bool> PermissionService::NsIsLive(const NsId& ns_id) {
     // Same filter as DefaultINSRouter::ListNamespaces without include_deleted.
-    if (db_ == nullptr) return false;
+    if (db_ == nullptr) return std::nullopt;
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_,
                            "SELECT 1 FROM namespaces WHERE ns_id=? AND status != 'deleted' "
                            "LIMIT 1",
                            -1, &stmt, nullptr) != SQLITE_OK) {
-        return false;
+        return std::nullopt;
     }
     sqlite3_bind_text(stmt, 1, ns_id.c_str(), -1, SQLITE_TRANSIENT);
-    const bool live = (sqlite3_step(stmt) == SQLITE_ROW);
+    const int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    return live;
+    if (rc == SQLITE_ROW) return true;
+    if (rc == SQLITE_DONE) return false;
+    return std::nullopt;  // the catalog could not answer: not the same as "missing"
 }
 
 std::string PermissionService::Visibility(const NsId& ns_id) {
