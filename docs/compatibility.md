@@ -96,17 +96,41 @@ The bundle measures retrieval quality at `top_k=10`. It is not evidence of end-t
 
 The retrieval routes do not treat every language alike on this release line:
 
-- **Keyword search does not segment Chinese.** The lexical (BM25) route and the
-  document-level full-text match use SQLite's `unicode61` tokenizer, which has no
-  word dictionary: a run of Chinese characters between two punctuation marks is one
-  term, and the lexical route splits the query text on whitespace only. A query word therefore
-  matches a passage only when it equals a whole such run, so on Chinese text the
-  keyword route returns little and results come mainly from dense-vector retrieval.
-  The same applies to other text written without spaces between words.
+- **Keyword search matches Chinese, Japanese and Korean text by character pairs.** The
+  lexical (BM25) route indexes each run of Han, kana or Hangul characters as its single
+  characters plus every overlapping two-character sequence, and splits such runs in the
+  query the same way: a query matches a passage that shares a two-character sequence
+  with it, and a one-character query matches that character. There is no word
+  dictionary, so matching is by character pairs, not by words, and pairs that occur in
+  most passages match widely. Text without these characters is tokenized exactly as
+  before, by SQLite's `unicode61` tokenizer. Other text written without spaces between
+  words, such as Thai, is still one term per run. Simplified and Traditional Chinese
+  are not converted into each other: a query matches only text written with the same
+  characters.
+- **The document-level full-text match is unchanged.** It still uses `unicode61` alone
+  and splits the query on whitespace only, so on Chinese text it matches only a whole
+  run of characters between two punctuation marks.
 - **Sparse retrieval** splits text on whitespace as well; see the sparse retrieval
   row in the [Feature Index](feature-index.md).
 - **Reranking** has been measured on English corpora only; see
   [Reranking Applicability](operations/reranking-applicability.md).
+
+### Upgrading a data directory written by an earlier release
+
+A namespace store written before the lexical route matched by character pairs is
+re-indexed the first time the namespace is loaded: its full-text index is dropped and
+rebuilt from the stored passages, in one transaction, before the namespace serves
+requests. The rebuilt index stores single characters and character pairs for Chinese,
+Japanese and Korean text, so it is larger than the one it replaces, by several times
+when most of the text is in these scripts.
+
+The upgrade is one-way. An earlier release still starts, loads an upgraded store and
+answers queries, and reports nothing when it does, but its keyword route then finds
+nothing in that store: a query is answered from the other routes, the response carries
+no warning, and the only trace is a `no such tokenizer: cortrix_cjk` error in the
+server log. It also cannot add, change or delete passages in that store. This applies
+to the published release candidates as well. Back up the data directory before
+upgrading.
 
 ## Production Boundary
 
