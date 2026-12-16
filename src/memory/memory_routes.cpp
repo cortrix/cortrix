@@ -85,9 +85,9 @@ static bool EnforceOwnUserId(const RequestContext& rc, std::string& requested,
     if (requested.empty()) {
         requested = rc.auth.user_id.empty() ? "default" : rc.auth.user_id;
     }
-    // Admins may target any user_id; a principal with no user_id (e.g. the CE
-    // no-auth path where auth.user_id is empty) is not subject to the per-user
-    // mismatch check — P08 per-key isolation still applies upstream.
+    // Admins may target any user_id, including the CE no-auth principal "default",
+    // which is granted admin permissions. An empty principal is only a fallback
+    // that bypasses the mismatch check; per-key isolation still applies upstream.
     const bool owned = rc.auth.is_admin() || rc.auth.user_id.empty() ||
                        requested == rc.auth.user_id;
     RecordIsolationDecision(action, owned);
@@ -672,13 +672,13 @@ void RegisterMemoryRoutes(
         // MEM05: a non-admin session owner is pinned to the authenticated principal
         // — a spoofed body user_id cannot create a session owned by another user
         // (closes the create-session owner-spoof griefing gap). Admin may set any
-        // owner; the CE no-auth path (empty principal) falls back to body then
-        // "default" so a session stays visible to its own creator.
+        // owner explicitly; an omitted owner defaults to the current principal,
+        // or "default" only when the principal is empty.
         session.user_id = body.value("user_id", "");
         if (!rc.auth.is_admin() && !rc.auth.user_id.empty()) {
             session.user_id = rc.auth.user_id;
         } else if (session.user_id.empty()) {
-            session.user_id = "default";
+            session.user_id = rc.auth.user_id.empty() ? "default" : rc.auth.user_id;
         }
         session.title = body.value("title", "");
 

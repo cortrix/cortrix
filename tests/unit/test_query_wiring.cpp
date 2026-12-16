@@ -300,7 +300,7 @@ TEST_F(QueryWiringTest, RagFusionConfigValidationFusionPolicyBounds) {
 class QueryWiringHttpCoverage : public ::testing::Test {
 protected:
     static constexpr const char* kNamespace = "query-wiring-unit";
-    static constexpr const char* kNoAuthUser = "anonymous";
+    static constexpr const char* kNoAuthUser = "default";
 
     void SetUp() override {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();

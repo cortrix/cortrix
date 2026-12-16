@@ -19,6 +19,7 @@
 #include "cortrix/auth/auth_middleware.h"
 #include "cortrix/auth/request_credential.h"
 #include "cortrix/middleware/rate_limiter.h"
+#include "cortrix/observability/observability_context.h"
 #include "cortrix/server/request_context.h"
 
 namespace cortrix {
@@ -184,8 +185,29 @@ TEST(AuthMiddlewarePrecedence, AuthDisabledGrantsAdmin) {
     h(req, res);
 
     ASSERT_TRUE(cap.called);
-    EXPECT_EQ(cap.ctx.user_id, "anonymous");
+    EXPECT_EQ(cap.ctx.user_id, "default");
     EXPECT_EQ(cap.ctx.permissions, kPermRead | kPermWrite | kPermAdmin);
+}
+
+TEST(AuthMiddlewarePrecedence, AuthDisabledPrincipalAndObservabilityUseDefault) {
+    ApiKeyAuth auth;
+    auth.set_enabled(false);
+    bool called = false;
+    auto h = WithAuth(auth, kPermRead,
+        [&called](const httplib::Request&, httplib::Response&, const RequestContext& rctx) {
+            called = true;
+            EXPECT_EQ(rctx.auth.user_id, "default");
+            EXPECT_EQ(observability::ObservabilityContext::ThreadLocal().user_id, "default");
+        });
+    httplib::Request req;
+    httplib::Response res;
+    h(req, res);
+    EXPECT_TRUE(called);
+
+    Capture cap;
+    NoAuth(RecordingHandler(&cap))(req, res);
+    ASSERT_TRUE(cap.called);
+    EXPECT_EQ(cap.ctx.user_id, "anonymous");
 }
 
 // --- A permission shortfall → 403 FORBIDDEN, handler NOT invoked ---

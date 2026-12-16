@@ -18,6 +18,8 @@
 #include "cortrix/memory/memory_block_adapter.h"         // seed invalidated block
 #include "cortrix/auth/api_key_auth.h"
 #include "cortrix/auth/auth_context.h"
+#include "cortrix/auth/auth_middleware.h"
+#include "cortrix/agent_trace/interactions_handler.h"
 #include "cortrix/resource/namespace_facade.h"
 #include "cortrix/server/http_server.h"
 #include "cortrix/spc/spc_manager.h"
@@ -146,6 +148,17 @@ protected:
     // Used by the MEM05 route-level IDOR tests where the admin key would bypass the guard.
     httplib::Headers NonAdminAuthHeaders() {
         return {{"Authorization", std::string("Bearer ") + kNonAdminKey}};
+    }
+
+    void RestartWithoutAuth() {
+        // Change the principal before starting workers, with no requests in flight.
+        svr_->stop();
+        svr_thread_.join();
+        auth_.set_enabled(false);
+        svr_thread_ = std::thread([this] { svr_->listen("127.0.0.1", port_); });
+        for (int i = 0; i < 50 && !svr_->is_running(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ASSERT_TRUE(svr_->is_running());
     }
 
     // Helper: create a session and return session_id
@@ -302,10 +315,137 @@ TEST_F(MemoryRoutesTest, CreateSessionMinimalFields) {
 
     auto resp = json::parse(res->body);
     EXPECT_FALSE(resp["session_id"].get<std::string>().empty());
-    // MEM05 CE no-auth fallback: create stores the same effective user_id the
-    // list/detail isolation checks resolve to.
-    EXPECT_EQ(resp["user_id"], "default");
+    // An admin omitting the owner gets the authenticated principal.
+    EXPECT_EQ(resp["user_id"], "test-tenant");
     EXPECT_EQ(resp["title"], "");
+}
+
+TEST_F(MemoryRoutesTest, CreateSessionOwnerRespectsPrincipalAndAdminOverride) {
+    httplib::Client cli("127.0.0.1", port_);
+    resource::NamespaceFacade facade(harness_->ipool(), "default");
+    ASSERT_TRUE(facade.Acquire().ok());
+    for (bool admin : {false, true}) {
+        for (bool explicit_owner : {false, true}) {
+            json body = {{"namespace", "default"}};
+            if (explicit_owner) body["user_id"] = "named-owner";
+            auto res = cli.Post("/api/v1/memory/sessions",
+                                admin ? AuthHeaders() : NonAdminAuthHeaders(),
+                                body.dump(), "application/json");
+            ASSERT_TRUE(res);
+            ASSERT_EQ(res->status, 201) << res->body;
+            auto created = json::parse(res->body);
+            const std::string owner = admin
+                ? (explicit_owner ? "named-owner" : "test-tenant") : kNonAdminUserId;
+            EXPECT_EQ(created["user_id"], owner);
+            MemorySession stored;
+            ASSERT_TRUE(facade.memory().SessionGet(
+                created["session_id"].get<std::string>(), stored).ok());
+            EXPECT_EQ(stored.user_id, owner);
+        }
+    }
+}
+
+TEST_F(MemoryRoutesTest, AuthDisabledListsCreatedAndSessionOwnerMemories) {
+    ASSERT_NO_FATAL_FAILURE(RestartWithoutAuth());
+    httplib::Client cli("127.0.0.1", port_);
+    auto session = cli.Post("/api/v1/memory/sessions",
+                            R"({"namespace":"default"})", "application/json");
+    ASSERT_TRUE(session);
+    ASSERT_EQ(session->status, 201) << session->body;
+    auto created_session = json::parse(session->body);
+    EXPECT_EQ(created_session["user_id"], "default");
+    auto created = cli.Post("/api/v1/memory",
+                            R"({"ns":"default","content":"Prefers dark mode","memory_type":"preference"})",
+                            "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    const std::string created_id = json::parse(created->body)["memory_id"];
+
+    std::string seeded_id;
+    {
+        resource::NamespaceFacade facade(harness_->ipool(), "default");
+        ASSERT_TRUE(facade.Acquire().ok());
+        MemorySession stored;
+        ASSERT_TRUE(facade.memory().SessionGet(
+            created_session["session_id"].get<std::string>(), stored).ok());
+        EXPECT_EQ(stored.user_id, "default");
+        memory::MemoryBlockAdapter adapter(facade.store(), embedder_.get(), &facade.vec_index());
+        memory::MemoryBlockRecord block;
+        block.block_id = "session-owner-memory";
+        block.ns_id = "default";
+        block.user_id = stored.user_id;
+        block.content = "Works in Singapore";
+        block.metadata_json = {{"memory_type", "fact"}, {"status", "active"},
+                               {"user_id", stored.user_id}};
+        auto inserted = adapter.InsertMemoryBlock(block);
+        ASSERT_TRUE(inserted.ok());
+        seeded_id = inserted.value();
+    }
+    auto listed = cli.Get("/api/v1/memory?ns=default");
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200) << listed->body;
+    const auto memories = json::parse(listed->body)["memories"];
+    ASSERT_EQ(memories.size(), 2u) << listed->body;
+    bool found_created = false, found_seeded = false;
+    for (const auto& memory : memories) {
+        found_created |= memory["memory_id"] == created_id;
+        found_seeded |= memory["memory_id"] == seeded_id;
+    }
+    EXPECT_TRUE(found_created);
+    EXPECT_TRUE(found_seeded);
+}
+
+TEST_F(MemoryRoutesTest, AuthDisabledInteractionOwnerMatchesCaller) {
+    ASSERT_NO_FATAL_FAILURE(RestartWithoutAuth());
+    ON_CALL(mock_spc_, Submit(_)).WillByDefault(Return(Status::Ok()));
+    httplib::Client cli("127.0.0.1", port_);
+    auto created = cli.Post("/api/v1/memory/sessions",
+                            R"({"namespace":"default"})", "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    const std::string sid = json::parse(created->body)["session_id"];
+    auto appended = cli.Post("/api/v1/memory/sessions/" + sid + "/interactions",
+                              R"({"namespace":"default","query_text":"hello","response_text":"world"})",
+                              "application/json");
+    ASSERT_TRUE(appended);
+    ASSERT_EQ(appended->status, 201) << appended->body;
+
+    // This fixture registers only memory routes. Read the same DB with the
+    // interactions handler and the real WithAuth principal, without a second server.
+    resource::NamespaceFacade facade(harness_->ipool(), "default");
+    ASSERT_TRUE(facade.Acquire().ok());
+    agent_trace::InteractionsHandler interactions(facade.memory().db_handle());
+    bool called = false;
+    auto read = WithAuth(auth_, kPermRead,
+        [&](const httplib::Request&, httplib::Response&, const RequestContext& rc) {
+            called = true;
+            EXPECT_EQ(rc.auth.user_id, "default");
+            agent_trace::InteractionListFilter filter;
+            filter.session_id = sid;
+            const agent_trace::RequesterContext caller{rc.auth.user_id, rc.auth.is_admin()};
+            auto unfiltered = interactions.ListInteractions({}, caller);
+            ASSERT_TRUE(unfiltered.ok()) << unfiltered.status().message();
+            EXPECT_EQ(unfiltered.value().total_count, 2);
+            ASSERT_EQ(unfiltered.value().interactions.size(), 2u);
+            for (const auto& row : unfiltered.value().interactions) {
+                EXPECT_EQ(row.session_id, sid);
+                EXPECT_EQ(row.user_id, "default");
+            }
+            for (bool explicit_user : {false, true}) {
+                if (explicit_user) filter.user_id = rc.auth.user_id;
+                auto result = interactions.ListInteractions(filter, caller);
+                ASSERT_TRUE(result.ok()) << result.status().message();
+                ASSERT_EQ(result.value().total_count, 2);
+                for (const auto& row : result.value().interactions) {
+                    EXPECT_EQ(row.session_id, sid);
+                    EXPECT_EQ(row.user_id, rc.auth.user_id);
+                }
+            }
+        });
+    httplib::Request req;
+    httplib::Response res;
+    read(req, res);
+    EXPECT_TRUE(called);
 }
 
 // Issue-12: a duplicate client-provided session_id is a 409 with the Agent-friendly

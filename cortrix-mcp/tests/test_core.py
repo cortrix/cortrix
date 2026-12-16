@@ -7,6 +7,7 @@ paths cover CX_ERR_MCP_* (timeout / unavailable) and business pass-through (4xx)
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 import httpx
@@ -14,6 +15,7 @@ import pytest
 from conftest import call_tool_result, get_tool_fn, make_response
 
 from cortrix_mcp import errors, transport
+from cortrix_mcp.server import mcp
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +86,52 @@ def test_tool_success_envelope(name, kwargs, body, mock_request, tmp_path):
     out = get_tool_fn(name)()  if not kwargs else get_tool_fn(name)(**kwargs)
     assert_envelope(out)
     assert mock_request.client.request.called
+
+
+def test_list_interactions_description_states_server_scope():
+    tools = asyncio.run(mcp.list_tools())
+    description = next(t.description for t in tools if t.name == "cortrix_list_interactions")
+    assert "all users in the namespace" in description
+    assert "``default``" in description
+
+
+def test_list_interactions_without_user_id_omits_query_parameter(mock_request):
+    mock_request.set(json_body={"interactions": []})
+    get_tool_fn("cortrix_list_interactions")(namespace="default")
+    args, kwargs = mock_request.last_call
+    assert args[0] == "GET"
+    assert args[1].endswith("/api/v1/interactions")
+    assert kwargs["params"]["namespace_id"] == "default"
+    assert "user_id" not in kwargs["params"]
+
+
+def test_log_interaction_auto_create_leaves_owner_to_server(mock_request):
+    mock_request.set_side_effect([
+        Exception("CX_ERR_MEM04_SESSION_NOT_FOUND: Session not found"),
+        make_response(json_body={"session_id": "s-new"}),
+        make_response(json_body={"status": "ok"}),
+    ])
+    get_tool_fn("cortrix_log_interaction")(
+        session_id="s-new", query_text="q", response_text="r", namespace="ns",
+    )
+    calls = mock_request.client.request.call_args_list
+    assert len(calls) == 3
+    assert calls[1].args[0] == "POST"
+    assert calls[1].args[1].endswith("/api/v1/memory/sessions")
+    assert calls[1].kwargs["json"] == {"session_id": "s-new", "namespace": "ns"}
+    assert calls[2].args == calls[0].args
+    assert calls[2].kwargs["json"] == calls[0].kwargs["json"]
+
+
+@pytest.mark.parametrize("user_id", [None, "", "other-user"])
+def test_list_interactions_preserves_explicit_user_id(mock_request, user_id):
+    mock_request.set(json_body={"interactions": []})
+    get_tool_fn("cortrix_list_interactions")(namespace="default", user_id=user_id)
+    _, kwargs = mock_request.last_call
+    if user_id is None:
+        assert "user_id" not in kwargs["params"]
+    else:
+        assert kwargs["params"]["user_id"] == user_id
 
 
 def test_all_29_main_tools_have_a_success_case():

@@ -213,6 +213,24 @@ TEST_F(InteractionsListTest, NonAdminUserIdFilterForSelfIsAllowed) {
     EXPECT_EQ(r.value().total_count, 3);
 }
 
+TEST_F(InteractionsListTest, DefaultAdminListsAllUsersWhenUnsetAndOwnWhenNamed) {
+    Exec(db_, "INSERT INTO interaction_log(id, session_id, namespace_name, user_id, role, content) "
+              "VALUES('default-1','sess-default','sales','default','user','own');");
+    InteractionListFilter f;
+    const RequesterContext caller{"default", /*is_admin=*/true};
+    auto all = handler_->ListInteractions(f, caller);
+    ASSERT_TRUE(all.ok());
+    EXPECT_EQ(all.value().total_count, 5);
+    EXPECT_EQ(all.value().interactions.size(), 5u);
+
+    f.user_id = "default";
+    auto own = handler_->ListInteractions(f, caller);
+    ASSERT_TRUE(own.ok());
+    EXPECT_EQ(own.value().total_count, 1);
+    ASSERT_EQ(own.value().interactions.size(), 1u);
+    EXPECT_EQ(own.value().interactions[0].user_id, "default");
+}
+
 TEST_F(InteractionsListTest, AdminListsAllUsersWhenUnset) {
     InteractionListFilter f;
     auto r = handler_->ListInteractions(f, RequesterContext{"root", true});
