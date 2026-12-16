@@ -38,6 +38,7 @@ bool PermissionService::NsExists(const NsId& ns_id) {
 }
 
 bool PermissionService::NsIsLive(const NsId& ns_id) {
+    // Same filter as DefaultINSRouter::ListNamespaces without include_deleted.
     if (db_ == nullptr) return false;
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_,

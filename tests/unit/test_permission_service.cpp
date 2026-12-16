@@ -1,6 +1,7 @@
 // P09 sec 11.1 -- PermissionService unit tests (UT19-35).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,7 @@
 
 #include "cortrix/auth/auth_context.h"
 #include "cortrix/catalog/catalog_db.h"
+#include "cortrix/catalog/default_ns_router.h"
 #include "cortrix/tenant/permission_service.h"
 #include "cortrix/tenant/tenant_error.h"
 
@@ -218,6 +220,29 @@ TEST_F(PermissionServiceTest, NsIsLive_LiveMissingAndSoftDeleted) {
     // The soft-deleted row is still there for the ACL paths, which see it as existing.
     EXPECT_TRUE(svc_->CheckOwnerTenant("ns1", "t-owner"));
     EXPECT_TRUE(svc_->NsIsLive("ns-pub"));
+}
+
+// "Not found" in a cross-namespace query must mean exactly "not in the list
+// GET /api/v1/namespaces returns", which is the router's default ListNamespaces.
+// Pin NsIsLive to that list over the same catalog, including a soft-deleted row
+// and a namespace owned by another tenant.
+TEST_F(PermissionServiceTest, NsIsLive_AgreesWithTheNamespaceList) {
+    Exec("INSERT INTO namespaces(ns_id, name, tenant_id, visibility, created_at) "
+         "VALUES('ns-other','ns-other','t-other','tenant',0)");
+    Exec("INSERT INTO namespaces(ns_id, name, tenant_id, visibility, created_at) "
+         "VALUES('ns-gone','ns-gone','t-owner','tenant',0)");
+    Exec("UPDATE namespaces SET status='deleted' WHERE ns_id='ns-gone'");
+
+    catalog::DefaultINSRouter router(catalog_.db());
+    auto listed = router.ListNamespaces({});
+    ASSERT_TRUE(listed.ok()) << listed.status().message();
+    const std::vector<std::string>& names = listed.value().results;
+    for (const char* ns : {"ns1", "ns-pub", "ns-other", "ns-gone", "ns-missing"}) {
+        const bool in_list = std::find(names.begin(), names.end(), ns) != names.end();
+        EXPECT_EQ(svc_->NsIsLive(ns), in_list) << ns;
+    }
+    EXPECT_FALSE(svc_->NsIsLive("ns-gone"));
+    EXPECT_TRUE(svc_->NsIsLive("ns-other"));
 }
 
 TEST(PermissionServiceNoDbTest, NsIsLiveWithoutCatalogIsFalse) {
