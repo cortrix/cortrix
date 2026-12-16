@@ -2,6 +2,8 @@
 
 #include <sqlite3.h>
 
+#include "cortrix/store/fts5_cjk_tokenizer.h"
+
 #include <string>
 #include <utility>
 
@@ -33,6 +35,8 @@ void SqliteConn::Close() {
 
 Status SqliteConn::Open(const std::string& db_path) {
     Close();
+    // blocks_fts needs the cortrix_cjk tokenizer on every connection.
+    store::EnsureCjkFts5TokenizerAutoExtension();
     int rc = sqlite3_open(db_path.c_str(), &db_);
     if (rc != SQLITE_OK) {
         // sqlite3_open allocates the handle even on failure; capture the message
