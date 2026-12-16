@@ -18,6 +18,7 @@
 #include "cortrix/import/f16a_schema_provider.h"
 #include "cortrix/metadata/metadata_schema_provider.h"
 #include "cortrix/store/f09_schema_provider.h"
+#include "cortrix/store/per_unit_schema_ddl.h"
 
 namespace cortrix::test_schema_matrix_table {
 namespace {
@@ -64,7 +65,7 @@ struct InitStep {
     bool ok;
 };
 
-// ============================ F09 per-Unit framework (version 1) ============================
+// ============================ F09 per-Unit framework (version 2) ============================
 
 class F09TblMatrix : public ::testing::Test, protected SqliteHelpers {
 protected:
@@ -75,18 +76,18 @@ protected:
 
 TEST_F(F09TblMatrix, FeatureIdentity) {
     EXPECT_EQ(p_.FeatureName(), "F09");
-    EXPECT_EQ(p_.CurrentVersion(), 1);
+    EXPECT_EQ(p_.CurrentVersion(), 2);
 }
 
 TEST_F(F09TblMatrix, MigrateCreatesCoreTables) {
-    ASSERT_TRUE(p_.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p_.Migrate(db, 0, 2).ok());
     EXPECT_TRUE(TableExists("documents"));
     EXPECT_TRUE(TableExists("blocks"));
     EXPECT_TRUE(TableExists("blocks_fts"));
 }
 
 TEST_F(F09TblMatrix, MigrateCreatesIndexesAndTriggers) {
-    ASSERT_TRUE(p_.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p_.Migrate(db, 0, 2).ok());
     EXPECT_TRUE(IndexExists("idx_doc_source"));
     EXPECT_TRUE(IndexExists("idx_doc_status"));
     EXPECT_TRUE(IndexExists("idx_block_doc"));
@@ -97,7 +98,7 @@ TEST_F(F09TblMatrix, MigrateCreatesIndexesAndTriggers) {
 }
 
 TEST_F(F09TblMatrix, DocumentsAndBlocksShape) {
-    ASSERT_TRUE(p_.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p_.Migrate(db, 0, 2).ok());
     EXPECT_TRUE(ColumnExists("documents", "doc_id"));
     EXPECT_TRUE(ColumnExists("documents", "source_type"));
     EXPECT_TRUE(ColumnExists("documents", "deleted_at"));
@@ -107,13 +108,13 @@ TEST_F(F09TblMatrix, DocumentsAndBlocksShape) {
 }
 
 TEST_F(F09TblMatrix, IdempotentReRun) {
-    ASSERT_TRUE(p_.Migrate(db, 0, 1).ok());
-    EXPECT_TRUE(p_.Migrate(db, 0, 1).ok());
-    EXPECT_TRUE(p_.Migrate(db, 1, 1).ok());
+    ASSERT_TRUE(p_.Migrate(db, 0, 2).ok());
+    EXPECT_TRUE(p_.Migrate(db, 0, 2).ok());
+    EXPECT_TRUE(p_.Migrate(db, 2, 2).ok());
 }
 
 TEST_F(F09TblMatrix, UnsupportedStepRejected) {
-    Status s = p_.Migrate(db, 1, 2);
+    Status s = p_.Migrate(db, 1, 3);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kInvalidArgument);
     EXPECT_NE(s.message().find("CX_ERR_SCHEMA_VERSION_MISMATCH"), std::string::npos);
@@ -129,6 +130,16 @@ protected:
 };
 TEST_P(F09TblVersionMatrix, Gate) {
     const InitStep step = GetParam();
+    if (step.from == 1 && step.to == 2) {
+        // 1 -> 2 replaces blocks_fts only, so it needs the version 1 schema in place:
+        // the framework DDL with the default tokenizer.
+        std::string v1 = cortrix::store::kPerUnitFrameworkDdl;
+        const std::string tokenizer = ",\n            tokenize='cortrix_cjk'";
+        const auto pos = v1.find(tokenizer);
+        ASSERT_NE(pos, std::string::npos);
+        v1.erase(pos, tokenizer.size());
+        ASSERT_EQ(sqlite3_exec(db_, v1.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+    }
     Status s = p_.Migrate(db_, step.from, step.to);
     if (step.ok) {
         EXPECT_TRUE(s.ok());
@@ -139,10 +150,12 @@ TEST_P(F09TblVersionMatrix, Gate) {
 }
 INSTANTIATE_TEST_SUITE_P(
     F09TblSteps, F09TblVersionMatrix,
-    ::testing::Values(InitStep{0, 1, true}, InitStep{1, 1, true}, InitStep{2, 2, true},
-                      InitStep{0, 0, true}, InitStep{1, 2, false}, InitStep{0, 2, false},
-                      InitStep{2, 1, false}, InitStep{1, 0, false}, InitStep{5, 5, true},
-                      InitStep{3, 3, true}, InitStep{4, 4, true}, InitStep{10, 10, true}, InitStep{0, 3, false}, InitStep{0, 4, false}, InitStep{2, 5, false}, InitStep{3, 2, false}, InitStep{5, 1, false}));
+    ::testing::Values(InitStep{0, 2, true}, InitStep{1, 2, true}, InitStep{2, 2, true},
+                      InitStep{1, 1, true}, InitStep{0, 0, true}, InitStep{0, 1, false},
+                      InitStep{1, 3, false}, InitStep{2, 1, false}, InitStep{1, 0, false},
+                      InitStep{5, 5, true}, InitStep{3, 3, true}, InitStep{4, 4, true},
+                      InitStep{10, 10, true}, InitStep{0, 3, false}, InitStep{0, 4, false},
+                      InitStep{2, 5, false}, InitStep{3, 2, false}, InitStep{5, 1, false}));
 
 // ============================ F08 metadata_blocks (version 1) ============================
 

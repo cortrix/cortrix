@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "cortrix/store/f34_schema_provider.h"
+#include "cortrix/store/fts5_cjk_tokenizer.h"
 #include "cortrix/store/per_unit_schema_ddl.h"
 
 namespace cortrix::store {
@@ -21,6 +22,8 @@ class SqliteChunkStoreTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_EQ(sqlite3_open(":memory:", &db_), SQLITE_OK);
+        // blocks_fts uses the cortrix_cjk tokenizer; a raw connection must register it.
+        ASSERT_TRUE(RegisterCjkFts5Tokenizer(db_).ok());
         ASSERT_EQ(sqlite3_exec(db_, kPerUnitFrameworkDdl, nullptr, nullptr, nullptr),
                   SQLITE_OK);
         F34SchemaProvider f34;

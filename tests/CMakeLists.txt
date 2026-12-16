@@ -49,6 +49,7 @@ add_executable(cortrix_unit_tests
     unit/test_spc_manager.cpp
     unit/test_block_header.cpp
     unit/test_f09_schema_provider.cpp
+    unit/test_fts5_cjk_tokenizer.cpp
     unit/test_group_commit_writer.cpp
     unit/test_pending_entry.cpp
     unit/test_pending_log_writer.cpp
