@@ -262,6 +262,8 @@ void SPCManager::WorkerLoop() {
                                                  task->error_message);
                 continue;
             }
+            // Index the uploaded file's own name, not the temp copy's.
+            if (task->original_filename.empty()) task->original_filename = task->source_path;
             temp_path = "/tmp/cortrix_spc_" + task->doc_id + "_" + task->source_path;
             std::ofstream ofs(temp_path, std::ios::binary);
             if (!ofs.is_open()) {

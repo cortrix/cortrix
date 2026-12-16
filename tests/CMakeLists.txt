@@ -4,6 +4,7 @@ enable_testing()
 add_executable(cortrix_unit_tests
     sqlite_test_env.cpp
     unit/test_status.cpp
+    unit/test_base64.cpp
     unit/test_config.cpp
     unit/test_api_key_auth.cpp
     unit/test_auth_error.cpp
@@ -459,6 +460,7 @@ add_executable(cortrix_unit_tests
     unit/test_rerank_opt_out.cpp
     unit/test_rerank_opt_out_execution.cpp
     unit/test_deleted_docs_invisible.cpp
+    unit/test_chunk_only_dense_depth.cpp
     unit/test_import_depth.cpp
     unit/test_agent_trace_depth.cpp
     unit/test_text_matrix_fts5.cpp

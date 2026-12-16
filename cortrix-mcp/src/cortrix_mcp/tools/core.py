@@ -60,6 +60,7 @@ def register(mcp) -> None:
         parent_expand_top_k: int = PARENT_EXPAND_TOP_K,
         parent_max_bytes: int = PARENT_MAX_BYTES,
         compact: bool = True,
+        granularity: Optional[str] = None,
     ) -> dict:
         """Search the indexed documents and return the best matches, grouped by document.
 
@@ -84,6 +85,10 @@ def register(mcp) -> None:
             parent_max_bytes: cap on the section text in one response (default 16384).
             compact: group by document and drop the server's ranking fields (default
                 True); False returns the /query result unchanged.
+            granularity: auto (default), chunk, doc or both. Use chunk when you need
+                several passages from the same document, for example every clause of
+                one kind; doc returns one entry per document (its summary, title or
+                source path), never passage text.
 
         Partial failures return data + structured_data.namespaces_failed (degraded path).
         """
@@ -92,6 +97,8 @@ def register(mcp) -> None:
         if include_parent:
             body.update(include_parent=True, parent_expand_top_k=parent_expand_top_k,
                         parent_max_bytes=parent_max_bytes)
+        if granularity is not None:
+            body["granularity"] = granularity
         out = request("POST", "/query", json_body=body)
         if compact:
             out["data"] = compact_query_data(out["data"])
@@ -103,14 +110,18 @@ def register(mcp) -> None:
         namespace: str = "",
         filename: str = "",
         metadata: Optional[dict] = None,
+        content_encoding: str = "",
     ) -> dict:
         """Upload a document for indexing (async; POST /documents -> task_id).
 
         Args:
-            content: document content (or base64; use async_upload for large files).
+            content: document text, or a binary file's bytes in base64 together
+                with content_encoding="base64" (use async_upload for large files).
             namespace: target namespace (uses default if empty).
-            filename: optional original filename.
+            filename: optional original filename; its extension picks the parser.
             metadata: optional custom metadata.
+            content_encoding: "base64" when content is base64-encoded bytes (the
+                server decodes it before parsing); leave empty for text.
 
         Returns a DocumentTask with task_id; poll cortrix_task_status for progress.
         """
@@ -120,6 +131,8 @@ def register(mcp) -> None:
             body["filename"] = filename
         if metadata:
             body["metadata"] = metadata
+        if content_encoding:
+            body["content_encoding"] = content_encoding
         return request("POST", "/documents", json_body=body, timeout=120.0)
 
     @mcp.tool()

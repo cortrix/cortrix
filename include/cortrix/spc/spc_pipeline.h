@@ -108,6 +108,10 @@ public:
     /// nullptr = feature off (children embed dense-only, sparse_vec stays NULL).
     void SetSparseIndexRegistry(cortrix::retrieval::SparseIndexRegistry* registry);
 
+    /// Page limit for documents this pipeline parses itself (the multipart upload
+    /// path); spc.max_pages. 0 = no limit.
+    void SetMaxPages(int max_pages) { max_pages_ = max_pages; }
+
     /// [⑤c] Document-written hook: if the doc-summary seam is installed, enqueue a
     /// kTaskDocSummary task for (doc_id, ns_id). Called at the end of the full-doc
     /// success path; a no-op when the seam is unset. Public for direct unit testing.
@@ -138,6 +142,7 @@ private:
     // indexes them. Non-owning (bootstrap owns it, shared with the query wiring);
     // nullptr = dense-only (sparse_vec stays NULL, read path degrades to dense+FTS5).
     cortrix::retrieval::SparseIndexRegistry* sparse_registry_ = nullptr;
+    int max_pages_ = 2000;  ///< spc.max_pages
     // F08 doc-level metadata generator. Owned (not injected): stateless, default-
     // constructible, and the sole V1.0 impl (D4 lock) — so no ctor wiring / DI is
     // needed and the SPCPipeline ctor signature is unchanged.

@@ -46,10 +46,15 @@ COPY tests       cortrix/tests/
 
 # Build cortrix-server. Configure downloads are retried in a fresh build tree
 # because upstream TLS connections can terminate mid-transfer.
+# CORTRIX_SOURCE_REVISION (the image build arg) feeds the cortrix_build_info
+# metric; the build context has no .git. Non-hex values such as the default
+# "local-source" give an empty commit label.
+ARG CORTRIX_SOURCE_REVISION
 RUN attempt=1; \
     while true; do \
         rm -rf build && mkdir -p build; \
         if cd build && cmake -DCMAKE_BUILD_TYPE=Release \
+            -DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}" \
             -DBUILD_TESTS=OFF ../cortrix; then \
             cd /build; \
             break; \
@@ -144,6 +149,9 @@ LABEL version="1.0.0-rc.2"
 # libgl1 / libglib2.0-0 / libgomp1: paddleocr imports opencv (libGL.so.1) and
 # paddlepaddle needs OpenMP — without them the provisioned parser venv installs
 # but fails to import at runtime, breaking PDF/image OCR + the vision_llm path.
+# apt / libapt-pkg6.0 are upgraded explicitly: the base image can ship a version
+# with a fixed advisory (CVE-2026-109518), and installing other packages does not
+# upgrade them, so the release gate's Trivy scan would fail on the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     libsqlite3-0 \
@@ -159,6 +167,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     ca-certificates \
     tzdata \
+    && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0 \
     && rm -rf /var/lib/apt/lists/*
 
 ARG CORTRIX_SOURCE_REVISION
@@ -176,6 +185,9 @@ RUN mkdir -p /app /app/config /app/web-ui /app/python /data /data/blobs /data/p-
 WORKDIR /app
 
 # --- Copy artifacts from builder stages ---
+
+# Apache-2.0 redistribution materials for the runtime image.
+COPY LICENSE NOTICE.md /app/
 
 # C++ server binary + the ONNX Runtime shared lib it links against
 # (FetchContent ships a prebuilt .so; without it the server exits 127)
@@ -219,7 +231,13 @@ COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv
 # Source-backed QuickStart bootstrap and its project-authored fixture.
 COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh
 COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
-RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh
+
+# Liveness monitor run by supervisord (see deploy/supervisord.conf).
+COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh
+# Parser status the entrypoint reports on /health (see deploy/entrypoint.sh).
+COPY deploy/parser-status.sh /app/scripts/parser-status.sh
+RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh \
+    /app/scripts/health-monitor.sh /app/scripts/parser-status.sh
 
 # Install Python deps from wheels (fast, no compilation)
 # Fail the build loudly if the cortrix-agent deps cannot install — a silent

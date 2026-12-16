@@ -62,6 +62,22 @@ TEST_F(ConfigTest, DefaultValues) {
     EXPECT_EQ(config.ns.data_dir, "./data");
 }
 
+// One page limit for both upload paths: default 2000, YAML spc.max_pages, env
+// CORTRIX_SPC_MAX_PAGES (wins), 0 = no limit, negative rejected.
+TEST_F(ConfigTest, SpcMaxPagesFromYamlAndEnv) {
+    EXPECT_EQ(LoadConfig("").spc.max_pages, 2000);
+    WriteYaml("spc:\n  max_pages: 500\n");
+    EXPECT_EQ(LoadConfig(yaml_path_).spc.max_pages, 500);
+    setenv("CORTRIX_SPC_MAX_PAGES", "0", 1);
+    EXPECT_EQ(LoadConfig(yaml_path_).spc.max_pages, 0);
+    unsetenv("CORTRIX_SPC_MAX_PAGES");
+    CortrixConfig bad = LoadConfig("");
+    bad.spc.max_pages = -1;
+    bool flagged = false;
+    for (const auto& e : ValidateConfig(bad)) flagged |= e.find("spc.max_pages") != std::string::npos;
+    EXPECT_TRUE(flagged);
+}
+
 TEST_F(ConfigTest, LoadFromYaml) {
     WriteYaml(R"(
 server:
@@ -1202,6 +1218,102 @@ watch_dir:
 
     auto config = LoadConfig(yaml_path_);
     EXPECT_EQ(config.watch_dir.error_threshold, 50);
+}
+
+// --- spc.chunker.* ---
+
+namespace {
+bool HasError(const std::vector<std::string>& errors, const std::string& needle) {
+    for (const auto& e : errors) {
+        if (e.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST_F(ConfigTest, SpcChunkerAbsentKeepsDefaults) {
+    auto config = LoadConfig("");
+    EXPECT_EQ(config.spc.chunker.parent_size, 1024);
+    EXPECT_EQ(config.spc.chunker.child_size, 200);
+    EXPECT_EQ(config.spc.chunker.child_overlap, 20);
+    EXPECT_FALSE(HasError(ValidateConfig(config), "spc.chunker"));
+}
+
+TEST_F(ConfigTest, SpcChunkerReadsEachKey) {
+    WriteYaml(R"(
+spc:
+  chunker:
+    parent_size: 2048
+    child_size: 400
+    child_overlap: 40
+)");
+    auto config = LoadConfig(yaml_path_);
+    EXPECT_EQ(config.spc.chunker.parent_size, 2048);
+    EXPECT_EQ(config.spc.chunker.child_size, 400);
+    EXPECT_EQ(config.spc.chunker.child_overlap, 40);
+    EXPECT_FALSE(HasError(ValidateConfig(config), "spc.chunker"));
+}
+
+TEST_F(ConfigTest, SpcChunkerPartialBlockKeepsOtherDefaults) {
+    WriteYaml("spc:\n  chunker:\n    child_size: 300\n");
+    auto config = LoadConfig(yaml_path_);
+    EXPECT_EQ(config.spc.chunker.parent_size, 1024);
+    EXPECT_EQ(config.spc.chunker.child_size, 300);
+    EXPECT_EQ(config.spc.chunker.child_overlap, 20);
+}
+
+TEST_F(ConfigTest, SpcChunkerRejectsOutOfRangeValues) {
+    struct Case { const char* yaml; const char* key; };
+    const Case cases[] = {
+        {"parent_size: 255", "spc.chunker.parent_size=255"},
+        {"parent_size: 8193", "spc.chunker.parent_size=8193"},
+        {"child_size: 49", "spc.chunker.child_size=49"},
+        {"child_size: 8193", "spc.chunker.child_size=8193"},
+        {"child_overlap: -1", "spc.chunker.child_overlap=-1"},
+        {"child_overlap: 101", "spc.chunker.child_overlap=101"},
+    };
+    for (const auto& c : cases) {
+        WriteYaml(std::string("spc:\n  chunker:\n    ") + c.yaml + "\n");
+        auto config = LoadConfig(yaml_path_);
+        EXPECT_TRUE(HasError(ValidateConfig(config), c.key)) << c.yaml;
+    }
+}
+
+TEST_F(ConfigTest, SpcChunkerRejectsOverlapNotBelowChildSize) {
+    WriteYaml("spc:\n  chunker:\n    child_size: 50\n    child_overlap: 50\n");
+    auto config = LoadConfig(yaml_path_);
+    EXPECT_TRUE(HasError(ValidateConfig(config), "spc.chunker.child_overlap=50"));
+}
+
+TEST_F(ConfigTest, SpcChunkerRejectsChildLargerThanParent) {
+    WriteYaml("spc:\n  chunker:\n    parent_size: 256\n    child_size: 300\n");
+    auto config = LoadConfig(yaml_path_);
+    EXPECT_TRUE(HasError(ValidateConfig(config), "spc.chunker.child_size=300"));
+}
+
+TEST_F(ConfigTest, SpcChunkerChildSizeBoundedByRerankerWhenConfigured) {
+    WriteYaml("spc:\n  chunker:\n    child_size: 600\n");
+    auto config = LoadConfig(yaml_path_);
+    EXPECT_FALSE(HasError(ValidateConfig(config), "max_seq_length"));
+    config.reranker.model_dir = "/models/reranker";
+    EXPECT_TRUE(HasError(ValidateConfig(config), "max_seq_length"));
+    config.spc.chunker.child_size = 512;
+    EXPECT_FALSE(HasError(ValidateConfig(config), "max_seq_length"));
+}
+
+TEST_F(ConfigTest, SpcChunkerChildSizeBoundedByEmbeddingWhenConfigured) {
+    WriteYaml("embedding:\n  max_seq_length: 512\nspc:\n  chunker:\n    child_size: 600\n");
+    auto config = LoadConfig(yaml_path_);
+    // Stub mode (no embedding model) truncates nothing, so no bound applies.
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
+    config.embedding.model_path = "/models/bge-m3/model.onnx";
+    EXPECT_TRUE(HasError(ValidateConfig(config), "spc.chunker.child_size=600"));
+    EXPECT_TRUE(HasError(ValidateConfig(config), "embedding.max_seq_length (512)"));
+    config.embedding.max_seq_length = 1024;
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
+    config.spc.chunker.child_size = 512;
+    config.embedding.max_seq_length = 512;
+    EXPECT_FALSE(HasError(ValidateConfig(config), "embedding.max_seq_length"));
 }
 
 }  // namespace

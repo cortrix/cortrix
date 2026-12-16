@@ -12,6 +12,7 @@
 #include "cortrix/reranker/input_preprocessor.h"
 #include "cortrix/reranker/onnx_reranker.h"
 #include "cortrix/reranker/reranker_metrics.h"
+#include "cortrix/spc/recursive_chunker.h"
 
 namespace cortrix::reranker {
 namespace {
@@ -75,13 +76,36 @@ TEST(InputPreprocessorTest, TruncateKeepsFrontTokens) {
 }
 
 TEST(InputPreprocessorTest, TruncateUtf8Safe) {
-    // 10 CJK chars (3 bytes / 2 tokens each = 20 tokens). Truncate to 6 tokens
-    // (= 3 chars); the cut must not split a multi-byte code point.
+    // 10 CJK chars (3 bytes / 1 token each = 10 tokens). Truncate to 6 tokens
+    // (= 6 chars); the cut must not split a multi-byte code point.
     std::string cjk;
     for (int i = 0; i < 10; ++i) cjk += "\xe4\xb8\xad";  // U+4E2D (CJK char)
     std::string cut = InputPreprocessor::TruncateToTokens(cjk, 6);
     EXPECT_EQ(cut.size() % 3, 0u);  // whole CJK chars only (no split code points)
     EXPECT_LE(InputPreprocessor::ApproxTokenCount(cut), 6);
+}
+
+TEST(InputPreprocessorTest, CjkCountsOneTokenPerCharacter) {
+    std::string cjk;
+    for (int i = 0; i < 10; ++i) cjk += "\xe4\xb8\xad";  // U+4E2D (CJK char)
+    EXPECT_EQ(InputPreprocessor::ApproxTokenCount(cjk), 10);
+    EXPECT_EQ(InputPreprocessor::TruncateToTokens(cjk, 6).size(), 18u);  // 6 chars
+}
+
+TEST(InputPreprocessorTest, TokenEstimateMatchesTheChunker) {
+    // The reranker judges length with the same estimate the chunker sized the
+    // passage with, so a child that fits child_size is not counted as longer here.
+    std::string text = "Clause 7.2 ";
+    for (int i = 0; i < 40; ++i) text += "\xe4\xb8\xad";      // U+4E2D
+    text += "\xef\xbc\x8c";                                    // full-width comma
+    text += " applies to caf\xc3\xa9 and na\xc3\xafve readers ";  // 2-byte Latin
+    for (int i = 0; i < 5; ++i) text += "\xf0\xa0\x80\x80";  // U+20000 (4-byte)
+    cortrix::ChunkConfig cfg;
+    cfg.chunk_size = 1000;
+    cfg.chunk_overlap = 0;
+    auto chunks = cortrix::RecursiveChunker(cfg).Chunk(text);
+    ASSERT_EQ(chunks.size(), 1u);
+    EXPECT_EQ(InputPreprocessor::ApproxTokenCount(text), chunks[0].token_count_approx);
 }
 
 TEST(InputPreprocessorTest, TruncateZeroBudgetIsEmpty) {

@@ -39,8 +39,10 @@ Always run the dry-run check **before** restarting, so an incompatibility is
 caught without taking the service down:
 
 ```bash
-cortrix-server --check-onnx
+cortrix-server --config /path/to/config.yaml --check-onnx
 ```
+
+Pass the same `--config` file the running service uses (for example, the container image starts the server with `--config /app/config/cortrix.yaml`). The dry run checks only the models named by that file; without `--config`, it checks only the runtime and no models.
 
 It validates the loaded runtime + registered models and exits 0 (safe) or 1
 (do not restart — see the printed `CX_ERR_*` code).
@@ -58,6 +60,8 @@ Do not use this single-library procedure for the CUDA flavor. For CUDA, update
 the pinned ORT version, URL/hash, and compatible CUDA/cuDNN image together,
 rebuild `deploy/Dockerfile.cuda`, then run the CUDA capability smoke.
 
+`cortrix-server --runtime-version` prints the loaded ONNX Runtime version (for example, `1.17.1`) and exits without starting the server.
+
 ```bash
 # 1. Back up the current library (tag it with the version you are replacing).
 sudo cp /usr/local/lib/libonnxruntime.so \
@@ -67,7 +71,7 @@ sudo cp /usr/local/lib/libonnxruntime.so \
 sudo cp ~/Downloads/onnxruntime-1.19.0/lib/libonnxruntime.so /usr/local/lib/
 
 # 3. Dry-run the validation WITHOUT starting the server.
-cortrix-server --check-onnx
+cortrix-server --config /path/to/config.yaml --check-onnx
 #    exit 0 + "[OK] All checks passed" -> go to step 4
 #    exit 1 -> roll back the .so (step 2 of Scenario B) and read the error code
 
@@ -85,6 +89,9 @@ Expected `--check-onnx` output on a compatible upgrade:
 [OK] Model /models/bge-m3/model.onnx: opset 17 in [7, 21]
 [OK] All checks passed. Safe to restart cortrix-server.
 ```
+
+A `--config` path that cannot be read makes `--check-onnx` exit 1.
+A config that registers no models prints a `[WARN]` line and still exits 0.
 
 ---
 
@@ -111,7 +118,7 @@ sudo cp /usr/local/lib/libonnxruntime.so.OLD_VERSION.bak \
 
 # 4. Restart and re-verify.
 sudo systemctl restart cortrix-server
-cortrix-server --check-onnx
+cortrix-server --config /path/to/config.yaml --check-onnx
 ```
 
 The `--check-onnx` failure surface carries machine-readable detail an operator
@@ -145,7 +152,7 @@ cmake --build build --target cortrix-server -j2
 #    (follow Scenario A steps 1-2 to place the 2.x .so).
 
 # 4. Dry-run, then restart and verify.
-cortrix-server --check-onnx
+cortrix-server --config /path/to/config.yaml --check-onnx
 sudo systemctl restart cortrix-server
 ```
 

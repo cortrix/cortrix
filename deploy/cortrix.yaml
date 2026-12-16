@@ -54,13 +54,17 @@ query_complexity:
 # plain-text fast path (stdlib only) works out of the box, including PROFILE=lite.
 # In PROFILE=full, entrypoint.sh repoints this at the provisioned parser venv
 # (/data/ocr_venv) once it exists, enabling docling/paddleocr for PDF/image.
+# If you bind-mount your own config read-only, entrypoint.sh cannot do that:
+# set spc.python_bin to /data/ocr_venv/bin/python3 in your file, otherwise PDF
+# and image uploads fail with CX_ERR_PARSE_FAILED (the container logs a warning,
+# and /health reports the parser as unavailable).
 spc:
   python_bin: python3
 
 # --- LLM roles (all optional; unset = feature stays off) ---
 # Connection trio per role: provider / api_key / model / base_url.
 #
-# semantic_llm:      # intent classification & reranking
+# semantic_llm:      # per-request query variants (rag_fusion) & LLM rerank (llm_rerank)
 # vision_llm:        # image/PDF visual parsing
 # agent_llm:         # agent demo chat
 # doc_summary_llm:   # F41 document summary index

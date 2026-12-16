@@ -88,6 +88,69 @@ def _classify_type(element):
     return "TEXT"
 
 
+def _page_segments(item, text):
+    """Split an element's text into (page_no, text) parts, one per page.
+
+    Returns (parts, kept_whole). kept_whole is True when the element has provenance
+    entries for more than one page but spans that cannot be used, so it was kept
+    whole under its first page; the caller counts those that run past the page
+    limit, because part of their later-page text is then indexed.
+
+    Docling merges a paragraph that continues across a page break into one element
+    with one provenance entry per page, each carrying the character span of that
+    page's part. Splitting on those spans files each part under its own page, so
+    the page numbers are right and the page limit cuts at the page boundary, not
+    at the paragraph boundary. The spans must account for every character: what
+    lies before the first span, between two spans, or after the last one may only
+    be whitespace. When the spans do not describe the text (missing, out of order,
+    out of range, or leaving anything but whitespace outside them), the element is
+    kept whole under its first page, so no text is dropped.
+    """
+    prov = getattr(item, "prov", None) or []
+    if not prov:
+        return [(-1, text)], False
+    first = prov[0].page_no
+    if len(prov) == 1:
+        return [(first, text)], False
+    parts = _split_on_spans(prov, text)
+    if parts is None:
+        return [(first, text)], True
+    return parts or [(first, text)], False
+
+
+def _split_on_spans(prov, text):
+    """The (page_no, text) parts given by the provenance spans, or None when the
+    spans do not describe the text."""
+    parts = []
+    last_end = 0
+    for pv in prov:
+        try:
+            start, end = int(pv.charspan[0]), int(pv.charspan[1])
+        except Exception:  # noqa: BLE001 - no usable span on this entry
+            return None
+        if start < last_end or end < start or end > len(text):
+            return None
+        # The text before this span (the paragraph's start, or the gap after the
+        # previous span) is dropped by the split, so it must be a separator.
+        if text[last_end:start].strip():
+            return None
+        parts.append((pv.page_no, text[start:end]))
+        last_end = end
+    # Likewise the text after the last span.
+    if text[last_end:].strip():
+        return None
+    out = []
+    for page_no, part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if out and out[-1][0] == page_no:
+            out[-1] = (page_no, out[-1][1] + " " + part)
+        else:
+            out.append((page_no, part))
+    return out
+
+
 def _parent_section(element):
     """Best-effort section heading for an element (empty if unknown)."""
     parent = getattr(element, "parent", None)
@@ -225,35 +288,58 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
     # Group elements by page, then assemble pages[]/paragraphs[] (v1.0.1).
     doc = result.document
     pages_map = {}  # page_num -> {"paragraphs": [...], "char_count": int}
+    kept_whole_past_limit = 0  # paragraphs kept whole that run past max_pages
+    last_prov_page = 0  # highest page any element's provenance names
     for element in doc.iterate_items():
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
         prov = getattr(item, "prov", None)
-        page_no = prov[0].page_no if prov else -1
+        for pv in prov or []:
+            last_prov_page = max(last_prov_page, getattr(pv, "page_no", 0) or 0)
         text = getattr(item, "text", "") or ""
         if not text:
             continue
         conf = 0.9
         if prov and hasattr(prov[0], "confidence") and prov[0].confidence is not None:
             conf = float(prov[0].confidence)
-        para = {
-            "text": text,
-            "page": page_no,
-            "section": _parent_section(item),
-            "type": _classify_type(item),
-            "confidence": conf,
-            "language": lang_hint or "",
-            "char_offset": -1,   # offsets are a downstream extension
-            "char_length": len(text),
-        }
-        bucket = pages_map.setdefault(page_no, {"paragraphs": [], "char_count": 0})
-        bucket["paragraphs"].append(para)
-        bucket["char_count"] += len(text)
+        section = _parent_section(item)
+        ctype = _classify_type(item)
+        # A paragraph that runs over a page break becomes one part per page.
+        segments, kept_whole = _page_segments(item, text)
+        if kept_whole and max_pages and max_pages > 0:
+            last_page = max((getattr(pv, "page_no", 0) or 0) for pv in prov)
+            if segments[0][0] <= max_pages < last_page:
+                kept_whole_past_limit += 1
+        for page_no, part in segments:
+            para = {
+                "text": part,
+                "page": page_no,
+                "section": section,
+                "type": ctype,
+                "confidence": conf,
+                "language": lang_hint or "",
+                "char_offset": -1,   # offsets are a downstream extension
+                "char_length": len(part),
+            }
+            bucket = pages_map.setdefault(page_no, {"paragraphs": [], "char_count": 0})
+            bucket["paragraphs"].append(para)
+            bucket["char_count"] += len(part)
+
+    # Pages in the source file (docling numbers them from 1). Without a page list
+    # on the document object, falls back to the highest page any element came
+    # from, including later pages of a paragraph kept whole under its first page.
+    try:
+        total_pages = len(getattr(doc, "pages", None) or {})
+    except Exception:  # noqa: BLE001
+        total_pages = 0
+    if not total_pages:
+        total_pages = max([last_prov_page] + list(pages_map))
+    truncated = bool(max_pages and max_pages > 0 and total_pages > max_pages)
 
     pages = []
     for page_num in sorted(pages_map):
-        if max_pages and 0 < max_pages < len(pages) + 1:
-            break  # honor max_pages (truncate)
+        if max_pages and max_pages > 0 and page_num > max_pages:
+            break  # honor max_pages: keep pages 1..max_pages
         paras = pages_map[page_num]["paragraphs"]
         avg = sum(p["confidence"] for p in paras) / len(paras) if paras else 0.0
         pages.append({
@@ -289,6 +375,10 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
             "mime_type": "",
             "file_size_bytes": size,
             "page_count": len(pages),
+            "page_count_total": total_pages,
+            "truncated": truncated,
+            "max_pages": max_pages or 0,
+            "paragraphs_kept_whole_past_limit": kept_whole_past_limit,
             "doc_language": lang_hint or "",
             "upload_timestamp": int(time.time() * 1000),
             "parse_time_ms": int((time.time() - start) * 1000),

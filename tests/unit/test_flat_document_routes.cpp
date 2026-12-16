@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -50,9 +52,13 @@ public:
         t.task_id = "task_" + req.doc_id;
         t.doc_id = req.doc_id;
         last_namespace_ = req.namespace_id;
+        // The bytes the parser would read: the materialized input file.
+        std::ifstream in(req.filepath, std::ios::binary);
+        last_bytes_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         return t;
     }
     std::string last_namespace_;
+    std::string last_bytes_;
 };
 
 class StubSPCManager : public SPCManager {
@@ -204,6 +210,64 @@ TEST_F(FlatDocumentRoutesTest, UploadMissingNamespace400) {
     EXPECT_EQ(res->status, 400);
 }
 
+// content_encoding "base64" (what the Python SDK sends for PDFs and other
+// non-UTF-8 files): the server decodes it, so the parser gets the original bytes.
+TEST_F(FlatDocumentRoutesTest, UploadBase64ContentIsDecodedBeforeParsing) {
+    batch_service_->SetMaterializeDir((temp_dir_ / "materialize").string());
+    const std::string pdf_bytes("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n\x00\x01\xff", 18);
+    httplib::Client cli("127.0.0.1", port_);
+    // base64 of pdf_bytes
+    json body = {{"namespace", "default"}, {"content", "JVBERi0xLjQKJeLjz9MKAAH/"},
+                 {"content_encoding", "base64"}, {"filename", "one-page.pdf"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, pdf_bytes);
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadWithoutEncodingKeepsContentAsText) {
+    batch_service_->SetMaterializeDir((temp_dir_ / "materialize").string());
+    // Text that happens to look like base64 is stored as-is unless the caller says so.
+    httplib::Client cli("127.0.0.1", port_);
+    json body = {{"namespace", "default"}, {"content", "aGVsbG8="}, {"filename", "a.txt"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, "aGVsbG8=");
+
+    json utf8 = {{"namespace", "default"}, {"content", "plain text"},
+                 {"content_encoding", "utf-8"}, {"filename", "b.txt"}};
+    res = cli.Post("/api/v1/documents", WriteHeaders(), utf8.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 202) << res->body;
+    EXPECT_EQ(submitter_->last_bytes_, "plain text");
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadInvalidBase64Rejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    json body = {{"namespace", "default"}, {"content", "not base64!"},
+                 {"content_encoding", "base64"}, {"filename", "x.pdf"}};
+    auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_NE(res->body.find("base64"), std::string::npos) << res->body;
+}
+
+TEST_F(FlatDocumentRoutesTest, UploadUnknownContentEncodingRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    // A long value of 3-byte UTF-8 characters (U+4E2D x 20): any byte-wise cut of
+    // it in the error message would split a character and break the JSON reply.
+    std::string wide;
+    for (int i = 0; i < 20; ++i) wide += "\xe4\xb8\xad";
+    for (const json& enc : {json("gzip"), json(64), json(wide)}) {
+        json body = {{"namespace", "default"}, {"content", "x"}, {"content_encoding", enc}};
+        auto res = cli.Post("/api/v1/documents", WriteHeaders(), body.dump(), "application/json");
+        ASSERT_TRUE(res);
+        EXPECT_EQ(res->status, 400) << res->body;
+        EXPECT_NE(res->body.find("content_encoding"), std::string::npos) << res->body;
+    }
+}
+
 // R9 robustness: deeply-nested metadata must be rejected at ingest (422) and must NOT
 // crash the server inside body["metadata"].dump() (deep-JSON stack-overflow DoS).
 TEST_F(FlatDocumentRoutesTest, UploadDeepMetadataRejected422) {
@@ -305,6 +369,33 @@ TEST_F(FlatDocumentRoutesTest, GetByIdReturnsDocument) {
     auto j = json::parse(res->body);
     EXPECT_EQ(j["document_id"], doc_id);
     EXPECT_EQ(j["status"], "pending");  // freshly uploaded
+}
+
+// A ready document carries its caveat in `warnings`; others have an empty list.
+TEST_F(FlatDocumentRoutesTest, GetByIdReturnsWarningsOfAReadyDocument) {
+    std::string plain = UploadDoc("default", "no caveat", "plain.txt");
+    std::string cut = UploadDoc("default", "truncated book", "book.pdf");
+    {
+        resource::NamespaceFacade f(harness_->ipool(), "default");
+        ASSERT_TRUE(f.Acquire().ok());
+        ASSERT_EQ(f.store().doc_update_status(plain, DocStatus::kReady, ""), 0);
+        ASSERT_EQ(f.store().doc_update_status(
+                      cut, DocStatus::kReady,
+                      "CX_WARN_PAGES_TRUNCATED: indexed the first 200 of 498 pages"), 0);
+    }
+    httplib::Client cli("127.0.0.1", port_);
+    auto a = cli.Get("/api/v1/documents/" + plain + "?namespace=default", ReadHeaders());
+    ASSERT_TRUE(a);
+    ASSERT_EQ(a->status, 200) << a->body;
+    EXPECT_EQ(json::parse(a->body)["warnings"], json::array());
+    auto b = cli.Get("/api/v1/documents/" + cut + "?namespace=default", ReadHeaders());
+    ASSERT_TRUE(b);
+    ASSERT_EQ(b->status, 200) << b->body;
+    auto w = json::parse(b->body)["warnings"];
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_EQ(w[0]["code"], "CX_WARN_PAGES_TRUNCATED");
+    EXPECT_EQ(w[0]["message"], "indexed the first 200 of 498 pages");
+    EXPECT_EQ(json::parse(b->body)["status"], "ready");
 }
 
 // ---------------------------------------------------------------------------

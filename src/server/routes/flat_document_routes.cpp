@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "cortrix/server/routes/flat_document_routes.h"
+#include "cortrix/server/routes/upload_content.h"
 
 #include "cortrix/server/routes/connector_routes.h"  // ConnectorState (shared registry)
 #include "cortrix/connector/dir_watcher_registry.h"  // F21 fan-out registry (/watch)
@@ -74,6 +75,17 @@ nlohmann::json DocToSpecJson(const CortrixDoc& doc, const std::string& namespace
     }
     d["metadata"] = meta.is_object() ? std::move(meta) : nlohmann::json::object();
     d["created_at"] = doc.created_at;
+    // A ready document can carry one caveat, stored on the row as "<CODE>: <text>"
+    // (e.g. CX_WARN_PAGES_TRUNCATED when pages past spc.max_pages were dropped).
+    nlohmann::json warnings = nlohmann::json::array();
+    if (doc.status == DocStatus::kReady && doc.error_message.rfind("CX_WARN_", 0) == 0) {
+        const auto colon = doc.error_message.find(": ");
+        const std::string code = doc.error_message.substr(0, colon);
+        const std::string message =
+            colon == std::string::npos ? std::string() : doc.error_message.substr(colon + 2);
+        warnings.push_back({{"code", code}, {"message", message}});
+    }
+    d["warnings"] = std::move(warnings);
     return d;
 }
 
@@ -163,7 +175,14 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
                 batch.namespace_id = namespace_id;
                 server::BatchDocument doc;
                 doc.doc_id = id::GenerateUlid();
-                doc.content = body["content"].get<std::string>();
+                // content_encoding "base64" carries a binary file (the Python SDK
+                // sends PDFs and other non-UTF-8 files this way); decode it so the
+                // parser receives the original bytes.
+                Status content_status = server::ReadUploadContent(body, &doc.content);
+                if (!content_status.ok()) {
+                    WriteJsonError(res, content_status, rctx.request_id);
+                    return;
+                }
                 // Optional client filename (the {filename?} in the route contract):
                 // its extension drives server-side parser selection (".txt" fallback).
                 if (body.contains("filename") && body["filename"].is_string()) {

@@ -100,8 +100,12 @@ criterion mismatch is a **hypothesis**, not a measurement: they share the shape
 than relevance), but we have not measured them. Treat them as worth testing on your
 own data, not as established results.
 
-If you are unsure, measure both on your own data — the direction is a property of
-the task, not of the corpus size or language. On the shared-namespace Quora cells,
+If you are unsure, measure both on your own data. On the corpora above, the
+direction follows the task rather than the corpus size. All four corpora are
+English, and no other language has been measured: do not carry the direction over
+to, for example, a Chinese or Japanese corpus without testing it there. Both models
+are multilingual, which makes similar behaviour plausible, but plausible is not
+measured. On the shared-namespace Quora cells,
 mean latency increases from 1.7 s without reranking to 19.0 s with the
 cross-encoder. Switching it off for a workload that does not benefit is a latency
 and cost win as well as a quality one.
@@ -114,7 +118,7 @@ measured against Core `79a4eb17c62521338d1ac47a9749e6230e87e69b`.
 The public runner is pinned at
 `9490520c24a96ed97b80073ed3ebab096b80550b`.
 
-- **Corpora**: BEIR SciFact (5,183 docs / 300 queries), NFCorpus (3,633 / 323),
+- **Corpora** (all English): BEIR SciFact (5,183 docs / 300 queries), NFCorpus (3,633 / 323),
   FiQA (57,638 / 648), Quora (522,931 docs; the reported row is the first 2,000
   of 10,000 judged queries).
 - **Models**: bge-m3 embeddings and bge-reranker-v2-m3, both ONNX fp32 on CPU.

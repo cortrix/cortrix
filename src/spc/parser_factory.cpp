@@ -17,6 +17,22 @@ std::string ToLower(std::string s) {
     return s;
 }
 
+std::string ParserRuntimeGuidance(const std::string& ext, const std::string& python_path,
+                                  bool launch_failed) {
+    if (launch_failed) {
+        return "Could not start the parser interpreter '" + python_path +
+               "' (spc.python_bin). Every upload, including .txt and .md, needs it; "
+               "check that spc.python_bin points at an existing Python 3 executable.";
+    }
+    return "The parser for ." + ext +
+           " is not installed for interpreter '" + python_path +
+           "' (spc.python_bin); plain-text formats (txt, md) still work. "
+           "In the Cortrix container image, start with CORTRIX_PROFILE=full to install "
+           "the document parser stack; if the deployment already uses full, check that "
+           "spc.python_bin points at the interpreter that has it. From source, install "
+           "scripts/requirements-parser.txt into that interpreter.";
+}
+
 // Error ParsedDocs use the shared cortrix::spc::MakeErrorDoc (parser.cpp) so the
 // registry-fill logic lives in one place.
 
@@ -97,11 +113,11 @@ IDocumentParser* DocumentParserFactory::SelectPrimary(const std::string& ext) co
 
 bool DocumentParserFactory::NeedsFallback(const ParsedDoc& result,
                                           float threshold) const {
-    // Never fall back on a hard error the primary already classified as a
-    // permanent failure of the *file* (password / corrupted): those don't get
-    // better with OCR (§4.1 step 5, §5.1).
+    // OCR cannot fix permanent file errors (password / corrupted) or a missing
+    // parser runtime, which is a deployment condition.
     if (result.status == ParserErrorCode::kPasswordProtected ||
-        result.status == ParserErrorCode::kCorruptedFile) {
+        result.status == ParserErrorCode::kCorruptedFile ||
+        result.status == ParserErrorCode::kSubprocessFailed) {
         return false;
     }
 
@@ -178,6 +194,29 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
 
     // --- 3. primary parse execution ---
     ParsedDoc result = primary->Parse(filepath, opts);
+    if (result.status == ParserErrorCode::kSubprocessFailed) {
+        if (!result.structured_data.is_object()) {
+            result.structured_data = nlohmann::json::object();
+        }
+        const auto python = result.structured_data.find("python_path");
+        const std::string python_path =
+            python != result.structured_data.end() && python->is_string()
+                ? python->get<std::string>()
+                : (IsImageExt(ext) ? config_.paddleocr.python_path : config_.docling.python_path);
+        const bool launch_failed = result.structured_data.contains("launch_failed") &&
+                                   result.structured_data["launch_failed"] == true;
+        const std::string guidance = ParserRuntimeGuidance(ext, python_path, launch_failed);
+        if (!result.error_msg.empty()) result.error_msg += ". ";
+        result.error_msg += guidance;
+        const auto hint = result.structured_data.find("hint");
+        if (hint != result.structured_data.end() && hint->is_string()) {
+            result.structured_data["parser_hint"] = *hint;
+        }
+        result.structured_data["python_path"] = python_path;
+        result.structured_data["hint"] = guidance;
+        result.structured_data["extension"] = ext;
+        return result;
+    }
 
     // --- 4. fallback orchestration (§4.1 step 4-5, Q2) ---
     const bool fallback_allowed =
@@ -193,13 +232,26 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
             }
             return ocr;
         }
-        // Both failed → ALL_PARSERS_FAILED (§4.1 step 4 double failure).
+        // Both failed → ALL_PARSERS_FAILED (§4.1 step 4 double failure). Keep each
+        // parser's own reason (timeout and its limit, exit code, output cap, ...)
+        // in the message and in structured_data.errors[], so the caller can tell a
+        // too-long document from a damaged one.
         if (!result.ok() && !ocr.ok()) {
+            const auto entry = [](const std::string& parser, const ParsedDoc& d) {
+                return nlohmann::json{{"parser", parser},
+                                      {"code", ParserErrorCodeString(d.status)},
+                                      {"message", d.error_msg},
+                                      {"structured_data", d.structured_data}};
+            };
+            const std::string primary_name = primary->Name();
+            const std::string fallback_name = fallback_->Name();
             return MakeErrorDoc(
                 ParserErrorCode::kAllParsersFailed,
-                "All parsers failed (primary + OCR fallback)",
-                {{"attempted",
-                  nlohmann::json::array({primary->Name(), fallback_->Name()})}});
+                "All parsers failed (primary + OCR fallback): " + primary_name + ": " +
+                    result.error_msg + "; " + fallback_name + ": " + ocr.error_msg,
+                {{"attempted", nlohmann::json::array({primary_name, fallback_name})},
+                 {"errors", nlohmann::json::array({entry(primary_name, result),
+                                                   entry(fallback_name, ocr)})}});
         }
         // Primary produced something usable (non-empty) but tripped the
         // low-confidence threshold; OCR added nothing → keep primary's result.

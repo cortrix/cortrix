@@ -4,6 +4,7 @@
 
 #include "cortrix/llm/http_transport.h"
 #include "cortrix/llm/openai_client.h"
+#include "cortrix/logging/logging.h"
 #include "cortrix/spc_enricher/enricher_error.h"
 #include "cortrix/spc_enricher/enricher_metrics.h"
 #include "cortrix/spc_enricher/enricher_startup.h"
@@ -23,11 +24,8 @@ std::shared_ptr<llm::ILlmClient> MakeClient(const EnricherConfig& config) {
     return std::make_shared<llm::OpenAiLlmClient>(std::move(client_cfg));
 }
 
-// Map the startup check to the §4.4 fallback metric + record it, then return the
-// NullEnricher (scenarios 2 & 3). The actual LOG_WARN is emitted by the caller
-// at server bootstrap (D3.5 wiring); the metric is recorded here so it is
-// observable + unit-testable now.
-std::unique_ptr<ISpcEnricher> FallbackNull(StartupCheck check) {
+// Record the startup fallback metrics and warning before returning NullEnricher.
+std::unique_ptr<ISpcEnricher> FallbackNull(StartupCheck check, const StartupProbeDetail& detail) {
     auto& m = EnricherMetrics::Instance();
     if (check == StartupCheck::kApiKeyMissing) {
         m.RecordFallbackToNull(EnricherMetrics::FallbackReason::kApiKeyMissing);  // scenario 2
@@ -35,6 +33,15 @@ std::unique_ptr<ISpcEnricher> FallbackNull(StartupCheck check) {
         m.RecordEndpointProbeFailed();
         m.RecordFallbackToNull(EnricherMetrics::FallbackReason::kEndpointUnreachable);  // scenario 3
     }
+    std::string probe_detail;
+    if (detail.http_status > 0) {
+        probe_detail += " http_status=" + std::to_string(detail.http_status);
+    }
+    if (!detail.transport_error.empty()) {
+        probe_detail += " error=" + detail.transport_error;
+    }
+    CORTRIX_LOG_WARN("spc", "LLM enricher fallback to NullEnricher (reason={}){}",
+                     ToString(check), probe_detail);
     return std::make_unique<NullEnricher>();
 }
 
@@ -92,9 +99,10 @@ std::unique_ptr<ISpcEnricher> CreateEnricher(const EnricherConfig& config,
         return std::make_unique<NullEnricher>();
     }
     // §4.1 startup validation (topic 3.6): api_key check → endpoint probe.
-    StartupCheck check = StartupValidate(config, probe_transport);
+    StartupProbeDetail detail;
+    StartupCheck check = StartupValidate(config, probe_transport, &detail);
     if (check != StartupCheck::kOk) {
-        return FallbackNull(check);  // scenario 2 / 3 fallback + metric
+        return FallbackNull(check, detail);  // scenario 2 / 3 fallback + metric
     }
     // Probe OK → build the shared OpenAiLlmClient + LlmEnricher (topic 4.3).
     return std::make_unique<LlmEnricher>(config, MakeClient(config));

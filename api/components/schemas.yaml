@@ -171,6 +171,23 @@ components:
         created_at:
           type: string
           format: date-time
+        warnings:
+          type: array
+          description: >-
+            Caveats on a ready document; empty when there are none. Currently the one
+            case is `CX_WARN_PAGES_TRUNCATED`: the file had more pages than
+            `spc.max_pages`, only the first `spc.max_pages` pages were indexed, and
+            the message gives both numbers. A paragraph that runs over the limit is
+            cut at the page break, using the per-page character spans the parser
+            reports; one whose spans are missing or leave any of its text (other than
+            whitespace) outside them is kept whole under its first page, and the
+            message then says how many such paragraphs there are.
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code: { type: string, example: "CX_WARN_PAGES_TRUNCATED" }
+              message: { type: string }
 
     DocumentTask:
       type: object
@@ -222,6 +239,28 @@ components:
         created_at:
           type: string
           format: date-time
+        error_code:
+          type: string
+          nullable: true
+          description: >-
+            Set on a `failed` task by `GET /documents/tasks/{task_id}/progress`, for
+            example `CX_ERR_PARSE_FAILED`; null otherwise.
+        error_msg:
+          type: string
+          nullable: true
+          description: >-
+            Human-readable reason for a `failed` task. When every parser failed it
+            names each parser and its own reason (for example a timeout and the limit
+            that applied); null otherwise.
+        structured_data:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            Machine-readable context for a `failed` task. For a parse failure it
+            carries `parser_code` and `parser_detail`; when every parser failed,
+            `parser_detail.errors[]` lists each parser's `parser`, `code`, `message`
+            and `structured_data`. Null otherwise.
 
     UploadDocumentResult:
       type: object
@@ -258,10 +297,13 @@ components:
     QueryFilter:
       type: object
       description: >-
-        Restricts results to documents that match every condition given. Keys other
-        than `tags` and `date_range` are not applied; the response lists them in a
-        `meta.warnings` entry with code `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or
-        date format is rejected with 400 `CX_ERR_BAD_REQUEST`.
+        Restricts results to documents that match every condition given. The filter
+        is applied to the candidates that retrieval returns, not during retrieval, so a
+        selective filter can return fewer than `top_k` results, or none, even when
+        matching documents exist. Keys other than `tags` and `date_range` are not
+        applied; the response lists them in a `meta.warnings` entry with code
+        `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or date format is rejected with 400
+        `CX_ERR_BAD_REQUEST`.
       properties:
         tags:
           type: array
@@ -320,6 +362,34 @@ components:
           type: boolean
           default: false
           description: "F36 RAG-Fusion opt-in (also accepted as ?rag_fusion=true). Off by default until the NS-config resolver lands (D3.5)."
+        crag:
+          type: boolean
+          default: true
+          description: >-
+            Switches the relevance check that runs after reranking (also accepted as
+            ?crag=true|false|1|0; the query parameter wins). The check runs only when the
+            query takes the complex route (`route: complex`, or `auto` classifying the
+            query as complex); the simple and chat routes skip it. When it judges the
+            results `ambiguous`, it keeps only the first half of them (ceil(N/2)), so the
+            response can hold fewer results than `top_k`; `meta.crag_verdict` and
+            `meta.crag_action` report this. Set it to false to keep the full reranked
+            list. A body value that is not a boolean is rejected with 400.
+        granularity:
+          type: string
+          enum: [auto, chunk, doc, both]
+          default: auto
+          description: >-
+            What the query retrieves (also accepted as ?granularity=...; the query
+            parameter wins). Currently `auto` behaves like `both`: passage (chunk) retrieval
+            and document-level retrieval both run, and their results are fused by
+            document, so each document appears once, represented by its best matching
+            chunk when it has one. If one of the two paths fails, the other's results are
+            returned. `chunk` runs passage retrieval only. `doc` runs document-level
+            retrieval only: documents are matched on their summaries (when the namespace
+            has them) and, when enabled, on document-level full-text search; the text
+            returned is the document summary or, without one, its title, its source path
+            or, when none of these exists, its internal document id; never passage text.
+            Any other value is rejected with 400.
         include_parent:
           type: boolean
           default: false
@@ -404,7 +474,12 @@ components:
         enable_bm25:
           type: boolean
           default: true
-          description: "Run the lexical BM25 route."
+          description: >-
+            Run the lexical BM25 route. The route does not segment Chinese, or other text
+            written without spaces between words: a run of such characters between two
+            punctuation marks is one term, and the query is split on whitespace only, so
+            a query word matches only a passage whose whole run equals it. For such text
+            the results come mainly from the dense-vector route.
         enable_sparse:
           type: boolean
           default: false
@@ -704,8 +779,8 @@ components:
           description: "fact/preference are immune to decay; event decays by exp(-λ×age)"
         status:
           type: string
-          enum: [valid, invalidated]
-          description: "invalidated = deprecated but retained (always retained, never overwritten)"
+          enum: [active, tentative, invalidated]
+          description: "active and tentative are current (tentative is reserved for a memory that is not yet confirmed); invalidated = deprecated but retained (always retained, never overwritten)"
         source_session_id:
           type: string
           nullable: true
@@ -1359,7 +1434,12 @@ components:
           example: "doc_001"
         content:
           type: string
-          description: "Document content (inline). url / file_path variants are Phase 2."
+          description: "Document content (inline): text as-is, or the file's bytes in standard base64 when content_encoding is base64. url / file_path variants are Phase 2."
+        content_encoding:
+          type: string
+          enum: [utf-8, base64]
+          default: utf-8
+          description: "How content is encoded. base64 is decoded by the server before parsing; an item whose content is not valid base64 rejects the whole request with 400."
         metadata:
           type: object
           additionalProperties: true

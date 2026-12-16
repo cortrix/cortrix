@@ -3426,6 +3426,73 @@ TEST_F(SPCPipelineVersionsTest, ABatchTaskNeverWithdrawsAnUploadedVersion) {
     EXPECT_EQ(StatusOf(v1), DocStatus::kReady);
 }
 
+// A task of a type that has no version to withdraw tries a failed ready write again.
+// An L0 task's first store call is the publication, which the store's fault seam
+// fails without touching the database.
+TEST_F(SPCPipelineVersionsTest, AFileTaskTriesAFailedReadyWriteAgain) {
+    auto l0 = [&](const std::string& doc_id) {
+        auto task = TaskAs(doc_id, "file");
+        task->processing_level = 0;
+        return task;
+    };
+
+    // The write passes on the second try: the task is done and the row is ready.
+    const std::string busy_once = CreateVersion("file", "busy-once.txt", DocStatus::kProcessing,
+                                                "2026-10-01T00:00:00.000Z");
+    auto t1 = l0(busy_once);
+    SqliteStore().SetFailNextOps(1);
+    EXPECT_EQ(pipeline_->Process(*t1, *facade_), 0);
+    EXPECT_EQ(t1->stage.load(), SPCStage::kDone);
+    EXPECT_EQ(StatusOf(busy_once), DocStatus::kReady);
+
+    // It passes on the fourth and last try as well.
+    const std::string busy_thrice = CreateVersion("file", "busy-thrice.txt",
+                                                  DocStatus::kProcessing,
+                                                  "2026-10-01T00:00:00.000Z");
+    auto t2 = l0(busy_thrice);
+    SqliteStore().SetFailNextOps(3);
+    EXPECT_EQ(pipeline_->Process(*t2, *facade_), 0);
+    EXPECT_EQ(t2->stage.load(), SPCStage::kDone);
+    EXPECT_EQ(StatusOf(busy_thrice), DocStatus::kReady);
+
+    // A row deleted meanwhile is reported as deleted by the try that reaches the store.
+    const std::string deleted = CreateVersion("file", "deleted.txt", DocStatus::kProcessing,
+                                              "2026-10-01T00:00:00.000Z");
+    ASSERT_EQ(facade_->store().doc_soft_delete(deleted, 1000), 0);
+    auto t3 = l0(deleted);
+    SqliteStore().SetFailNextOps(1);
+    EXPECT_EQ(pipeline_->Process(*t3, *facade_), -1);
+    EXPECT_EQ(t3->error_code, "CX_ERR_DOC_DELETED");
+}
+
+// When every try fails, the task keeps the outcome it had before the retries: it is
+// done, its row is left in processing, and its chunks stay stored and served.
+TEST_F(SPCPipelineVersionsTest, AFileTaskWhoseReadyWriteKeepsFailingIsStillDone) {
+    // Four tries, no more and no fewer: of five armed faults the tries use four, so
+    // exactly one is left to fail the next read.
+    const std::string busy = CreateVersion("file", "busy.txt", DocStatus::kProcessing,
+                                           "2026-10-01T00:00:00.000Z");
+    auto skipped = TaskAs(busy, "file");
+    skipped->processing_level = 0;
+    SqliteStore().SetFailNextOps(5);
+    EXPECT_EQ(pipeline_->Process(*skipped, *facade_), 0);
+    EXPECT_EQ(skipped->stage.load(), SPCStage::kDone);
+    cortrix::CortrixDoc unread;
+    EXPECT_EQ(facade_->store().doc_get(busy, unread), -1);
+    EXPECT_EQ(StatusOf(busy), DocStatus::kProcessing);
+
+    // The same through the whole pipeline, with the write aborted on every try.
+    const std::string kept = CreateVersion("file", "kept.txt", DocStatus::kProcessing,
+                                           "2026-10-01T00:00:00.000Z");
+    AbortWhen("abort_kept_ready", kept, "ready");
+    auto task = TaskAs(kept, "file");
+    EXPECT_EQ(pipeline_->Process(*task, *facade_), 0);
+    EXPECT_EQ(task->stage.load(), SPCStage::kDone);
+    EXPECT_EQ(StatusOf(kept), DocStatus::kProcessing);
+    EXPECT_FALSE(BlocksOf(kept).empty());
+    EXPECT_TRUE(FullTextFinds(kept));
+}
+
 // The publication and the withdraw both fail. The task reports the failure, so
 // nothing reads the version as done, and the version is not served beside the one it
 // was to replace.

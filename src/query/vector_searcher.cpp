@@ -2,6 +2,7 @@
 #include "cortrix/query/vector_searcher.h"
 #include "cortrix/spc/onnx_embedder.h"
 #include <chrono>
+#include <algorithm>
 
 namespace cortrix {
 
@@ -54,6 +55,57 @@ RouteResult VectorSearcher::Search(const std::string& query_text, int top_k, int
     result.status = RouteStatus::kSuccess;
     auto elapsed = std::chrono::steady_clock::now() - start;
     result.latency_us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+    return result;
+}
+
+RouteResult VectorSearcher::SearchWidening(
+    const std::string& query_text, int top_k, int64_t timeout_us,
+    const std::function<bool(uint64_t block_id)>& accept, int want, int max_search_k) {
+    RouteResult result;
+    result.route_name = "vector";
+    const auto start = std::chrono::steady_clock::now();
+    auto elapsed_us = [&] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - start).count();
+    };
+    EmbeddingResult embedding;
+    const Status status = embedder_.Embed(query_text, &embedding);
+    if (!status.ok()) {
+        result.status = RouteStatus::kError;
+        result.error_message = "embedding failed: " + status.message();
+        result.latency_us = elapsed_us();
+        return result;
+    }
+    if (elapsed_us() > timeout_us) {
+        result.status = RouteStatus::kTimeout;
+        result.error_message = "timeout after embedding";
+        result.latency_us = elapsed_us();
+        return result;
+    }
+
+    int search_k = top_k * 3;
+    std::vector<std::pair<uint64_t, float>> hits;
+    for (;;) {
+        hits = vec_index_.Search(embedding.vector.data(), search_k);
+        int accepted = 0;
+        for (const auto& hit : hits) {
+            if (accept(hit.first)) ++accepted;
+        }
+        if (accepted >= want || hits.size() < static_cast<size_t>(search_k) ||
+            search_k >= max_search_k || elapsed_us() > timeout_us) break;
+        search_k += std::min(search_k, max_search_k - search_k);
+    }
+    result.items.reserve(hits.size());
+    for (const auto& [block_id, distance] : hits) {
+        RouteResultItem item;
+        item.block_id = block_id;
+        item.doc_id.clear();
+        item.chunk_index = 0;
+        item.raw_score = 1.0f / (1.0f + distance);
+        result.items.push_back(item);
+    }
+    result.status = RouteStatus::kSuccess;
+    result.latency_us = elapsed_us();
     return result;
 }
 

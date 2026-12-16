@@ -43,17 +43,33 @@ sha256_file() {
     fi
 }
 
-echo "[quickstart] waiting for the Cortrix API"
+# Wait at least as long as the health monitor lets a starting server load its
+# models (deploy/health-monitor.sh reads the same two settings), so a slow first
+# start that the monitor accepts also completes the bootstrap. The monitor first
+# sees a new server process up to one check interval after it starts, and its
+# last check inside the grace period can land up to one more interval later, so
+# the bootstrap waits the grace period plus two check intervals.
+STARTUP_GRACE_S="${CORTRIX_SERVER_STARTUP_GRACE_S:-600}"
+MONITOR_INTERVAL_S="${CORTRIX_HEALTH_MONITOR_INTERVAL_S:-30}"
+case "$STARTUP_GRACE_S" in '' | *[!0-9]*) STARTUP_GRACE_S=600 ;; esac
+case "$MONITOR_INTERVAL_S" in '' | *[!0-9]*) MONITOR_INTERVAL_S=30 ;; esac
+# Read zero-padded values such as 08 as decimal, not octal.
+STARTUP_GRACE_S=$((10#$STARTUP_GRACE_S))
+MONITOR_INTERVAL_S=$((10#$MONITOR_INTERVAL_S))
+STARTUP_WAIT_S=$((STARTUP_GRACE_S + 2 * MONITOR_INTERVAL_S))
+echo "[quickstart] waiting for the Cortrix API (up to ${STARTUP_WAIT_S} seconds)"
 LIVE=0
-for _attempt in $(seq 1 180); do
+LIVE_DEADLINE=$(( $(date +%s) + STARTUP_WAIT_S ))
+while :; do
     if curl --fail --silent --show-error --max-time 4 \
         "$BASE_URL/api/v1/system/health/live" >/dev/null 2>&1; then
         LIVE=1
         break
     fi
+    [ "$(date +%s)" -lt "$LIVE_DEADLINE" ] || break
     sleep 2
 done
-[ "$LIVE" -eq 1 ] || fail "server liveness did not become available within 360 seconds"
+[ "$LIVE" -eq 1 ] || fail "server liveness did not become available within ${STARTUP_WAIT_S} seconds"
 
 echo "[quickstart] creating the source-backed demo namespace"
 HTTP_CODE="$(curl --silent --show-error --max-time 10 \

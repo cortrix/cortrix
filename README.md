@@ -105,6 +105,8 @@ curl -fsS -H 'Content-Type: application/json' \
 
 You need Git, Docker, and Docker Compose. No `.env` file, LLM provider key, host-side model tooling, manual model download, model conversion, or separate bootstrap command is required. The first start downloads about 1.17 GB of pinned model assets and can take several minutes; later starts reuse the cached volume.
 
+The Quick Start parses only `.txt`/`.md` uploads; see the [Docker Quick Start scope](deploy/QUICKSTART.md#scope) for enabling other formats.
+
 The Quick Start publishes only the loopback API at `127.0.0.1:8420` (publishing on an isolated test network is an explicit, unauthenticated opt-in — see [Quick Start](https://cortrix.ai/docs/deploy/docker-compose/#publish)). It uses BGE-M3 embedding and bge-reranker-v2-m3 reranking on CPU, while external LLM roles and the built-in Agent remain disabled. For model provenance, checks, expected output, cleanup, and scope boundaries, see [Quick Start](https://cortrix.ai/docs/get-started/quickstart/). For the deeper source-build evidence workflow, see the [First-value SupportOps demo](examples/first-value-supportops/README.md).
 
 If you are using a terminal-capable AI Agent, use the
@@ -157,7 +159,7 @@ cp config.yaml.example build/config.yaml
 
 LLM-backed features are configured by role:
 
-- `semantic_llm`: optional LLM-backed semantic processing. It is separate from the local ONNX embedding and cross-encoder reranker used by the primary Quick Start.
+- `semantic_llm`: the query-time LLM steps a request asks for, query variants (`rag_fusion`) and LLM rerank (`llm_rerank`). It is separate from the local ONNX embedding and cross-encoder reranker used by the primary Quick Start.
 - `vision_llm`: OCR image enhancement.
 - `agent_llm`: built-in Agent chat.
 - `doc_summary_llm`: ingest-side summaries.

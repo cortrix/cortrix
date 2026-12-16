@@ -110,6 +110,19 @@ def test_query_uses_namespaces_array_and_prefix(mock_request):
     assert body["rerank"] is False
 
 
+def test_query_omits_granularity_by_default(mock_request):
+    mock_request.set(json_body={"data": []})
+    get_tool_fn("cortrix_query")(query="hi")
+    assert "granularity" not in mock_request.last_call.kwargs["json"]
+
+
+@pytest.mark.parametrize("value", ["auto", "chunk", "doc", "both"])
+def test_query_passes_granularity_unchanged(mock_request, value):
+    mock_request.set(json_body={"data": []})
+    get_tool_fn("cortrix_query")(query="hi", granularity=value)
+    assert mock_request.last_call.kwargs["json"]["granularity"] == value
+
+
 def test_query_defaults_to_configured_namespace(mock_request):
     mock_request.set(json_body={"data": []})
     get_tool_fn("cortrix_query")(query="hi")
@@ -133,6 +146,17 @@ def test_upload_posts_documents_with_namespace_in_body(mock_request):
     assert args[1].endswith("/api/v1/documents")
     assert kwargs["json"]["namespace"] == "ns"
     assert kwargs["json"]["filename"] == "f.txt"
+
+
+def test_upload_passes_content_encoding_only_when_set(mock_request):
+    mock_request.set(json_body={"task_id": "t"})
+    get_tool_fn("cortrix_upload")(content="JVBERi0x", namespace="ns", filename="a.pdf",
+                                  content_encoding="base64")
+    _, kwargs = mock_request.last_call
+    assert kwargs["json"]["content_encoding"] == "base64"
+    get_tool_fn("cortrix_upload")(content="text", namespace="ns", filename="a.txt")
+    _, kwargs = mock_request.last_call
+    assert "content_encoding" not in kwargs["json"]
 
 
 def test_document_status_passes_namespace_query_param(mock_request):

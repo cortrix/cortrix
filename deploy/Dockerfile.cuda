@@ -11,6 +11,8 @@
 # enforcement by NVIDIA Container Toolkit.
 # ==========================================================
 
+ARG CORTRIX_SOURCE_REVISION=local-source
+
 # ========== Stage 1: C++ Builder ==========
 FROM ubuntu:22.04@sha256:0d779ea97881505f5ef0039336ee85edba27519bdba968c284c86ee066a973c8 AS builder
 
@@ -51,8 +53,13 @@ COPY tests          cortrix/tests/
 
 # CMake selects the official ONNX Runtime 1.17.1 Linux x86_64 GPU asset and
 # verifies its repository-locked SHA-256 before extraction.
+# CORTRIX_SOURCE_REVISION (the image build arg) feeds the cortrix_build_info
+# metric; the build context has no .git. Non-hex values such as the default
+# "local-source" give an empty commit label.
+ARG CORTRIX_SOURCE_REVISION
 RUN mkdir -p build && cd build && \
     cmake -DCMAKE_BUILD_TYPE=Release \
+          -DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}" \
           -DBUILD_TESTS=OFF \
           -DCORTRIX_ONNX_RUNTIME_FLAVOR=cuda \
           ../cortrix && \
@@ -117,6 +124,10 @@ ENV CORTRIX_ONNX_RUNTIME_FLAVOR=cuda \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
+# The pinned CUDA base was last published in 2023 and never picks up Ubuntu
+# security updates, so the runtime stage upgrades the installed system packages.
+# NVIDIA holds libcudnn8, libcublas-11-8 and libnccl2 in this base, so the CUDA
+# libraries the ONNX Runtime 1.17.1 GPU build links against stay as they are.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     libsqlite3-0 \
@@ -132,6 +143,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     ca-certificates \
     tzdata \
+    && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1000 -s /bin/bash cortrix
@@ -140,6 +152,9 @@ RUN mkdir -p /app /app/config /app/web-ui /app/python /data /data/blobs /data/p-
     chown -R cortrix:cortrix /app /data
 
 WORKDIR /app
+
+# Apache-2.0 redistribution materials for the runtime image.
+COPY LICENSE NOTICE.md /app/
 
 # The GPU distribution requires the provider shared objects in addition to the
 # core ONNX Runtime library. entrypoint.sh checks this provider with ldd.
@@ -162,7 +177,18 @@ COPY scripts/docling_bridge.py \
      scripts/requirements-parser.txt /app/scripts/
 
 COPY deploy/download-models.sh /app/scripts/download-models.sh
-RUN chmod +x /app/scripts/download-models.sh
+COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv
+
+# Source-backed QuickStart bootstrap and its project-authored fixture.
+COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh
+COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt
+
+# Liveness monitor run by supervisord (see deploy/supervisord.conf).
+COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh
+# Parser status the entrypoint reports on /health (see deploy/entrypoint.sh).
+COPY deploy/parser-status.sh /app/scripts/parser-status.sh
+RUN chmod +x /app/scripts/download-models.sh /app/scripts/quickstart-bootstrap.sh \
+    /app/scripts/health-monitor.sh /app/scripts/parser-status.sh
 
 RUN pip3 install --no-cache-dir /tmp/wheels/*.whl && rm -rf /tmp/wheels
 

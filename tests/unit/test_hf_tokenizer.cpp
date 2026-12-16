@@ -2,7 +2,10 @@
 #include "cortrix/spc/hf_tokenizer.h"
 #include <fstream>
 #include <filesystem>
+#include <map>
 #include <nlohmann/json.hpp>
+#include <utility>
+#include <vector>
 #include "test_name_util.h"
 
 namespace cortrix {
@@ -402,8 +405,8 @@ TEST_F(HfTokenizerTest, EncodeNoPad_DoesNotPadShortUnigramText) {
 }
 
 TEST_F(HfTokenizerTest, Encode_UnigramEmptyText) {
-    // Empty text -> UnigramPreProcess yields just the prefix "U+2581" (add_prefix_space),
-    // which is a known token; still produces CLS + token + SEP.
+    // Empty text gets no metaspace prefix (as in Hugging Face tokenizers): just
+    // CLS + SEP, then padding.
     std::string path = CreateMinimalUnigramJson(test_dir_.string());
     HfTokenizer tok;
     ASSERT_TRUE(tok.Load(path).ok());
@@ -411,9 +414,8 @@ TEST_F(HfTokenizerTest, Encode_UnigramEmptyText) {
     HfTokenizer::Encoded enc;
     ASSERT_TRUE(tok.Encode("", 8, &enc).ok());
     EXPECT_EQ(enc.input_ids[0], 0);  // <s>
-    bool has_sep = false;
-    for (auto id : enc.input_ids) if (id == 2) has_sep = true;
-    EXPECT_TRUE(has_sep);
+    EXPECT_EQ(enc.input_ids[1], 2);  // </s>
+    EXPECT_EQ(enc.attention_mask[2], 0);
 }
 
 TEST_F(HfTokenizerTest, Encode_UnigramUnkFallback) {
@@ -614,6 +616,412 @@ TEST_F(HfTokenizerTest, Encode_ExactFitNoPadNoTruncate) {
     // Every slot is a real token (no padding), and the last is SEP.
     for (auto m : exact.attention_mask) EXPECT_EQ(m, 1);
     EXPECT_EQ(exact.input_ids.back(), 2);
+}
+
+// ============================================================
+// Normalizer (tokenizer.json "normalizer") and unknown characters
+// ============================================================
+
+std::string Base64Encode(const std::string& in) {
+    static const char* kAlphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t i = 0;
+    for (; i + 2 < in.size(); i += 3) {
+        const uint32_t v = (static_cast<uint8_t>(in[i]) << 16) |
+                           (static_cast<uint8_t>(in[i + 1]) << 8) |
+                           static_cast<uint8_t>(in[i + 2]);
+        out += kAlphabet[(v >> 18) & 63];
+        out += kAlphabet[(v >> 12) & 63];
+        out += kAlphabet[(v >> 6) & 63];
+        out += kAlphabet[v & 63];
+    }
+    if (i + 1 == in.size()) {
+        const uint32_t v = static_cast<uint8_t>(in[i]) << 16;
+        out += kAlphabet[(v >> 18) & 63];
+        out += kAlphabet[(v >> 12) & 63];
+        out += "==";
+    } else if (i + 2 == in.size()) {
+        const uint32_t v = (static_cast<uint8_t>(in[i]) << 16) |
+                           (static_cast<uint8_t>(in[i + 1]) << 8);
+        out += kAlphabet[(v >> 18) & 63];
+        out += kAlphabet[(v >> 12) & 63];
+        out += kAlphabet[(v >> 6) & 63];
+        out += '=';
+    }
+    return out;
+}
+
+// Builds a SentencePiece "Precompiled" character map for key -> replacement
+// pairs: a darts-clone double array over the UTF-8 bytes of each key, whose
+// leaf values are offsets into a block of NUL-terminated replacements, with
+// the array size in bytes in front, base64-encoded. Each trie node's children
+// get their own 256-unit block, which keeps the builder simple.
+std::string BuildCharsmapBlob(
+    const std::vector<std::pair<std::string, std::string>>& pairs) {
+    struct Node {
+        std::map<uint8_t, int> kids;
+        int value = -1;
+    };
+    std::vector<Node> nodes(1);
+    std::string normalized;
+    for (const auto& [key, rep] : pairs) {
+        int cur = 0;
+        for (unsigned char c : key) {
+            auto it = nodes[cur].kids.find(c);
+            if (it == nodes[cur].kids.end()) {
+                nodes.push_back(Node{});
+                const int id = static_cast<int>(nodes.size()) - 1;
+                nodes[cur].kids[c] = id;
+                cur = id;
+            } else {
+                cur = it->second;
+            }
+        }
+        nodes[cur].value = static_cast<int>(normalized.size());
+        normalized += rep;
+        normalized.push_back('\0');
+    }
+    std::vector<uint32_t> units(256, 0);
+    std::vector<uint32_t> pos(nodes.size(), 0);
+    uint32_t next_block = 256;
+    std::vector<int> queue{0};
+    for (size_t qi = 0; qi < queue.size(); ++qi) {
+        const int n = queue[qi];
+        const bool terminal = nodes[n].value >= 0;
+        if (nodes[n].kids.empty() && !terminal) continue;
+        const uint32_t base = next_block;
+        next_block += 256;
+        units.resize(next_block, 0);
+        const uint32_t p = pos[n];
+        units[p] |= (p ^ base) << 10;  // offset; small enough for the short form
+        if (terminal) {
+            units[p] |= 1u << 8;  // has_leaf
+            units[base] = static_cast<uint32_t>(nodes[n].value) | 0x80000000u;
+        }
+        for (const auto& [label, child] : nodes[n].kids) {
+            const uint32_t q = base ^ label;
+            units[q] = label;
+            pos[child] = q;
+            queue.push_back(child);
+        }
+    }
+    std::string blob;
+    const auto put32 = [&blob](uint32_t v) {
+        for (int k = 0; k < 4; ++k) blob.push_back(static_cast<char>((v >> (8 * k)) & 0xFF));
+    };
+    put32(static_cast<uint32_t>(units.size() * 4));
+    for (uint32_t u : units) put32(u);
+    blob += normalized;
+    return blob;
+}
+
+std::string BuildCharsmapBase64(
+    const std::vector<std::pair<std::string, std::string>>& pairs) {
+    return Base64Encode(BuildCharsmapBlob(pairs));
+}
+
+// The minimal Unigram fixture plus extra vocab pieces and a normalizer node.
+std::string CreateUnigramJsonWithNormalizer(
+    const std::string& dir, const nlohmann::json& normalizer,
+    const std::vector<std::pair<std::string, double>>& extra_vocab = {}) {
+    const std::string path = CreateMinimalUnigramJson(dir);
+    nlohmann::json j;
+    {
+        std::ifstream in(path);
+        in >> j;
+    }
+    for (const auto& [piece, score] : extra_vocab) {
+        j["model"]["vocab"].push_back({piece, score});
+    }
+    j["normalizer"] = normalizer;
+    std::ofstream out(path);
+    out << j.dump(2);
+    return path;
+}
+
+nlohmann::json PrecompiledNode(
+    const std::vector<std::pair<std::string, std::string>>& pairs) {
+    return {{"type", "Precompiled"}, {"precompiled_charsmap", BuildCharsmapBase64(pairs)}};
+}
+
+TEST_F(HfTokenizerTest, Normalize_NoNormalizerLeavesTextUnchanged) {
+    std::string path = CreateMinimalUnigramJson(test_dir_.string());
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("a\tb\n"), "a\tb\n");
+}
+
+TEST_F(HfTokenizerTest, Normalize_PrecompiledMapsFullWidthFormsAndWhitespace) {
+    // FULLWIDTH COMMA -> ",", FULLWIDTH DIGIT ONE -> "1", newline and tab -> space,
+    // as in the SentencePiece map the bundled models ship.
+    std::string path = CreateUnigramJsonWithNormalizer(
+        test_dir_.string(),
+        PrecompiledNode({{"\xef\xbc\x8c", ","}, {"\xef\xbc\x91", "1"}, {"\n", " "}, {"\t", " "}}));
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("x\xef\xbc\x91\xef\xbc\x8c\xef\xbc\x91\ny\tz"), "x1,1 y z");
+    // A character without an entry (U+4E2D) passes through unchanged.
+    EXPECT_EQ(tok.Normalize("\xe4\xb8\xad\xef\xbc\x8c"), "\xe4\xb8\xad,");
+}
+
+TEST_F(HfTokenizerTest, Normalize_PrecompiledTakesTheLongestKey) {
+    std::string path = CreateUnigramJsonWithNormalizer(
+        test_dir_.string(), PrecompiledNode({{"ab", "X"}, {"abc", "Y"}}));
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("abcab"), "YX");
+    EXPECT_EQ(tok.Normalize("abd"), "Xd");
+    EXPECT_EQ(tok.Normalize("a"), "a");
+}
+
+TEST_F(HfTokenizerTest, Normalize_SequenceAppliesStripThenReplace) {
+    // The reranker's chain: strip trailing whitespace, then turn runs of two or
+    // more spaces into U+2581.
+    nlohmann::json seq = {
+        {"type", "Sequence"},
+        {"normalizers",
+         {{{"type", "Strip"}, {"strip_left", false}, {"strip_right", true}},
+          {{"type", "Replace"}, {"pattern", {{"Regex", " {2,}"}}}, {"content", "\xe2\x96\x81"}}}}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), seq);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("  two  spaces \t"), "\xe2\x96\x81two\xe2\x96\x81spaces");
+    EXPECT_EQ(tok.Normalize("one two"), "one two");  // a single space is left alone
+}
+
+TEST_F(HfTokenizerTest, Normalize_ReplaceWithLiteralString) {
+    nlohmann::json rep = {{"type", "Replace"}, {"pattern", {{"String", "--"}}}, {"content", "-"}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), rep);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("a----b"), "a--b");
+}
+
+TEST_F(HfTokenizerTest, Load_RejectsMalformedPrecompiledCharsmap) {
+    {
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", "!!not base64"}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // Claims an 8-byte trie but carries none.
+        const std::string blob("\x08\x00\x00\x00", 4);
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(blob)}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+}
+
+TEST_F(HfTokenizerTest, Normalize_SequentialPrecompiledStepsCompose) {
+    // Each Precompiled step keeps its own map: A -> B, then B -> C.
+    nlohmann::json seq = {{"type", "Sequence"},
+                          {"normalizers", {PrecompiledNode({{"A", "B"}}),
+                                           PrecompiledNode({{"B", "C"}})}}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), seq);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("AB"), "CC");
+    EXPECT_EQ(tok.Normalize("xAy"), "xCy");
+}
+
+TEST_F(HfTokenizerTest, Normalize_NestedSequencePrecompiledStepsCompose) {
+    nlohmann::json inner = {{"type", "Sequence"}, {"normalizers", {PrecompiledNode({{"A", "B"}})}}};
+    nlohmann::json seq = {{"type", "Sequence"},
+                          {"normalizers", {inner, PrecompiledNode({{"B", "C"}})}}};
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), seq);
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("A"), "C");
+}
+
+TEST_F(HfTokenizerTest, Load_RejectsCharsmapWithoutItsReplacementStrings) {
+    const std::string blob = BuildCharsmapBlob({{"\xef\xbc\x8c", ","}, {"\xef\xbc\x91", "1"}});
+    uint32_t trie_bytes = 0;
+    for (int k = 3; k >= 0; --k) trie_bytes = (trie_bytes << 8) | static_cast<uint8_t>(blob[k]);
+    {
+        // The trie is intact but the replacement block is gone.
+        const std::string cut = blob.substr(0, 4 + trie_bytes);
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(cut)}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // The last replacement lost its NUL terminator.
+        const std::string cut = blob.substr(0, blob.size() - 1);
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(cut)}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // Control: the untouched blob loads.
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(), {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(blob)}});
+        HfTokenizer tok;
+        EXPECT_TRUE(tok.Load(path).ok());
+    }
+}
+
+// Raw Precompiled blob from explicit trie units and a replacement block.
+std::string RawCharsmapBlob(const std::vector<uint32_t>& units, const std::string& normalized) {
+    std::string blob;
+    const auto put32 = [&blob](uint32_t v) {
+        for (int k = 0; k < 4; ++k) blob.push_back(static_cast<char>((v >> (8 * k)) & 0xFF));
+    };
+    put32(static_cast<uint32_t>(units.size() * 4));
+    for (uint32_t u : units) put32(u);
+    return blob + normalized;
+}
+
+TEST_F(HfTokenizerTest, Load_ValidatesLeavesBehindARootBasePastTheArray) {
+    // 300 units. The root's base is 320 (past the array), yet the child for 'A'
+    // is 320 ^ 65 = 257, inside it; that child has a leaf whose value (unit 1)
+    // is replacement offset 0.
+    std::vector<uint32_t> units(300, 0);
+    units[0] = 0x50000;       // root: offset 320
+    units[257] = 0x40141;     // label 'A', has_leaf, offset 256 -> base 1
+    units[1] = 0x80000000u;   // leaf value 0
+    {
+        // No replacement strings: must be rejected, not silently ignored.
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"}, {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, ""))}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());
+    }
+    {
+        // Same layout with a replacement block: loads, and 'A' maps to "x".
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        ASSERT_TRUE(tok.Load(path).ok());
+        EXPECT_EQ(tok.Normalize("BAB"), "BxB");
+    }
+}
+
+TEST_F(HfTokenizerTest, Load_ValidatesTheRootUnitWhenItIsReachedAsAChild) {
+    // The root's base is 65, so the child for 'A' is unit 65 ^ 65 = 0: the root
+    // unit itself, which here carries label 'A' and a leaf (value at unit 65).
+    std::vector<uint32_t> units(70, 0);
+    units[0] = (65u << 10) | (1u << 8) | 0x41u;  // offset 65, has_leaf, label 'A'
+    units[65] = 0x80000000u | 5u;                // leaf value 5
+    {
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        EXPECT_FALSE(tok.Load(path).ok());  // offset 5 is past the 2-byte block
+    }
+    {
+        units[65] = 0x80000000u;  // value 0 -> "x"
+        std::string path = CreateUnigramJsonWithNormalizer(
+            test_dir_.string(),
+            {{"type", "Precompiled"},
+             {"precompiled_charsmap", Base64Encode(RawCharsmapBlob(units, std::string("x\0", 2)))}});
+        HfTokenizer tok;
+        ASSERT_TRUE(tok.Load(path).ok());
+        EXPECT_EQ(tok.Normalize("AbA"), "xbx");
+    }
+}
+
+TEST_F(HfTokenizerTest, Load_SkipsUnsupportedNormalizerType) {
+    std::string path = CreateUnigramJsonWithNormalizer(test_dir_.string(), {{"type", "Lowercase"}});
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    EXPECT_EQ(tok.Normalize("AbC"), "AbC");
+}
+
+TEST_F(HfTokenizerTest, Encode_UnigramNormalizesBeforeSegmenting) {
+    // Without the normalizer the FULLWIDTH COMMA would be <unk>; with it, it is
+    // the "," piece (id 11).
+    std::string path = CreateUnigramJsonWithNormalizer(
+        test_dir_.string(), PrecompiledNode({{"\xef\xbc\x8c", ","}}), {{",", -3.0}});
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    HfTokenizer::Encoded enc;
+    ASSERT_TRUE(tok.EncodeNoPad("hello\xef\xbc\x8c", 32, &enc).ok());
+    const std::vector<int64_t> expected{0, 4, 5, 11, 2};  // <s> U+2581he llo , </s>
+    EXPECT_EQ(enc.input_ids, expected);
+}
+
+TEST_F(HfTokenizerTest, Encode_UnigramFusesConsecutiveUnknowns) {
+    // z, x and q have no piece: one <unk> for the run, as Hugging Face tokenizers
+    // does by default for Unigram models.
+    std::string path = CreateMinimalUnigramJson(test_dir_.string());
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    HfTokenizer::Encoded enc;
+    ASSERT_TRUE(tok.EncodeNoPad("zxq", 16, &enc).ok());
+    const std::vector<int64_t> expected{0, 6, 3, 2};  // <s> U+2581 <unk> </s>
+    EXPECT_EQ(enc.input_ids, expected);
+}
+
+TEST_F(HfTokenizerTest, Encode_UnigramLeadingSpaceGetsOnePrefix) {
+    std::string path = CreateMinimalUnigramJson(test_dir_.string());
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    HfTokenizer::Encoded plain, leading;
+    ASSERT_TRUE(tok.EncodeNoPad("hello", 16, &plain).ok());
+    ASSERT_TRUE(tok.EncodeNoPad(" hello", 16, &leading).ok());
+    EXPECT_EQ(leading.input_ids, plain.input_ids);
+}
+
+// --- Bundled model files: ids must match Hugging Face tokenizers 0.22.2. ---
+// Runs only where the models are present (same lookup as the ONNX real-inference
+// test); skipped in CI.
+
+std::string FindModelTokenizer(const std::string& model) {
+    for (const char* dir : {"models/", "../models/", "../../models/"}) {
+        const std::string p = std::string(dir) + model + "/tokenizer.json";
+        if (fs::exists(p)) return p;
+    }
+    return "";
+}
+
+std::vector<int64_t> EncodeIds(const HfTokenizer& tok, const std::string& text) {
+    HfTokenizer::Encoded enc;
+    EXPECT_TRUE(tok.EncodeNoPad(text, 512, &enc).ok());
+    return enc.input_ids;
+}
+
+TEST(HfTokenizerModelParity, BgeM3MatchesReferenceIds) {
+    const std::string path = FindModelTokenizer("bge-m3");
+    if (path.empty()) GTEST_SKIP() << "models/bge-m3/tokenizer.json absent";
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    // "Total" + FULLWIDTH COLON + FULLWIDTH 120 + FULLWIDTH COMMA + FULLWIDTH 000 + " USD"
+    EXPECT_EQ(EncodeIds(tok, "Total\xef\xbc\x9a\xef\xbc\x91\xef\xbc\x92\xef\xbc\x90\xef\xbc\x8c"
+                             "\xef\xbc\x90\xef\xbc\x90\xef\xbc\x90 USD"),
+              (std::vector<int64_t>{0, 33867, 19721, 91578, 19052, 2}));
+    EXPECT_EQ(EncodeIds(tok, "first line\nsecond line"),
+              (std::vector<int64_t>{0, 5117, 13315, 17932, 13315, 2}));
+    // A Traditional Chinese sentence with a FULLWIDTH COMMA.
+    EXPECT_EQ(EncodeIds(tok, "\xe6\x9c\xac\xe5\x90\x88\xe7\xb4\x84\xe8\x87\xaa\xe7\xb0\xbd\xe8\xa8\x82"
+                             "\xe6\x97\xa5\xe8\xb5\xb7\xe7\x94\x9f\xe6\x95\x88\xef\xbc\x8c\xe6\x9c\x89"
+                             "\xe6\x95\x88\xe6\x9c\x9f\xe9\x96\x93\xe7\x82\xba\xe4\xb8\x89\xe5\xb9\xb4"
+                             "\xe3\x80\x82"),
+              (std::vector<int64_t>{0, 19071, 206020, 2122, 61339, 23234, 45817, 175118, 4,
+                                    18000, 16983, 1318, 42700, 30, 2}));
+    EXPECT_EQ(EncodeIds(tok, "  two  spaces "),
+              (std::vector<int64_t>{0, 6626, 32628, 7, 6, 2}));
+}
+
+TEST(HfTokenizerModelParity, BgeRerankerV2M3MatchesReferenceIds) {
+    const std::string path = FindModelTokenizer("bge-reranker-v2-m3");
+    if (path.empty()) GTEST_SKIP() << "models/bge-reranker-v2-m3/tokenizer.json absent";
+    HfTokenizer tok;
+    ASSERT_TRUE(tok.Load(path).ok());
+    // The reranker strips trailing whitespace and maps space runs to U+2581.
+    EXPECT_EQ(EncodeIds(tok, "  two  spaces "),
+              (std::vector<int64_t>{0, 6626, 32628, 7, 2}));
 }
 
 }  // namespace
