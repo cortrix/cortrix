@@ -15,6 +15,14 @@ namespace cortrix {
 /// (AND, OR, NOT, NEAR, *, etc.).  Returns empty string for empty/whitespace input.
 std::string SanitizeFts5Query(const std::string& raw_query);
 
+/// Build the FTS5 MATCH expression for the block-level table blocks_fts, which uses
+/// the cortrix_cjk tokenizer (fts5_cjk_tokenizer.h). Same sanitizing as
+/// SanitizeFts5Query (every phrase quoted, operators stay literal, OR-joined), but a
+/// run of CJK characters becomes overlapping two-character phrases (a single
+/// character stays one phrase) and duplicates are dropped. Input without CJK text
+/// returns exactly SanitizeFts5Query(raw_query). Used only by search_fulltext.
+std::string BuildBlocksFtsQuery(const std::string& raw_query);
+
 class CortrixStoreSqlite : public CortrixStore {
 public:
     /// Open()-time startup responsibilities (D-I1.bis). The connection itself is
