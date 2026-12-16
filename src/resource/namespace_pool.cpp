@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -67,6 +68,18 @@ std::string UnitDataDir(const std::string& data_root, const std::string& unit_id
     if (data_root.empty()) return unit_id;
     if (data_root.back() == '/') return data_root + unit_id;
     return data_root + "/" + unit_id;
+}
+
+// Leading "CX_ERR_*" token of a load-failure Status message ("CX_ERR_X: ...").
+// Every load failure carries one; a message without it is reported under the
+// generic load-failure code.
+std::string LeadingErrorCode(const std::string& message) {
+    static const std::string kPrefix = "CX_ERR_";
+    if (message.compare(0, kPrefix.size(), kPrefix) != 0) {
+        return PoolErrorCodeString(PoolErrorCode::kNsLoadFailed);
+    }
+    const size_t end = message.find(':');
+    return end == std::string::npos ? message : message.substr(0, end);
 }
 
 std::string StoreDbPath(const std::string& unit_data_dir) {
@@ -336,7 +349,9 @@ void DefaultNamespacePool::RecordRejection(const std::string& namespace_id,
 }
 
 Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespaceInner(
-    const std::string& ns_id) {
+    const std::string& ns_id,
+    std::optional<cortrix::catalog::SchemaVersionMismatchInfo>* mismatch) {
+    if (mismatch != nullptr) mismatch->reset();
     // §10.1 cortrix_ns_pool_ns_load_duration_seconds — time the per-NS load. This
     // is the single common load path (startup, admit-create, reload all reach it),
     // so every NS load is observed exactly once. Observed on every return via the
@@ -406,6 +421,13 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespaceInner(
         unit_migrator.Register(&enrich_state_provider);  // #12 enrich_state (standalone table, no blocks dep)
         Status migrated = unit_migrator.MigrateUnit(store_db->handle(), unit.unit_id);
         if (!migrated.ok()) {
+            // Downgrade guard: store.db was written by a newer binary. Pass the
+            // migrator's CX_ERR_SCHEMA_VERSION_MISMATCH through unwrapped so this
+            // permanent condition is not reported as a retryable load failure.
+            if (unit_migrator.LastVersionMismatch().has_value()) {
+                if (mismatch != nullptr) *mismatch = unit_migrator.LastVersionMismatch();
+                return migrated;
+            }
             return PoolStatus(PoolErrorCode::kNsLoadFailed,
                               "migrate_unit: " + migrated.message());
         }
@@ -585,7 +607,9 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespaceInner(
 }
 
 Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespace(
-    const std::string& ns_id) {
+    const std::string& ns_id,
+    std::optional<cortrix::catalog::SchemaVersionMismatchInfo>* mismatch) {
+    if (mismatch != nullptr) mismatch->reset();
     // §6.3 C1 fix: enforce a hard per-NS timeout so one slow/hung NS load cannot
     // stall the whole startup. The inner load runs on its own async task; we wait
     // up to load_timeout_ms_per_ns for it. On timeout we deliberately do NOT
@@ -593,10 +617,15 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespace(
     // background and tidies its own partial state), we just don't wait for it and
     // don't admit this NS. A non-positive timeout means "no timeout" (wait fully).
     if (config_.load_timeout_ms_per_ns <= 0) {
-        return LoadOneNamespaceInner(ns_id);
+        return LoadOneNamespaceInner(ns_id, mismatch);
     }
-    auto fut = std::async(std::launch::async,
-                          [this, ns_id]() { return LoadOneNamespaceInner(ns_id); });
+    // The task may outlive this call on timeout, so it writes the mismatch values
+    // into storage it co-owns; they are copied out only after the task finished.
+    auto task_mismatch =
+        std::make_shared<std::optional<cortrix::catalog::SchemaVersionMismatchInfo>>();
+    auto fut = std::async(std::launch::async, [this, ns_id, task_mismatch]() {
+        return LoadOneNamespaceInner(ns_id, task_mismatch.get());
+    });
     if (fut.wait_for(std::chrono::milliseconds(config_.load_timeout_ms_per_ns)) ==
         std::future_status::timeout) {
         // The std::future dtor will block on the orphaned task, which would
@@ -610,7 +639,33 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespace(
                           "load timed out after " +
                               std::to_string(config_.load_timeout_ms_per_ns) + "ms");
     }
-    return fut.get();
+    Result<NamespaceResourceBundle> loaded = fut.get();
+    if (mismatch != nullptr) *mismatch = *task_mismatch;
+    return loaded;
+}
+
+NamespaceLoadFailure DefaultNamespacePool::RecordLoadFailure(
+    const std::string& namespace_id, const Status& status,
+    const std::optional<cortrix::catalog::SchemaVersionMismatchInfo>& mismatch) {
+    NamespaceLoadFailure failure;
+    failure.namespace_id = namespace_id;
+    failure.code = LeadingErrorCode(status.message());
+    failure.detail = status.message();
+    failure.schema_mismatch = mismatch;
+    {
+        std::unique_lock<std::shared_mutex> lock(pool_mutex_);
+        load_failures_[namespace_id] = failure;
+    }
+    nlohmann::json fields = {{"namespace_id", namespace_id},
+                             {"error_code", failure.code},
+                             {"error_detail", failure.detail}};
+    if (mismatch.has_value()) {
+        fields["feature_name"] = mismatch->feature_name;
+        fields["expected_version"] = mismatch->expected_version;
+        fields["current_version"] = mismatch->current_version;
+    }
+    LogEvent(obs::LogLevel::kError, "F05_POOL_NS_LOAD_FAILED", fields);
+    return failure;
 }
 
 // ── admission control (§5) ───────────────────────────────────────────────────
@@ -673,6 +728,8 @@ Status DefaultNamespacePool::AdmitCreate(const std::string& namespace_id,
     slot.bundle = std::move(loaded.value());
     slot.refcount.store(0, std::memory_order_relaxed);
     slot.pending_delete.store(false, std::memory_order_release);
+    // The NS is loaded now: drop any record left by an earlier failed load.
+    load_failures_.erase(namespace_id);
     // §10.1 size / memory_budget_used gauges — set under the lock we already hold
     // (RefreshPoolGauges would re-lock → deadlock here).
     NsPoolMetrics::Instance().SetSize(static_cast<int64_t>(bundles_.size()));
@@ -755,6 +812,9 @@ void DefaultNamespacePool::Release(const std::string& namespace_id) {
 
 Status DefaultNamespacePool::EvictForDelete(const std::string& namespace_id) {
     std::unique_lock<std::shared_mutex> lock(pool_mutex_);
+    // A deleted NS no longer has a "why it is not loaded" record. Done before the
+    // absent-slot return below: a load-failed NS never had a slot.
+    load_failures_.erase(namespace_id);
     auto it = bundles_.find(namespace_id);
     // Idempotent: evicting an absent NS is Ok (the F12 rollback path may call this
     // for an NS that never made it into the pool, §5.2).
@@ -819,11 +879,17 @@ Result<StartupReport> DefaultNamespacePool::StartupLoadAll() {
         ns_list.empty() ? 1 : static_cast<int>(ns_list.size());
     cortrix::ExecutorEngine exec(workers, queue_size);
 
+    // One slot per NS for the downgrade-guard values; sized up front so the
+    // worker tasks write to stable addresses, read back after futures[i].get().
+    std::vector<std::optional<cortrix::catalog::SchemaVersionMismatchInfo>> mismatches(
+        ns_list.size());
     std::vector<std::future<Result<NamespaceResourceBundle>>> futures;
     futures.reserve(ns_list.size());
-    for (const std::string& ns_id : ns_list) {
+    for (size_t i = 0; i < ns_list.size(); ++i) {
+        const std::string& ns_id = ns_list[i];
+        auto* mismatch = &mismatches[i];
         futures.push_back(exec.Submit<Result<NamespaceResourceBundle>>(
-            [this, ns_id]() { return LoadOneNamespace(ns_id); }));
+            [this, ns_id, mismatch]() { return LoadOneNamespace(ns_id, mismatch); }));
     }
 
     for (size_t i = 0; i < ns_list.size(); ++i) {
@@ -843,9 +909,8 @@ Result<StartupReport> DefaultNamespacePool::StartupLoadAll() {
                 std::unique_lock<std::shared_mutex> lock(pool_mutex_);
                 startup_failed_namespaces_.push_back(ns_list[i]);
             }
-            LogEvent(obs::LogLevel::kError, "F05_POOL_NS_LOAD_FAILED",
-                     {{"namespace_id", ns_list[i]},
-                      {"error_detail", loaded.status().message()}});
+            report.failures.push_back(
+                RecordLoadFailure(ns_list[i], loaded.status(), mismatches[i]));
         }
     }
 
@@ -873,11 +938,10 @@ Status DefaultNamespacePool::ReloadNamespace(const std::string& namespace_id) {
     // same per-NS timeout here would make recovery impossible for exactly those NSs.
     // This is a deliberate, admin/on-demand call (not the concurrent startup sweep),
     // so blocking until the load completes is correct.
-    auto loaded = LoadOneNamespaceInner(namespace_id);
+    std::optional<cortrix::catalog::SchemaVersionMismatchInfo> mismatch;
+    auto loaded = LoadOneNamespaceInner(namespace_id, &mismatch);
     if (!loaded.ok()) {
-        LogEvent(obs::LogLevel::kError, "F05_POOL_NS_LOAD_FAILED",
-                 {{"namespace_id", namespace_id},
-                  {"error_detail", loaded.status().message()}});
+        RecordLoadFailure(namespace_id, loaded.status(), mismatch);
         return loaded.status();
     }
     std::unique_lock<std::shared_mutex> lock(pool_mutex_);
@@ -891,6 +955,7 @@ Status DefaultNamespacePool::ReloadNamespace(const std::string& namespace_id) {
         it = (*it == namespace_id) ? startup_failed_namespaces_.erase(it)
                                    : it + 1;
     }
+    load_failures_.erase(namespace_id);
     // §10.1 size / memory_budget_used gauges — set under the lock we already hold.
     NsPoolMetrics::Instance().SetSize(static_cast<int64_t>(bundles_.size()));
     NsPoolMetrics::Instance().SetMemoryBudgetUsedBytes(
@@ -929,6 +994,11 @@ ExplainState DefaultNamespacePool::GetExplainState() const {
         }
         state.memory_estimate_bytes = CurrentMemoryUsedLocked();
         state.startup_failed_namespaces = startup_failed_namespaces_;
+        state.failures.reserve(load_failures_.size());
+        for (const auto& [ns_id, failure] : load_failures_) {
+            (void)ns_id;
+            state.failures.push_back(failure);
+        }
     }
     {
         std::lock_guard<std::mutex> lock(rejection_log_mutex_);
@@ -936,6 +1006,14 @@ ExplainState DefaultNamespacePool::GetExplainState() const {
                                        recent_rejections_.end());
     }
     return state;
+}
+
+std::optional<NamespaceLoadFailure> DefaultNamespacePool::GetLoadFailure(
+    const std::string& namespace_id) const {
+    std::shared_lock<std::shared_mutex> lock(pool_mutex_);
+    auto it = load_failures_.find(namespace_id);
+    if (it == load_failures_.end()) return std::nullopt;
+    return it->second;
 }
 
 }  // namespace cortrix::resource

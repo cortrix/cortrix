@@ -5,6 +5,7 @@
 #include "cortrix/server/routes/connector_routes.h"  // ConnectorState (shared registry)
 #include "cortrix/connector/dir_watcher_registry.h"  // F21 fan-out registry (/watch)
 #include "cortrix/catalog/i_ns_router.h"             // INSRouter (signature compat)
+#include "cortrix/catalog/schema_provider.h"         // kSchemaVersionMismatchAction (/reload)
 #include "cortrix/spc/spc_manager.h"                 // SPCManager (signature compat)
 #include "cortrix/upload/upload_handler.h"
 #include "cortrix/server/batch_submit_service.h"
@@ -579,6 +580,26 @@ void RegisterWatchAliasRoutes(httplib::Server& server,
                 const std::string ns_id = req.matches[1];
                 Status s = pool.ReloadNamespace(ns_id);
                 if (!s.ok()) {
+                    // store.db newer than this binary: permanent for this binary,
+                    // so hand the caller the versions and the way out.
+                    if (ResolvedErrorCode(s) == "CX_ERR_SCHEMA_VERSION_MISMATCH") {
+                        nlohmann::json data = nlohmann::json::object();
+                        const auto failure = pool.GetLoadFailure(ns_id);
+                        if (failure && failure->schema_mismatch) {
+                            const auto& m = *failure->schema_mismatch;
+                            data = nlohmann::json{
+                                {"feature_name", m.feature_name},
+                                {"expected_version", m.expected_version},
+                                {"current_version", m.current_version},
+                                {"action_required",
+                                 cortrix::catalog::kSchemaVersionMismatchAction}};
+                        }
+                        WriteJsonErrorWithData(res, s, data, rctx.request_id);
+                        // This code is a 422; the coarse kInvalidArgument Status it
+                        // rides on would map to 400, so set it explicitly.
+                        res.status = 422;
+                        return;
+                    }
                     WriteJsonError(res, s, rctx.request_id);
                     return;
                 }

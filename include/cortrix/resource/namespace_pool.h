@@ -4,8 +4,10 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -13,6 +15,7 @@
 
 #include "cortrix/catalog/i_ns_router.h"
 #include "cortrix/catalog/i_unit_router.h"
+#include "cortrix/catalog/schema_provider.h"
 #include "cortrix/common/result.h"
 #include "cortrix/common/status.h"
 #include "cortrix/resource/f05_config.h"
@@ -55,12 +58,29 @@ struct RejectionEvent {
     size_t estimated_size = 0;
 };
 
+/// Why one namespace is not loaded. Recorded by the pool when StartupLoadAll or
+/// ReloadNamespace fails for it, and dropped when a later ReloadNamespace or
+/// AdmitCreate loads it, or when EvictForDelete removes it.
+struct NamespaceLoadFailure {
+    std::string namespace_id;
+    /// Leading CX_ERR_* token of the failure Status: CX_ERR_NS_LOAD_FAILED, or
+    /// CX_ERR_SCHEMA_VERSION_MISMATCH when the namespace's store.db was written
+    /// by a newer binary than this one.
+    std::string code;
+    /// The failure Status message.
+    std::string detail;
+    /// Set only for CX_ERR_SCHEMA_VERSION_MISMATCH.
+    std::optional<cortrix::catalog::SchemaVersionMismatchInfo> schema_mismatch;
+};
+
 /// Outcome of StartupLoadAll (F05 §6, S2). total = loaded + failed.
 struct StartupReport {
     size_t total_namespaces = 0;
     size_t loaded_successfully = 0;
     size_t failed = 0;
     std::vector<std::string> failed_namespaces;
+    /// One record per entry of failed_namespaces, in the same order.
+    std::vector<NamespaceLoadFailure> failures;
     int64_t total_duration_ms = 0;
 };
 
@@ -69,6 +89,8 @@ struct ExplainState {
     std::vector<std::string> active_namespaces;
     size_t memory_estimate_bytes = 0;
     std::vector<std::string> startup_failed_namespaces;
+    /// Recorded load failures (startup and reload), ordered by namespace_id.
+    std::vector<NamespaceLoadFailure> failures;
     std::vector<RejectionEvent> recent_rejections;  ///< most recent N=50
 };
 
@@ -138,7 +160,10 @@ public:
     virtual Result<StartupReport> StartupLoadAll() = 0;
 
     /// Admin retry of a NS that failed to load (post-startup, §8.3.3). Status
-    /// error: CX_ERR_NS_LOAD_FAILED if it still cannot be loaded.
+    /// error: CX_ERR_NS_LOAD_FAILED if it still cannot be loaded, or
+    /// CX_ERR_SCHEMA_VERSION_MISMATCH when its store.db records a schema version
+    /// newer than this binary supports (not retryable with this binary; the
+    /// values are available from GetLoadFailure).
     virtual Status ReloadNamespace(const std::string& namespace_id) = 0;
 
     // —— Unload path ——
@@ -156,6 +181,14 @@ public:
     // —— State queries ——
     virtual PoolStats GetPoolStats() const = 0;
     virtual ExplainState GetExplainState() const = 0;
+
+    /// The recorded reason `namespace_id` is not loaded, if its last startup
+    /// load or reload failed. Default: no record (keeps test doubles source
+    /// compatible).
+    virtual std::optional<NamespaceLoadFailure> GetLoadFailure(
+        const std::string& /*namespace_id*/) const {
+        return std::nullopt;
+    }
 };
 
 // ── DefaultNamespacePool (F05 §3.3) ──────────────────────────────────────────
@@ -219,6 +252,8 @@ public:
     Status EvictForDelete(const std::string& namespace_id) override;
     PoolStats GetPoolStats() const override;
     ExplainState GetExplainState() const override;
+    std::optional<NamespaceLoadFailure> GetLoadFailure(
+        const std::string& namespace_id) const override;
 
 private:
     // Sum of every resident bundle's memory estimate. Caller holds pool_mutex_.
@@ -237,14 +272,27 @@ private:
     // Load one NS's resources into a bundle (no pool insert). Used by AdmitCreate,
     // ReloadNamespace, and StartupLoadAll. Returns the built bundle or a
     // CX_ERR_NS_LOAD_FAILED Status. Does not take pool_mutex_.
-    Result<NamespaceResourceBundle> LoadOneNamespaceInner(const std::string& ns_id);
+    // A store.db newer than this binary is the one failure that is not wrapped:
+    // the migrator's CX_ERR_SCHEMA_VERSION_MISMATCH Status is returned as is and,
+    // when `mismatch` is non-null, its values are written there.
+    Result<NamespaceResourceBundle> LoadOneNamespaceInner(
+        const std::string& ns_id,
+        std::optional<cortrix::catalog::SchemaVersionMismatchInfo>* mismatch = nullptr);
 
     // Timeout-guarded wrapper around LoadOneNamespaceInner (§6.3 C1 fix). Runs the
     // inner load on a std::async task and waits up to load_timeout_ms_per_ns; a
     // timeout is reported as CX_ERR_NS_LOAD_FAILED without force-killing the
     // future (avoids partial-state corruption — the orphaned task finishes in the
     // background; this NS is simply not admitted and can be ReloadNamespace'd).
-    Result<NamespaceResourceBundle> LoadOneNamespace(const std::string& ns_id);
+    Result<NamespaceResourceBundle> LoadOneNamespace(
+        const std::string& ns_id,
+        std::optional<cortrix::catalog::SchemaVersionMismatchInfo>* mismatch = nullptr);
+
+    // Record why `namespace_id` failed to load and emit F05_POOL_NS_LOAD_FAILED.
+    // Takes pool_mutex_ exclusively; returns the stored record.
+    NamespaceLoadFailure RecordLoadFailure(
+        const std::string& namespace_id, const Status& status,
+        const std::optional<cortrix::catalog::SchemaVersionMismatchInfo>& mismatch);
 
     mutable std::shared_mutex pool_mutex_;
     // Node-stable so the &slot.bundle pointer Acquire returns survives rehash; the
@@ -274,6 +322,9 @@ private:
 
     // Startup-failed NS list (C-class explain), guarded by pool_mutex_.
     std::vector<std::string> startup_failed_namespaces_;
+
+    // Why each not-loaded NS failed (startup or reload), guarded by pool_mutex_.
+    std::map<std::string, NamespaceLoadFailure> load_failures_;
 };
 
 }  // namespace cortrix::resource

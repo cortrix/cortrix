@@ -18,14 +18,17 @@
 #endif
 
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "cortrix/catalog/batch_result.h"
 #include "cortrix/catalog/catalog_types.h"
 #include "cortrix/catalog/i_ns_router.h"
 #include "cortrix/catalog/i_unit_router.h"
+#include "cortrix/catalog/schema_provider.h"
 #include "cortrix/common/result.h"
 #include "cortrix/common/status.h"
 #include "cortrix/resource/f05_config.h"
+#include "cortrix/store/f09_schema_provider.h"
 #include "cortrix/resource/namespace_facade.h"
 #include "cortrix/resource/namespace_pool.h"
 #include "cortrix/resource/namespace_resource_bundle.h"
@@ -1031,6 +1034,241 @@ TEST_F(NamespacePoolTest, FacadeMemoryInitFailureSurfacesInternal) {
     // build) so the dtor still Releases the bundle; a failed window build
     // leaves the facade acquired-but-unusable by design.
     EXPECT_TRUE(facade.acquired());
+}
+
+// --- Downgrade guard: a store.db newer than this binary fails only its NS ---
+
+// Overwrite the schema_version row of `feature` in <data_root>/<unit_id>/store.db,
+// the way a newer (or, lowering it back, the current) binary would leave it.
+void SetStoreSchemaVersion(const std::filesystem::path& data_root,
+                           const std::string& unit_id, const std::string& feature,
+                           int version) {
+    const std::string path = (data_root / unit_id / "store.db").string();
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    const std::string sql = "UPDATE schema_version SET version = " +
+                            std::to_string(version) + " WHERE feature = '" + feature + "'";
+    char* err = nullptr;
+    const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &err);
+    const std::string msg = err ? err : "";
+    sqlite3_free(err);
+    const int changed = sqlite3_changes(db);
+    sqlite3_close(db);
+    ASSERT_EQ(rc, SQLITE_OK) << msg;
+    ASSERT_EQ(changed, 1) << "no schema_version row for " << feature;
+}
+
+// The version recorded for `feature` in that store.db, or -1 when unreadable.
+int ReadStoreSchemaVersion(const std::filesystem::path& data_root,
+                           const std::string& unit_id, const std::string& feature) {
+    const std::string path = (data_root / unit_id / "store.db").string();
+    sqlite3* db = nullptr;
+    int version = -1;
+    if (sqlite3_open(path.c_str(), &db) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 5000);
+        const std::string sql =
+            "SELECT version FROM schema_version WHERE feature = '" + feature + "'";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(stmt) == SQLITE_ROW) version = sqlite3_column_int(stmt, 0);
+            sqlite3_finalize(stmt);
+        }
+    }
+    sqlite3_close(db);
+    return version;
+}
+
+class NamespacePoolDowngradeGuardTest : public NamespacePoolTest {
+protected:
+    static constexpr const char* kFeature = "F09";  // per-Unit framework provider
+    // Read from the provider so the cases follow its version when it moves.
+    const int kSupported = cortrix::store::F09SchemaProvider().CurrentVersion();
+    const int kNewer = kSupported + 6;
+
+    // Create both namespaces' store.db with the current schema, then mark the
+    // "newer" one as written by a later binary.
+    void SeedOneNormalOneNewer() {
+        MakeUnitDir("ok-u");
+        MakeUnitDir("newer-u");
+        {
+            auto seed = MakePool();
+            ASSERT_TRUE(seed->AdmitCreate("ok", 100).ok());
+            ASSERT_TRUE(seed->AdmitCreate("newer", 100).ok());
+        }
+        SetStoreSchemaVersion(tmp_root_, "newer-u", kFeature, kNewer);
+        StubListNamespaces({"ok", "newer"});
+    }
+
+    void ExpectMismatchRecord(const NamespaceLoadFailure& f) {
+        EXPECT_EQ(f.namespace_id, "newer");
+        EXPECT_EQ(f.code, "CX_ERR_SCHEMA_VERSION_MISMATCH");
+        EXPECT_EQ(f.detail.rfind("CX_ERR_SCHEMA_VERSION_MISMATCH: ", 0), 0u) << f.detail;
+        ASSERT_TRUE(f.schema_mismatch.has_value());
+        EXPECT_EQ(f.schema_mismatch->feature_name, kFeature);
+        EXPECT_EQ(f.schema_mismatch->expected_version, kSupported);
+        EXPECT_EQ(f.schema_mismatch->current_version, kNewer);
+    }
+
+    void RunStartupCase(int load_timeout_ms) {
+        config_.load_timeout_ms_per_ns = load_timeout_ms;
+        SeedOneNormalOneNewer();
+        auto pool = MakePool();
+
+        auto rep = pool->StartupLoadAll();
+        ASSERT_TRUE(rep.ok()) << rep.status().message();
+        EXPECT_EQ(rep.value().total_namespaces, 2u);
+        EXPECT_EQ(rep.value().loaded_successfully, 1u);
+        EXPECT_EQ(rep.value().failed, 1u);
+        ASSERT_EQ(rep.value().failed_namespaces.size(), 1u);
+        EXPECT_EQ(rep.value().failed_namespaces[0], "newer");
+        ASSERT_EQ(rep.value().failures.size(), 1u);
+        ExpectMismatchRecord(rep.value().failures[0]);
+
+        // Only the newer namespace is refused; the other one serves normally.
+        EXPECT_TRUE(pool->Acquire("ok").ok());
+        pool->Release("ok");
+        auto acq = pool->Acquire("newer");
+        ASSERT_FALSE(acq.ok());
+        EXPECT_NE(acq.status().message().find("CX_ERR_NS_NOT_FOUND"), std::string::npos);
+
+        auto recorded = pool->GetLoadFailure("newer");
+        ASSERT_TRUE(recorded.has_value());
+        ExpectMismatchRecord(*recorded);
+        EXPECT_FALSE(pool->GetLoadFailure("ok").has_value());
+
+        const ExplainState ex = pool->GetExplainState();
+        ASSERT_EQ(ex.failures.size(), 1u);
+        ExpectMismatchRecord(ex.failures[0]);
+        ASSERT_EQ(ex.startup_failed_namespaces.size(), 1u);
+        EXPECT_EQ(ex.startup_failed_namespaces[0], "newer");
+    }
+};
+
+TEST_F(NamespacePoolDowngradeGuardTest, StartupFailsOnlyTheNewerNamespace) {
+    RunStartupCase(/*load_timeout_ms=*/5000);
+}
+
+TEST_F(NamespacePoolDowngradeGuardTest, StartupFailsOnlyTheNewerNamespaceNoTimeout) {
+    RunStartupCase(/*load_timeout_ms=*/0);
+}
+
+TEST_F(NamespacePoolDowngradeGuardTest, ReloadKeepsFailingUntilTheVersionIsSupported) {
+    config_.load_timeout_ms_per_ns = 5000;
+    SeedOneNormalOneNewer();
+    auto pool = MakePool();
+    ASSERT_TRUE(pool->StartupLoadAll().ok());
+
+    // Still newer: the mismatch is returned as is, not wrapped as a load failure.
+    Status s = pool->ReloadNamespace("newer");
+    ASSERT_FALSE(s.ok());
+    EXPECT_EQ(s.message().rfind("CX_ERR_SCHEMA_VERSION_MISMATCH: ", 0), 0u) << s.message();
+    EXPECT_EQ(s.message().find("CX_ERR_NS_LOAD_FAILED"), std::string::npos) << s.message();
+    EXPECT_EQ(s.code(), StatusCode::kInvalidArgument);
+    EXPECT_NE(s.message().find(cortrix::catalog::kSchemaVersionMismatchAction),
+              std::string::npos)
+        << s.message();
+    auto recorded = pool->GetLoadFailure("newer");
+    ASSERT_TRUE(recorded.has_value());
+    ExpectMismatchRecord(*recorded);
+    EXPECT_FALSE(pool->Acquire("newer").ok());
+
+    // The refused store.db was left untouched by the failed attempts.
+    EXPECT_EQ(ReadStoreSchemaVersion(tmp_root_, "newer-u", kFeature), kNewer);
+
+    // Back at a supported version: reload succeeds and the record is dropped.
+    SetStoreSchemaVersion(tmp_root_, "newer-u", kFeature, kSupported);
+    Status reloaded = pool->ReloadNamespace("newer");
+    ASSERT_TRUE(reloaded.ok()) << reloaded.message();
+    EXPECT_TRUE(pool->Acquire("newer").ok());
+    pool->Release("newer");
+    EXPECT_FALSE(pool->GetLoadFailure("newer").has_value());
+    const ExplainState ex = pool->GetExplainState();
+    EXPECT_TRUE(ex.failures.empty());
+    EXPECT_TRUE(ex.startup_failed_namespaces.empty());
+}
+
+TEST_F(NamespacePoolDowngradeGuardTest, OtherLoadFailuresStillRecordLoadFailed) {
+    config_.load_timeout_ms_per_ns = 5000;
+    MakeUnitDir("ok-u");
+    MakeUnitDir("bad-u");
+    StubListNamespaces({"ok", "bad"});
+    auto pool = MakePoolWithLoad(std::chrono::milliseconds(0), /*fail_units=*/{"bad-u"});
+
+    auto rep = pool->StartupLoadAll();
+    ASSERT_TRUE(rep.ok());
+    ASSERT_EQ(rep.value().failures.size(), 1u);
+    const NamespaceLoadFailure& f = rep.value().failures[0];
+    EXPECT_EQ(f.namespace_id, "bad");
+    EXPECT_EQ(f.code, "CX_ERR_NS_LOAD_FAILED");
+    EXPECT_NE(f.detail.find("open_index"), std::string::npos) << f.detail;
+    EXPECT_FALSE(f.schema_mismatch.has_value());
+
+    // A failed reload refreshes the record with the same generic code.
+    Status s = pool->ReloadNamespace("bad");
+    ASSERT_FALSE(s.ok());
+    EXPECT_NE(s.message().find("CX_ERR_NS_LOAD_FAILED"), std::string::npos);
+    auto recorded = pool->GetLoadFailure("bad");
+    ASSERT_TRUE(recorded.has_value());
+    EXPECT_EQ(recorded->code, "CX_ERR_NS_LOAD_FAILED");
+    EXPECT_FALSE(recorded->schema_mismatch.has_value());
+    EXPECT_FALSE(pool->GetLoadFailure("never-seen").has_value());
+}
+
+TEST_F(NamespacePoolDowngradeGuardTest, DeletingTheNamespaceDropsItsRecord) {
+    config_.load_timeout_ms_per_ns = 5000;
+    SeedOneNormalOneNewer();
+    auto pool = MakePool();
+    ASSERT_TRUE(pool->StartupLoadAll().ok());
+    ASSERT_TRUE(pool->GetLoadFailure("newer").has_value());
+
+    // The refused namespace never had a slot; evicting it still drops the record.
+    ASSERT_TRUE(pool->EvictForDelete("newer").ok());
+    EXPECT_FALSE(pool->GetLoadFailure("newer").has_value());
+    EXPECT_TRUE(pool->GetExplainState().failures.empty());
+}
+
+TEST_F(NamespacePoolDowngradeGuardTest, AdmittingTheNamespaceDropsItsRecord) {
+    config_.load_timeout_ms_per_ns = 5000;
+    SeedOneNormalOneNewer();
+    auto pool = MakePool();
+    ASSERT_TRUE(pool->StartupLoadAll().ok());
+    ASSERT_TRUE(pool->GetLoadFailure("newer").has_value());
+
+    // While the store is still newer, an admit is refused with the same code and
+    // the record stays.
+    Status refused = pool->AdmitCreate("newer", 100);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.message().rfind("CX_ERR_SCHEMA_VERSION_MISMATCH: ", 0), 0u)
+        << refused.message();
+    EXPECT_TRUE(pool->GetLoadFailure("newer").has_value());
+
+    SetStoreSchemaVersion(tmp_root_, "newer-u", kFeature, kSupported);
+    Status admitted = pool->AdmitCreate("newer", 100);
+    ASSERT_TRUE(admitted.ok()) << admitted.message();
+    EXPECT_FALSE(pool->GetLoadFailure("newer").has_value());
+}
+
+// The interface default keeps existing INamespacePool test doubles compiling
+// and reports "no record".
+TEST(NamespacePoolInterfaceTest, GetLoadFailureDefaultsToNoRecord) {
+    class MinimalPool : public INamespacePool {
+    public:
+        Status AdmitCreate(const std::string&, size_t) override { return Status::Ok(); }
+        Result<NamespaceResourceBundle*> Acquire(const std::string&) override {
+            return Status::NotFound("none");
+        }
+        void Release(const std::string&) override {}
+        Result<StartupReport> StartupLoadAll() override {
+            return Result<StartupReport>(StartupReport{});
+        }
+        Status ReloadNamespace(const std::string&) override { return Status::Ok(); }
+        Status EvictForDelete(const std::string&) override { return Status::Ok(); }
+        PoolStats GetPoolStats() const override { return PoolStats{}; }
+        ExplainState GetExplainState() const override { return ExplainState{}; }
+    };
+    MinimalPool pool;
+    EXPECT_FALSE(pool.GetLoadFailure("any").has_value());
 }
 
 }  // namespace
