@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "cortrix/catalog/catalog_error.h"
+
 namespace cortrix::catalog {
 
 namespace {
@@ -60,12 +62,31 @@ int SchemaMigrator::CurrentVersion(sqlite3* db, const std::string& feature) cons
 }
 
 Status SchemaMigrator::RunProviders(sqlite3* db) {
+    last_version_mismatch_.reset();
+
     // The version table lives outside the migration transaction so it survives a
     // rollback (the bookkeeping table must persist even when a batch aborts).
     Status st = Exec(db,
                      "CREATE TABLE IF NOT EXISTS schema_version ("
                      "feature TEXT PRIMARY KEY, version INTEGER NOT NULL)");
     if (!st.ok()) return st;
+
+    // Downgrade guard. Check every provider before BEGIN so a database that is
+    // newer than this binary for any feature is left completely untouched, even
+    // when another feature has an outstanding upgrade.
+    for (ISchemaProvider* provider : providers_) {
+        const std::string feature = provider->FeatureName();
+        const int stored = CurrentVersion(db, feature);
+        const int supported = provider->CurrentVersion();
+        if (stored <= supported) continue;
+
+        last_version_mismatch_ = SchemaVersionMismatchInfo{feature, supported, stored};
+        return CatalogStatus(
+            CatalogErrorCode::kSchemaVersionMismatch,
+            "feature '" + feature + "' is at schema version " + std::to_string(stored) +
+                " in the data, but this binary supports up to version " +
+                std::to_string(supported) + ". " + kSchemaVersionMismatchAction);
+    }
 
     st = Exec(db, "BEGIN");
     if (!st.ok()) return st;
