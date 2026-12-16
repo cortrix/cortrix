@@ -16,7 +16,8 @@ namespace cortrix::query {
 /// downstream: it converts the ResultItems to RankedChunks, runs
 /// EvaluateAndUpdateContext, then applies the verdict:
 ///   - correct  (≥ threshold_correct): keep the reranker top-K as-is.
-///   - ambiguous: keep the top-N/2 by rerank_score (fine-grained filter, §6.3).
+///   - ambiguous: keep the first ceil(N/2) results in the existing cross-NS gather
+///     order.
 ///   - incorrect (< threshold_incorrect): Phase 1 keeps the degraded top-K (OBS
 ///     counter already recorded by the evaluator); no Web fallback in Phase 1.
 /// The resolved verdict is exposed via qctx.crag_verdict for the caller to surface
@@ -28,8 +29,10 @@ public:
 
     /// Evaluate `resp` for `qctx.query` and apply the §6.3 verdict action in place.
     /// No-op when qctx.enable_crag is false, ShouldSkipF37(qctx) (simple/chat), or
-    /// the evaluator is null. Writes qctx.crag_verdict / crag_score /
-    /// ambiguous_action_taken. Never throws.
+    /// the evaluator is null. When the request turns reranking off, sets
+    /// qctx.crag_verdict to "not_evaluated" and leaves the results untouched, since
+    /// there are no reranker scores to judge. Otherwise writes qctx.crag_verdict /
+    /// crag_score / ambiguous_action_taken. Never throws.
     void Apply(CrossNsResponse& resp, QueryContext& qctx);
 
 private:
