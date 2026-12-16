@@ -119,6 +119,110 @@ TEST_F(LiveExecutorTest, CandidateKCtorClampsMultiplierAndMax) {
     EXPECT_EQ(exec->CandidateK(1, 1.0f), 1);   // 1*1=1
 }
 
+// --- A namespace the pool cannot hand out: missing vs not loaded ---------------
+//
+// The pool refuses a namespace that was never created and one that exists but did
+// not load in the same way, so the per-namespace row depends on the optional
+// existence check. Every granularity reaches the same Acquire-failure row: chunk
+// and doc each acquire, and auto/both run both of those paths.
+
+const char* const kAllGranularities[] = {"chunk", "doc", "auto", "both"};
+
+QueryContext AcquireFailureCtx(const std::string& granularity) {
+    QueryContext ctx;
+    ctx.query = "anything";
+    ctx.top_k = 3;
+    ctx.rerank = false;  // this fixture has no reranker; get past that gate
+    ctx.granularity = granularity;
+    return ctx;
+}
+
+// No check installed (auth enabled): the row is unchanged.
+TEST_F(LiveExecutorTest, AcquireFailureWithoutCheckStaysIndexCorrupt) {
+    auto exec = MakeExec(/*multiplier=*/3, /*max=*/50);
+    for (const char* g : kAllGranularities) {
+        auto r = exec->ExecuteForNamespace(AcquireFailureCtx(g), "nope");
+        EXPECT_EQ(r.namespace_id, "nope") << g;
+        EXPECT_EQ(r.error_code, "CX_ERR_INDEX_CORRUPT") << g;
+        EXPECT_EQ(r.error_category, "permanent") << g;
+        EXPECT_FALSE(r.retryable) << g;
+        EXPECT_EQ(r.structured_data, (nlohmann::json{{"index_state", "unavailable"}})) << g;
+        EXPECT_TRUE(r.chunks.empty()) << g;
+    }
+}
+
+// The check says the namespace does not exist: CX_ERR_NS_NOT_FOUND, and the check
+// is asked about exactly the namespace that failed.
+TEST_F(LiveExecutorTest, AcquireFailureOfAbsentNamespaceIsNsNotFound) {
+    auto exec = MakeExec(/*multiplier=*/3, /*max=*/50);
+    std::vector<std::string> asked;
+    exec->set_namespace_exists_check([&asked](const std::string& ns) {
+        asked.push_back(ns);
+        return false;
+    });
+    for (const char* g : kAllGranularities) {
+        asked.clear();
+        auto r = exec->ExecuteForNamespace(AcquireFailureCtx(g), "nope");
+        EXPECT_EQ(r.namespace_id, "nope") << g;
+        EXPECT_EQ(r.error_code, "CX_ERR_NS_NOT_FOUND") << g;
+        EXPECT_EQ(r.error_category, "permanent") << g;
+        EXPECT_FALSE(r.retryable) << g;
+        EXPECT_EQ(r.retry_after_ms, 0) << g;
+        // No index_state: nothing is wrong with an index. The required "namespace"
+        // key is added when the row is serialized, as for every other row.
+        EXPECT_EQ(r.structured_data, nlohmann::json::object()) << g;
+        EXPECT_TRUE(r.chunks.empty()) << g;
+        ASSERT_FALSE(asked.empty()) << g;
+        for (const std::string& ns : asked) EXPECT_EQ(ns, "nope") << g;
+    }
+}
+
+// The check says the namespace exists (in the catalog, but not loaded in the
+// pool): the row stays CX_ERR_INDEX_CORRUPT / unavailable.
+TEST_F(LiveExecutorTest, AcquireFailureOfPresentNamespaceStaysIndexCorrupt) {
+    auto exec = MakeExec(/*multiplier=*/3, /*max=*/50);
+    exec->set_namespace_exists_check([](const std::string& ns) { return ns == "broken"; });
+    for (const char* g : kAllGranularities) {
+        auto r = exec->ExecuteForNamespace(AcquireFailureCtx(g), "broken");
+        EXPECT_EQ(r.namespace_id, "broken") << g;
+        EXPECT_EQ(r.error_code, "CX_ERR_INDEX_CORRUPT") << g;
+        EXPECT_EQ(r.error_category, "permanent") << g;
+        EXPECT_FALSE(r.retryable) << g;
+        EXPECT_EQ(r.structured_data, (nlohmann::json{{"index_state", "unavailable"}})) << g;
+    }
+}
+
+// The check costs nothing on the success path: a namespace the pool hands out
+// never reaches it.
+TEST_F(LiveExecutorTest, ExistenceCheckIsNotConsultedWhenAcquireSucceeds) {
+    ASSERT_TRUE(harness_->Admit("present").ok());
+    auto exec = MakeExec(/*multiplier=*/3, /*max=*/50);
+    int calls = 0;
+    exec->set_namespace_exists_check([&calls](const std::string&) {
+        ++calls;
+        return false;
+    });
+    QueryContext ctx = AcquireFailureCtx("chunk");
+    ctx.enable_vector = false;  // the fixture's embedder is never initialized
+    auto r = exec->ExecuteForNamespace(ctx, "present");
+    EXPECT_EQ(calls, 0);
+    EXPECT_NE(r.error_code, "CX_ERR_NS_NOT_FOUND");
+    // Acquire succeeded, so whatever came back is not the Acquire-failure row.
+    EXPECT_FALSE(r.structured_data.is_object() &&
+                 r.structured_data.value("index_state", std::string()) == "unavailable")
+        << r.structured_data.dump();
+}
+
+// Clearing the check restores the old row (Register does this with auth enabled).
+TEST_F(LiveExecutorTest, ClearedExistenceCheckRestoresIndexCorrupt) {
+    auto exec = MakeExec(/*multiplier=*/3, /*max=*/50);
+    exec->set_namespace_exists_check([](const std::string&) { return false; });
+    exec->set_namespace_exists_check(nullptr);
+    auto r = exec->ExecuteForNamespace(AcquireFailureCtx("chunk"), "nope");
+    EXPECT_EQ(r.error_code, "CX_ERR_INDEX_CORRUPT");
+    EXPECT_EQ(r.structured_data, (nlohmann::json{{"index_state", "unavailable"}}));
+}
+
 // --- FlattenMetadataIntoMap: depth-guard + edge branches ----------------------
 
 // At-limit metadata flattens normally; over-limit is SKIPPED whole (the DoS guard

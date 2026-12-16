@@ -69,6 +69,7 @@ def test_l1_status_mapping(api_base: str, status: int, exc: type) -> None:
         ("CX_ERR_STORE_NOT_FOUND", StoreNotFoundError),
         ("CX_ERR_STORE_DB_ERROR", StoreDbError),
         ("CX_ERR_NAMESPACE_NOT_FOUND", NamespaceNotFoundError),
+        ("CX_ERR_NS_NOT_FOUND", NamespaceNotFoundError),
     ],
 )
 @respx.mock
@@ -104,6 +105,28 @@ def test_404_namespace_path_hint(api_base: str) -> None:
     c = Cortrix(base_url="http://testserver:9090", max_retries=0)
     with pytest.raises(NamespaceNotFoundError):
         c._request("GET", "/namespaces/x")
+    c.close()
+
+
+@respx.mock
+def test_ns_not_found_code_maps_without_a_namespace_path(api_base: str) -> None:
+    # The code alone selects the class; the path hint is not needed.
+    respx.get(api_base + PROBE).mock(
+        return_value=httpx.Response(
+            404,
+            json=_err(
+                "CX_ERR_NS_NOT_FOUND",
+                retryable=False,
+                category="permanent",
+                structured_data={"namespace": "nope"},
+            ),
+        )
+    )
+    c = Cortrix(base_url="http://testserver:9090", max_retries=0)
+    with pytest.raises(NamespaceNotFoundError) as ei:
+        c._request("GET", PROBE)
+    assert ei.value.error_code == "CX_ERR_NS_NOT_FOUND"
+    assert isinstance(ei.value, NotFoundError)
     c.close()
 
 

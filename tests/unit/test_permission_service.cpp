@@ -205,5 +205,25 @@ TEST_F(PermissionServiceTest, BatchCheck_Multiple) {
     EXPECT_FALSE(res[2].can_write);
 }
 
+// NsIsLive: the namespaces GET /api/v1/namespaces lists. A soft-deleted row is
+// absent, like a name that was never created; visibility and owner do not matter.
+TEST_F(PermissionServiceTest, NsIsLive_LiveMissingAndSoftDeleted) {
+    EXPECT_TRUE(svc_->NsIsLive("ns1"));
+    EXPECT_TRUE(svc_->NsIsLive("ns-pub"));
+    EXPECT_FALSE(svc_->NsIsLive("ns-missing"));
+    EXPECT_FALSE(svc_->NsIsLive(""));
+
+    Exec("UPDATE namespaces SET status='deleted' WHERE ns_id='ns1'");
+    EXPECT_FALSE(svc_->NsIsLive("ns1"));
+    // The soft-deleted row is still there for the ACL paths, which see it as existing.
+    EXPECT_TRUE(svc_->CheckOwnerTenant("ns1", "t-owner"));
+    EXPECT_TRUE(svc_->NsIsLive("ns-pub"));
+}
+
+TEST(PermissionServiceNoDbTest, NsIsLiveWithoutCatalogIsFalse) {
+    PermissionService svc(nullptr);
+    EXPECT_FALSE(svc.NsIsLive("ns1"));
+}
+
 }  // namespace
 }  // namespace cortrix::tenant

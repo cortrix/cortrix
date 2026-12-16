@@ -61,7 +61,7 @@ Agents should not retry this error with a different or higher-permission key. Ca
 
 Treat a missing name as a wrong or missing namespace first: fix the name, or create it with `POST /api/v1/namespaces` if that is the intent and the key has admin permission. Only then consider access permissions.
 
-With auth disabled (the Quick Start's loopback default), this namespace authorization rule does not apply. A missing namespace on `GET /api/v1/namespaces/{name}` returns HTTP 404 with `error.code` set to `CX_ERR_NS_NOT_FOUND`. Cross-namespace queries instead report missing namespaces in `meta.namespaces_failed` in an HTTP 200 response, as shown in the [partial success example](../examples/partial-success/README.md).
+With auth disabled (the Quick Start's loopback default), this namespace authorization rule does not apply. A missing namespace on `GET /api/v1/namespaces/{name}` returns HTTP 404 with `error.code` set to `CX_ERR_NS_NOT_FOUND`. Cross-namespace queries instead answer HTTP 200 and list each missing namespace in `meta.namespaces_failed` with `error_code` set to `CX_ERR_NS_NOT_FOUND`, `category` set to `permanent`, and `retryable` set to `false`; a deleted namespace counts as missing. A namespace that exists but could not be loaded is listed there with `CX_ERR_INDEX_CORRUPT` instead. On `CX_ERR_NS_NOT_FOUND`, agents should check the name against `GET /api/v1/namespaces` rather than retry or repair an index. See the [partial success example](../examples/partial-success/README.md).
 
 ## API Compatibility Boundaries
 

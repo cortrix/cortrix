@@ -10,7 +10,7 @@
 #include "cortrix/agent_friendly/error.h"
 #include "cortrix/query/cross_ns_error.h"
 
-// S2.2 coverage: the 6 cross-NS error codes (F04 §3.1) — CX_ERR_ identity,
+// Coverage of the cross-NS error codes: CX_ERR_ identity,
 // category mapping, retryability, structured_data contract, and the GEN-Agent
 // 4-field boundary factory. F04's error responses are the project-level
 // Agent-friendly reference, so all 7 principles are asserted here.
@@ -19,7 +19,7 @@ namespace {
 
 using agent_friendly::ErrorCategory;
 
-// All 6 codes, in enum order. Explicit (not a loop over ints) so the test itself
+// All codes, in enum order. Explicit (not a loop over ints) so the test itself
 // documents the locked set and fails to compile if an enumerator is gone.
 const std::vector<CrossNsErrorCode>& AllCodes() {
     static const std::vector<CrossNsErrorCode> codes = {
@@ -29,13 +29,14 @@ const std::vector<CrossNsErrorCode>& AllCodes() {
         CrossNsErrorCode::kNsTimeout,
         CrossNsErrorCode::kIndexCorrupt,
         CrossNsErrorCode::kScatterTimeout,
+        CrossNsErrorCode::kNsNotFound,
     };
     return codes;
 }
 
-TEST(CrossNsErrorTest, SixCodesTotal) {
-    EXPECT_EQ(AllCodes().size(), 6u);
-    EXPECT_EQ(kCrossNsErrorCodeCount, 6);
+TEST(CrossNsErrorTest, SevenCodesTotal) {
+    EXPECT_EQ(AllCodes().size(), 7u);
+    EXPECT_EQ(kCrossNsErrorCodeCount, 7);
 }
 
 // Every code's CX_ERR_* string is unique and matches the P04 ErrorResponseV1
@@ -48,10 +49,10 @@ TEST(CrossNsErrorTest, EveryCodeHasUniqueWellFormedCxString) {
         EXPECT_TRUE(std::regex_match(cx, kPattern)) << "bad code string: " << cx;
         EXPECT_TRUE(seen.insert(cx).second) << "duplicate code string: " << cx;
     }
-    EXPECT_EQ(seen.size(), 6u);
+    EXPECT_EQ(seen.size(), 7u);
 }
 
-// The exact 6 CX_ERR_* strings (§3.1) — locks the contract values.
+// The exact CX_ERR_* strings — locks the contract values.
 TEST(CrossNsErrorTest, ExactCodeStrings) {
     EXPECT_STREQ(CrossNsErrorCodeString(CrossNsErrorCode::kAuthInvalidCredentials),
                  "CX_ERR_AUTH_INVALID_CREDENTIALS");
@@ -63,6 +64,8 @@ TEST(CrossNsErrorTest, ExactCodeStrings) {
     EXPECT_STREQ(CrossNsErrorCodeString(CrossNsErrorCode::kIndexCorrupt), "CX_ERR_INDEX_CORRUPT");
     EXPECT_STREQ(CrossNsErrorCodeString(CrossNsErrorCode::kScatterTimeout),
                  "CX_ERR_SCATTER_TIMEOUT");
+    // The same token the single-namespace routes return with HTTP 404.
+    EXPECT_STREQ(CrossNsErrorCodeString(CrossNsErrorCode::kNsNotFound), "CX_ERR_NS_NOT_FOUND");
 }
 
 // §3.1 / §3.2 decision matrix: category + retryability + http status per code.
@@ -80,6 +83,7 @@ TEST(CrossNsErrorTest, CategoryRetryabilityHttpMatrix) {
         {CrossNsErrorCode::kNsTimeout,              ErrorCategory::kTimeout,   true,  200},
         {CrossNsErrorCode::kIndexCorrupt,           ErrorCategory::kPermanent, false, 200},
         {CrossNsErrorCode::kScatterTimeout,         ErrorCategory::kTimeout,   true,  200},
+        {CrossNsErrorCode::kNsNotFound,             ErrorCategory::kPermanent, false, 200},
     };
     for (const auto& r : rows) {
         const CrossNsErrorInfo& info = GetCrossNsErrorInfo(r.code);
@@ -155,6 +159,8 @@ TEST(CrossNsErrorTest, RequiredStructuredDataKeys) {
               (std::vector<std::string>{"namespace"}));
     EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kIndexCorrupt),
               (std::vector<std::string>{"namespace", "index_state"}));
+    EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsNotFound),
+              (std::vector<std::string>{"namespace"}));
 }
 
 // HasRequiredStructuredData rejects a body missing a required key.

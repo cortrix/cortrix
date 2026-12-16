@@ -73,6 +73,11 @@ public:
     /// unauthorize it. Set from CrossNsQueryWiring::Register(auth.enabled()).
     void set_auth_enabled(bool enabled) { auth_enabled_ = enabled; }
 
+    /// True iff the catalog lists the namespace (a row that is not soft-deleted).
+    /// Backs the executor's existence check with auth disabled; the catalog handle
+    /// is the one the auth-enabled CanRead path already uses from request threads.
+    bool NamespaceIsLive(const std::string& ns) { return svc_.NsIsLive(ns); }
+
     BatchCheckResult BatchCheck(const std::string& user_id,
                                 const std::string& tenant_id,
                                 const std::string& /*role*/,
@@ -878,6 +883,19 @@ void CrossNsQueryWiring::Register(httplib::Server& svr, ApiKeyAuth& auth) {
     // R1: propagate the deployment auth posture into the F04 permission adapter
     // (CE no-auth single tenant must not be unauthorized by the empty ns_acl).
     impl_->perm_adapter.set_auth_enabled(auth.enabled());
+    // With auth disabled every caller may list and read every namespace, so a
+    // namespace the pool cannot hand out is checked against the catalog: one that
+    // does not exist (or was deleted) is reported as CX_ERR_NS_NOT_FOUND, one that
+    // exists but did not load stays CX_ERR_INDEX_CORRUPT. With auth enabled the
+    // check stays unset: authorization rejects every namespace the caller cannot
+    // read, missing ones included, before the executor runs.
+    if (auth.enabled()) {
+        impl_->executor.set_namespace_exists_check(nullptr);
+    } else {
+        TenantPermissionAdapter* perm = &impl_->perm_adapter;
+        impl_->executor.set_namespace_exists_check(
+            [perm](const std::string& ns) { return perm->NamespaceIsLive(ns); });
+    }
     CrossNsQueryHandler* handler = &impl_->handler;
     QueryComplexityClassifier* classifier = &impl_->classifier;
     RagFusionStage* rag_stage = &impl_->rag_stage;

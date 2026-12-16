@@ -45,6 +45,12 @@ public:
     /// True iff namespaces.owner_tenant_id (F12 column `tenant_id`) == tenant_id.
     bool CheckOwnerTenant(const NsId& ns_id, const TenantId& tenant_id);
 
+    /// True iff the namespaces row exists and is not soft-deleted (status !=
+    /// 'deleted'), i.e. the namespace is one GET /api/v1/namespaces lists. Lets a
+    /// caller tell a namespace that does not exist from one that exists but could
+    /// not be loaded. Unlike the private NsExists, a deleted row counts as absent.
+    bool NsIsLive(const NsId& ns_id);
+
     /// ACL grantee role for (ns, tenant[, user]). A user-level grant wins over a
     /// tenant-level grant; falls back to the tenant-level row when no user row
     /// exists. nullopt when neither is present. `user_id` empty queries the

@@ -116,7 +116,13 @@ class TimeoutError(CortrixError):
 
 # --- Namespace (1) ---
 class NamespaceNotFoundError(NotFoundError):
-    """404 — CX_ERR_NAMESPACE_NOT_FOUND — namespace does not exist."""
+    """404 — CX_ERR_NAMESPACE_NOT_FOUND / CX_ERR_NS_NOT_FOUND — namespace does not exist.
+
+    Single-namespace routes such as ``GET /api/v1/namespaces/{name}`` return
+    ``CX_ERR_NS_NOT_FOUND``. With auth disabled, a cross-namespace query reports
+    the same code per namespace in ``meta.namespaces_failed`` of an HTTP 200
+    response instead of raising.
+    """
 
 
 # --- Auth (11 — V3 decision 14, P08 CX_ERR_AUTH_*) ---
@@ -218,6 +224,7 @@ class CsrfMismatchError(ForbiddenError):
 CODE_EXCEPTION_MAP: dict[str, type[CortrixError]] = {
     # Namespace
     "CX_ERR_NAMESPACE_NOT_FOUND": NamespaceNotFoundError,
+    "CX_ERR_NS_NOT_FOUND": NamespaceNotFoundError,
     # Auth (11)
     "CX_ERR_AUTH_EMAIL_ALREADY_EXISTS": AuthEmailAlreadyExistsError,
     "CX_ERR_AUTH_INVALID_CREDENTIALS": AuthInvalidCredentialsError,

@@ -8,8 +8,8 @@
 #include "cortrix/agent_friendly/error.h"
 #include "cortrix/query/cross_ns_error.h"
 
-// Exhaustive parameterized error-registry sweep for F04 cross-NS query (§3.1, 6
-// codes). The query namespace overloads RequiredStructuredDataKeys /
+// Exhaustive parameterized error-registry sweep for the cross-NS query error
+// codes. The query namespace overloads RequiredStructuredDataKeys /
 // HasRequiredStructuredData per enum; this TU only sees the CrossNs overloads.
 namespace cortrix::query {
 namespace {
@@ -23,6 +23,7 @@ const CrossNsErrorCode kAll[] = {
     CrossNsErrorCode::kNsTimeout,
     CrossNsErrorCode::kIndexCorrupt,
     CrossNsErrorCode::kScatterTimeout,
+    CrossNsErrorCode::kNsNotFound,
 };
 
 bool IsValidCategory(ErrorCategory c) {
@@ -113,7 +114,7 @@ TEST_P(CrossNsErrorMatrix, StatusBridge) {
 }
 
 TEST(CrossNsErrorMatrixAggregate, CountAndUniqueCodes) {
-    EXPECT_EQ(kCrossNsErrorCodeCount, 6);
+    EXPECT_EQ(kCrossNsErrorCodeCount, 7);
     EXPECT_EQ(std::size(kAll), static_cast<size_t>(kCrossNsErrorCodeCount));
     std::set<std::string> seen;
     for (CrossNsErrorCode c : kAll) {
@@ -129,6 +130,29 @@ TEST(CrossNsErrorMatrixAggregate, NsUnauthorizedConvenienceBuilder) {
     EXPECT_TRUE(
         HasRequiredStructuredData(CrossNsErrorCode::kNsUnauthorized, *err.structured_data));
     EXPECT_EQ((*err.structured_data)["unauthorized_namespaces"].size(), 2u);
+}
+
+// The per-namespace "does not exist" row (auth disabled only). Permanent and not
+// retryable: retrying the same name cannot succeed, the Agent fixes the name or
+// creates the namespace. HTTP 200 because it lives in meta.namespaces_failed[] of
+// an otherwise answered query; the token is the one single-namespace routes return
+// with 404, so one client mapping covers both.
+TEST(CrossNsErrorMatrixAggregate, NsNotFoundRowValuesAndRequiredKeys) {
+    const CrossNsErrorInfo& info = GetCrossNsErrorInfo(CrossNsErrorCode::kNsNotFound);
+    EXPECT_STREQ(info.cx_code, "CX_ERR_NS_NOT_FOUND");
+    EXPECT_EQ(info.category, ErrorCategory::kPermanent);
+    EXPECT_FALSE(info.retryable);
+    EXPECT_FALSE(info.retry_after_ms.has_value());
+    EXPECT_EQ(info.http_status, 200);
+    EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsNotFound),
+              (std::vector<std::string>{"namespace"}));
+    EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound,
+                                          nlohmann::json{{"namespace", "nope"}}));
+    EXPECT_FALSE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound,
+                                           nlohmann::json::object()));
+    EXPECT_EQ(CrossNsErrorToStatusCode(CrossNsErrorCode::kNsNotFound), StatusCode::kNotFound);
+    // Distinct from the row it replaces for missing namespaces.
+    EXPECT_STRNE(info.cx_code, CrossNsErrorCodeString(CrossNsErrorCode::kIndexCorrupt));
 }
 
 INSTANTIATE_TEST_SUITE_P(AllCodes, CrossNsErrorMatrix, ::testing::ValuesIn(kAll));

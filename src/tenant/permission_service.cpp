@@ -37,6 +37,21 @@ bool PermissionService::NsExists(const NsId& ns_id) {
     return exists;
 }
 
+bool PermissionService::NsIsLive(const NsId& ns_id) {
+    if (db_ == nullptr) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT 1 FROM namespaces WHERE ns_id=? AND status != 'deleted' "
+                           "LIMIT 1",
+                           -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, ns_id.c_str(), -1, SQLITE_TRANSIENT);
+    const bool live = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return live;
+}
+
 std::string PermissionService::Visibility(const NsId& ns_id) {
     if (db_ == nullptr) return "";
     sqlite3_stmt* stmt = nullptr;
