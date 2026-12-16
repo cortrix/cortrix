@@ -1,6 +1,11 @@
 // P09 sec 11.1 -- PermissionService unit tests (UT19-35).
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -8,6 +13,7 @@
 
 #include "cortrix/auth/auth_context.h"
 #include "cortrix/catalog/catalog_db.h"
+#include "cortrix/catalog/default_ns_router.h"
 #include "cortrix/tenant/permission_service.h"
 #include "cortrix/tenant/tenant_error.h"
 
@@ -203,6 +209,102 @@ TEST_F(PermissionServiceTest, BatchCheck_Multiple) {
     // ns-missing: nothing -> both no.
     EXPECT_FALSE(res[2].can_read);
     EXPECT_FALSE(res[2].can_write);
+}
+
+// NsIsLive answers true / false / nullopt; compare against the exact value so an
+// engaged "false" can never pass as "no answer" or the other way round.
+const std::optional<bool> kListed{true};
+const std::optional<bool> kNotListed{false};
+const std::optional<bool> kNoAnswer{std::nullopt};
+
+// NsIsLive: the namespaces GET /api/v1/namespaces lists. A soft-deleted row is
+// absent, like a name that was never created; visibility and owner do not matter.
+TEST_F(PermissionServiceTest, NsIsLive_LiveMissingAndSoftDeleted) {
+    EXPECT_EQ(svc_->NsIsLive("ns1"), kListed);
+    EXPECT_EQ(svc_->NsIsLive("ns-pub"), kListed);
+    EXPECT_EQ(svc_->NsIsLive("ns-missing"), kNotListed);
+    EXPECT_EQ(svc_->NsIsLive(""), kNotListed);
+
+    Exec("UPDATE namespaces SET status='deleted' WHERE ns_id='ns1'");
+    EXPECT_EQ(svc_->NsIsLive("ns1"), kNotListed);
+    // The soft-deleted row is still there for the ACL paths, which see it as existing.
+    EXPECT_TRUE(svc_->CheckOwnerTenant("ns1", "t-owner"));
+    EXPECT_EQ(svc_->NsIsLive("ns-pub"), kListed);
+}
+
+// "Not found" in a cross-namespace query must mean exactly "not in the list
+// GET /api/v1/namespaces returns", which is the router's default ListNamespaces.
+// Pin NsIsLive to that list over the same catalog, including a soft-deleted row
+// and a namespace owned by another tenant.
+TEST_F(PermissionServiceTest, NsIsLive_AgreesWithTheNamespaceList) {
+    Exec("INSERT INTO namespaces(ns_id, name, tenant_id, visibility, created_at) "
+         "VALUES('ns-other','ns-other','t-other','tenant',0)");
+    Exec("INSERT INTO namespaces(ns_id, name, tenant_id, visibility, created_at) "
+         "VALUES('ns-gone','ns-gone','t-owner','tenant',0)");
+    Exec("UPDATE namespaces SET status='deleted' WHERE ns_id='ns-gone'");
+
+    catalog::DefaultINSRouter router(catalog_.db());
+    auto listed = router.ListNamespaces({});
+    ASSERT_TRUE(listed.ok()) << listed.status().message();
+    const std::vector<std::string>& names = listed.value().results;
+    for (const char* ns : {"ns1", "ns-pub", "ns-other", "ns-gone", "ns-missing"}) {
+        const bool in_list = std::find(names.begin(), names.end(), ns) != names.end();
+        EXPECT_EQ(svc_->NsIsLive(ns), std::optional<bool>(in_list)) << ns;
+    }
+    EXPECT_EQ(svc_->NsIsLive("ns-gone"), kNotListed);
+    EXPECT_EQ(svc_->NsIsLive("ns-other"), kListed);
+}
+
+// No catalog handle: no answer, not "missing".
+TEST(PermissionServiceNsIsLiveErrorTest, NoCatalogHandleIsNoAnswer) {
+    PermissionService svc(nullptr);
+    EXPECT_EQ(svc.NsIsLive("ns1"), kNoAnswer);
+}
+
+// The statement cannot be prepared (here: a database without the namespaces
+// table): no answer, not "missing".
+TEST(PermissionServiceNsIsLiveErrorTest, PrepareFailureIsNoAnswer) {
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+    PermissionService svc(db);
+    EXPECT_EQ(svc.NsIsLive("ns1"), kNoAnswer);
+    sqlite3_close(db);
+}
+
+// The statement prepares but the step fails (SQLITE_BUSY: another connection holds
+// an exclusive lock on a rollback-journal database): no answer, not "missing".
+// Once the lock is gone the same call answers again.
+TEST(PermissionServiceNsIsLiveErrorTest, StepErrorIsNoAnswer) {
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("ns_is_live_busy_" + std::to_string(::getpid()) + ".db"))
+            .string();
+    std::filesystem::remove(path);
+    sqlite3* reader = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &reader), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(reader,
+                           "CREATE TABLE namespaces(ns_id TEXT PRIMARY KEY, status TEXT);"
+                           "INSERT INTO namespaces VALUES('ns1','active');",
+                           nullptr, nullptr, nullptr),
+              SQLITE_OK);
+    PermissionService svc(reader);
+    // Loads the schema on this connection, so the next prepare needs no lock and
+    // the failure below comes from the step.
+    EXPECT_EQ(svc.NsIsLive("ns1"), kListed);
+
+    sqlite3* writer = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &writer), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(writer, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_EQ(svc.NsIsLive("ns1"), kNoAnswer);
+    EXPECT_EQ(svc.NsIsLive("ns-missing"), kNoAnswer);
+
+    ASSERT_EQ(sqlite3_exec(writer, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_EQ(svc.NsIsLive("ns1"), kListed);
+    EXPECT_EQ(svc.NsIsLive("ns-missing"), kNotListed);
+
+    sqlite3_close(writer);
+    sqlite3_close(reader);
+    std::filesystem::remove(path);
 }
 
 }  // namespace

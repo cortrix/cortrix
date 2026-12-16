@@ -29,6 +29,8 @@ constexpr CrossNsErrorInfo kIndexCorrupt
     {"CX_ERR_INDEX_CORRUPT",            ErrorCategory::kPermanent, false, std::nullopt, 200};
 constexpr CrossNsErrorInfo kScatterTimeout
     {"CX_ERR_SCATTER_TIMEOUT",          ErrorCategory::kTimeout,   true,  1000,         200};
+constexpr CrossNsErrorInfo kNsNotFound
+    {"CX_ERR_NS_NOT_FOUND",             ErrorCategory::kPermanent, false, std::nullopt, 200};
 
 }  // namespace
 
@@ -40,6 +42,7 @@ const CrossNsErrorInfo& GetCrossNsErrorInfo(CrossNsErrorCode code) {
         case CrossNsErrorCode::kNsTimeout:              return kNsTimeout;
         case CrossNsErrorCode::kIndexCorrupt:           return kIndexCorrupt;
         case CrossNsErrorCode::kScatterTimeout:         return kScatterTimeout;
+        case CrossNsErrorCode::kNsNotFound:             return kNsNotFound;
     }
     // Unreachable for a valid enum value; defensive fallback keeps the function
     // total (and avoids a -Wreturn-type warning).
@@ -71,6 +74,8 @@ const std::vector<std::string>& RequiredStructuredDataKeys(CrossNsErrorCode code
         case CrossNsErrorCode::kIndexCorrupt:           return kIndexCorrupt;
         // overall scatter timeout: partial results returned; body is contextual.
         case CrossNsErrorCode::kScatterTimeout:         return kEmpty;
+        // per-NS row, auth disabled: the Agent fixes the name or creates the NS.
+        case CrossNsErrorCode::kNsNotFound:             return kNsId;
     }
     return kEmpty;  // unreachable for a valid enum
 }
@@ -120,6 +125,7 @@ StatusCode CrossNsErrorToStatusCode(CrossNsErrorCode code) {
         case CrossNsErrorCode::kNsTimeout:
         case CrossNsErrorCode::kScatterTimeout:
         case CrossNsErrorCode::kIndexCorrupt:           return StatusCode::kUnavailable;
+        case CrossNsErrorCode::kNsNotFound:             return StatusCode::kNotFound;
     }
     return StatusCode::kInternal;  // unreachable for a valid enum
 }

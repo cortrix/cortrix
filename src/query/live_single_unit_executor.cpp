@@ -423,6 +423,36 @@ LiveSingleUnitExecutor::LiveSingleUnitExecutor(cortrix::resource::INamespacePool
       max_candidates_(max_candidates < 1 ? 1 : max_candidates),
       doc_fts5_fallback_enabled_(doc_fts5_fallback_enabled) {}
 
+void LiveSingleUnitExecutor::set_namespace_exists_check(
+    std::function<bool(const std::string&)> check) {
+    namespace_exists_ = std::move(check);
+}
+
+void LiveSingleUnitExecutor::FillAcquireFailure(const std::string& namespace_id,
+                                                NamespaceQueryResult& out) const {
+    // The pool refuses both a namespace that was never created and one that exists
+    // but did not load, so only the existence check can tell them apart. It runs
+    // here, after the failure, so a namespace that is acquired never pays for it.
+    if (namespace_exists_ && !namespace_exists_(namespace_id)) {
+        const auto& info = GetCrossNsErrorInfo(CrossNsErrorCode::kNsNotFound);
+        out.error_code = info.cx_code;
+        out.error_category = agent_friendly::ToString(info.category);
+        out.retryable = info.retryable;
+        // The required "namespace" key is added when the row is serialized, as for
+        // every other per-namespace row.
+        out.structured_data = nlohmann::json::object();
+        return;
+    }
+    // The namespace exists, or no check is installed (auth enabled: authorization
+    // already rejected namespaces that do not exist). "unavailable" does not say
+    // why it could not be acquired.
+    const auto& info = GetCrossNsErrorInfo(CrossNsErrorCode::kIndexCorrupt);
+    out.error_code = info.cx_code;
+    out.error_category = agent_friendly::ToString(info.category);
+    out.retryable = info.retryable;
+    out.structured_data = {{"index_state", "unavailable"}};
+}
+
 int LiveSingleUnitExecutor::CandidateK(int top_k, float oversample) const {
     int k = top_k < 1 ? 1 : top_k;
     int os = oversample > 1.0f ? static_cast<int>(std::ceil(oversample)) : 1;
@@ -483,16 +513,9 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteChunkRetrieval(
         cortrix::resource::NamespaceFacade facade(pool_, namespace_id);
         Status acq = facade.Acquire();
         if (!acq.ok()) {
-            const auto& info = GetCrossNsErrorInfo(CrossNsErrorCode::kIndexCorrupt);
-            out.error_code = info.cx_code;
-            out.error_category = agent_friendly::ToString(info.category);
-            out.retryable = info.retryable;
-            // GEN-Agent #5: kIndexCorrupt requires {namespace, index_state}.
-            // "unavailable" is deliberately non-committal — per cross_ns_error.h
-            // anti-enumeration (§2.6/§5), a per-NS failure must NOT leak whether
-            // the NS is absent vs internally broken, so we do not surface
-            // "not_found" here.
-            out.structured_data = {{"index_state", "unavailable"}};
+            // Missing (when the existence check says so) or present but not
+            // loaded; see FillAcquireFailure and cross_ns_error.h anti-enumeration.
+            FillAcquireFailure(namespace_id, out);
             finish_latency();
             return out;
         }
@@ -960,17 +983,12 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteDocRetrieval(
     };
 
     try {
-        // Acquire the NS façade (F05 Pool.Acquire, RAII-released at scope exit) — same
-        // contract as the chunk path; a missing NS / store fault folds in-band as
-        // CX_ERR_INDEX_CORRUPT (topic 2.4 partial success), never thrown.
+        // Acquire the NS façade (RAII-released at scope exit). A namespace that cannot
+        // be acquired folds in-band exactly as on the chunk path, never thrown.
         if (past_deadline()) return MakeNamespaceTimeoutRow(namespace_id, t0);
         cortrix::resource::NamespaceFacade facade(pool_, namespace_id);
         if (!facade.Acquire().ok()) {
-            const auto& info = GetCrossNsErrorInfo(CrossNsErrorCode::kIndexCorrupt);
-            out.error_code = info.cx_code;
-            out.error_category = agent_friendly::ToString(info.category);
-            out.retryable = info.retryable;
-            out.structured_data = {{"index_state", "unavailable"}};  // GEN-Agent #5 (non-leaky)
+            FillAcquireFailure(namespace_id, out);
             finish_latency();
             return out;
         }

@@ -398,7 +398,7 @@ TEST_P(AgentRespMatrixCrossEnv, CodeStringMatchesRegistry) {
     EXPECT_STREQ(query::CrossNsErrorCodeString(r.code), r.cx);
 }
 INSTANTIATE_TEST_SUITE_P(
-    SixCodes, AgentRespMatrixCrossEnv,
+    AllCodes, AgentRespMatrixCrossEnv,
     ::testing::Values(
         CrossEnvRow{CrossNsErrorCode::kAuthInvalidCredentials,
                     "CX_ERR_AUTH_INVALID_CREDENTIALS", ErrorCategory::kAuth, false, 401},
@@ -411,7 +411,9 @@ INSTANTIATE_TEST_SUITE_P(
         CrossEnvRow{CrossNsErrorCode::kIndexCorrupt, "CX_ERR_INDEX_CORRUPT",
                     ErrorCategory::kPermanent, false, 200},
         CrossEnvRow{CrossNsErrorCode::kScatterTimeout, "CX_ERR_SCATTER_TIMEOUT",
-                    ErrorCategory::kTimeout, true, 200}));
+                    ErrorCategory::kTimeout, true, 200},
+        CrossEnvRow{CrossNsErrorCode::kNsNotFound, "CX_ERR_NS_NOT_FOUND",
+                    ErrorCategory::kPermanent, false, 200}));
 
 // MakeNsUnauthorizedError packs the unauthorized NS list into structured_data and
 // the projection carries it (the anti-enumeration recovery hint, #5).
@@ -494,13 +496,14 @@ TEST_P(AgentRespMatrixCrossStatusCode, MappingIsTotal) {
     EXPECT_NE(sc, StatusCode::kOk);
 }
 INSTANTIATE_TEST_SUITE_P(
-    SixCodes, AgentRespMatrixCrossStatusCode,
+    AllCodes, AgentRespMatrixCrossStatusCode,
     ::testing::Values(CrossNsErrorCode::kAuthInvalidCredentials,
                       CrossNsErrorCode::kNsUnauthorized,
                       CrossNsErrorCode::kTooManyNamespaces,
                       CrossNsErrorCode::kNsTimeout,
                       CrossNsErrorCode::kIndexCorrupt,
-                      CrossNsErrorCode::kScatterTimeout));
+                      CrossNsErrorCode::kScatterTimeout,
+                      CrossNsErrorCode::kNsNotFound));
 
 // CrossNsStatus carries the CX_ERR_* token over every code.
 struct CrossStrRow { CrossNsErrorCode code; const char* cx; };
@@ -511,7 +514,7 @@ TEST_P(AgentRespMatrixCrossStatus, StatusMessageCarriesToken) {
     EXPECT_NE(s.message().find(GetParam().cx), std::string::npos) << s.message();
 }
 INSTANTIATE_TEST_SUITE_P(
-    SixCodes, AgentRespMatrixCrossStatus,
+    AllCodes, AgentRespMatrixCrossStatus,
     ::testing::Values(
         CrossStrRow{CrossNsErrorCode::kAuthInvalidCredentials,
                     "CX_ERR_AUTH_INVALID_CREDENTIALS"},
@@ -519,7 +522,8 @@ INSTANTIATE_TEST_SUITE_P(
         CrossStrRow{CrossNsErrorCode::kTooManyNamespaces, "CX_ERR_TOO_MANY_NAMESPACES"},
         CrossStrRow{CrossNsErrorCode::kNsTimeout, "CX_ERR_NS_TIMEOUT"},
         CrossStrRow{CrossNsErrorCode::kIndexCorrupt, "CX_ERR_INDEX_CORRUPT"},
-        CrossStrRow{CrossNsErrorCode::kScatterTimeout, "CX_ERR_SCATTER_TIMEOUT"}));
+        CrossStrRow{CrossNsErrorCode::kScatterTimeout, "CX_ERR_SCATTER_TIMEOUT"},
+        CrossStrRow{CrossNsErrorCode::kNsNotFound, "CX_ERR_NS_NOT_FOUND"}));
 
 // CrossNsException carries the code + the Agent-friendly error (handler catch path).
 struct CrossExRow { CrossNsErrorCode code; const char* cx; };
@@ -531,7 +535,7 @@ TEST_P(AgentRespMatrixCrossException, ExceptionCarriesCodeAndError) {
     EXPECT_EQ(j["code"].get<std::string>(), GetParam().cx);
 }
 INSTANTIATE_TEST_SUITE_P(
-    SixCodes, AgentRespMatrixCrossException,
+    AllCodes, AgentRespMatrixCrossException,
     ::testing::Values(
         CrossExRow{CrossNsErrorCode::kAuthInvalidCredentials,
                    "CX_ERR_AUTH_INVALID_CREDENTIALS"},
@@ -539,7 +543,8 @@ INSTANTIATE_TEST_SUITE_P(
         CrossExRow{CrossNsErrorCode::kTooManyNamespaces, "CX_ERR_TOO_MANY_NAMESPACES"},
         CrossExRow{CrossNsErrorCode::kNsTimeout, "CX_ERR_NS_TIMEOUT"},
         CrossExRow{CrossNsErrorCode::kIndexCorrupt, "CX_ERR_INDEX_CORRUPT"},
-        CrossExRow{CrossNsErrorCode::kScatterTimeout, "CX_ERR_SCATTER_TIMEOUT"}));
+        CrossExRow{CrossNsErrorCode::kScatterTimeout, "CX_ERR_SCATTER_TIMEOUT"},
+        CrossExRow{CrossNsErrorCode::kNsNotFound, "CX_ERR_NS_NOT_FOUND"}));
 
 // =====================================================================
 // 4. NamespaceFailure sub-envelope (embedded in meta.namespaces_failed[])

@@ -74,6 +74,18 @@ components:
           retry_after_ms: null
           typical_cause: "namespace name misspelled or already deleted"
           suggested_action: "GET /namespaces to confirm the name; or POST /namespaces to create it"
+        CX_ERR_NS_NOT_FOUND:
+          retryable: false
+          category: permanent
+          retry_after_ms: null
+          typical_cause: >-
+            the namespace does not exist (misspelled, never created, or deleted). Returned with
+            HTTP 404 by single-namespace routes such as GET /namespaces/{name}. With auth disabled,
+            a cross-namespace query also reports it per namespace in meta.namespaces_failed of an
+            HTTP 200 response; a namespace that exists but could not be loaded is reported there as
+            CX_ERR_INDEX_CORRUPT. With auth enabled, a namespace the key cannot read, including one
+            that does not exist, is CX_ERR_NS_UNAUTHORIZED (403) instead
+          suggested_action: "GET /namespaces to confirm the name; or POST /namespaces to create it. Retrying the same name does not help"
         CX_ERR_DOC_DELETED:
           retryable: false
           category: permanent

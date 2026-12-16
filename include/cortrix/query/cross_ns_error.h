@@ -10,7 +10,7 @@
 
 namespace cortrix::query {
 
-/// The 6 Cross-NS query error identities (F04 §3.1). Each maps to a stable
+/// The Cross-NS query error identities. Each maps to a stable
 /// `CX_ERR_*` string + a GEN-Agent category + retryability + the structured_data
 /// keys its body MUST carry, via the canonical registry below.
 ///
@@ -29,9 +29,11 @@ namespace cortrix::query {
 /// V1.0 versioning promise (GEN-Agent #7): this set is not removed / renamed /
 /// re-categorized; new codes may be appended (api_version stays "v1").
 ///
-/// Anti-enumeration (topic 2.6 / §5): NS-not-found and NS-unauthorized BOTH return
-/// kNsUnauthorized — the existence of a namespace is never leaked. There is no
-/// separate "NS not found" code on purpose.
+/// Anti-enumeration: with auth enabled, NS-not-found and NS-unauthorized BOTH
+/// return kNsUnauthorized, so the existence of a namespace is never leaked.
+/// kNsNotFound is reported only with auth disabled, where every caller can
+/// already list and read every namespace: a cross-namespace query then names a
+/// missing namespace as missing instead of as a broken index.
 enum class CrossNsErrorCode {
     kAuthInvalidCredentials,  ///< 401 — unauthenticated (empty user_id)
     kNsUnauthorized,          ///< 403 — unauthorized / not-found (anti-enumeration)
@@ -39,11 +41,12 @@ enum class CrossNsErrorCode {
     kNsTimeout,               ///< 200 + meta.failed — a single NS exceeded ns_query_timeout_ms
     kIndexCorrupt,            ///< 200 + meta.failed — a single NS internal error
     kScatterTimeout,          ///< 200 + meta + partial — overall scatter exceeded total_timeout_ms
+    kNsNotFound,              ///< 200 + meta.failed — auth disabled only: the NS does not exist
 };
 
-/// Total number of Cross-NS error codes (F04 §3.1 = 6). Compile-time anchor for
-/// the API-compatibility regression test (the set must not shrink).
-constexpr int kCrossNsErrorCodeCount = 6;
+/// Total number of Cross-NS error codes (7). Compile-time anchor for the
+/// API-compatibility regression test (the set must not shrink).
+constexpr int kCrossNsErrorCodeCount = 7;
 
 /// Canonical, immutable attributes of one error code (F04 §3.1 columns).
 struct CrossNsErrorInfo {
@@ -55,7 +58,7 @@ struct CrossNsErrorInfo {
 };
 
 /// Look up the canonical attributes for `code`. Total over the enum (never
-/// throws / never returns a partial). Single source of truth for the 6 rows.
+/// throws / never returns a partial). Single source of truth for every row.
 const CrossNsErrorInfo& GetCrossNsErrorInfo(CrossNsErrorCode code);
 
 /// The "CX_ERR_*" string for `code` (convenience over GetCrossNsErrorInfo).

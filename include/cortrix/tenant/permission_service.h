@@ -45,6 +45,18 @@ public:
     /// True iff namespaces.owner_tenant_id (F12 column `tenant_id`) == tenant_id.
     bool CheckOwnerTenant(const NsId& ns_id, const TenantId& tenant_id);
 
+    /// Whether GET /api/v1/namespaces (auth disabled) lists the namespace: a
+    /// namespaces row with status != 'deleted', any tenant. This is the predicate
+    /// of INSRouter::ListNamespaces with default options, which that route uses;
+    /// keep the two in step. Lets a caller tell a namespace that does not exist
+    /// from one that exists but could not be loaded. Unlike the private NsExists,
+    /// a soft-deleted row counts as absent.
+    ///
+    /// true = listed, false = not listed, nullopt = the catalog could not answer
+    /// (no handle, the statement did not prepare, or the step returned an error
+    /// such as SQLITE_BUSY). A caller must not read nullopt as "does not exist".
+    std::optional<bool> NsIsLive(const NsId& ns_id);
+
     /// ACL grantee role for (ns, tenant[, user]). A user-level grant wins over a
     /// tenant-level grant; falls back to the tenant-level row when no user row
     /// exists. nullopt when neither is present. `user_id` empty queries the

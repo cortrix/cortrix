@@ -56,6 +56,7 @@
 
 #include "fake_doc_discovery_deps.h"
 #include "mock_llm_client.h"
+#include "unit/namespace_authz_test_helper.h"
 
 namespace cortrix::query {
 namespace {
@@ -1399,6 +1400,233 @@ TEST(QueryWiringBudgetTest, OutOfRangeBudgetIsABadRequestAtTheRoute) {
         const json j = json::parse(res->body);
         EXPECT_EQ(j["error"]["code"], "CX_ERR_BAD_REQUEST") << res->body;
     }
+}
+
+// --- A missing namespace in a cross-namespace query, at the served route --------
+//
+// Over a real catalog: "demo" exists and is loaded; "broken" exists in the catalog
+// but is not loaded in the pool; "gone" was deleted (the catalog keeps the row,
+// marked deleted); "nope" was never created. With auth disabled the query answers
+// 200, the missing namespaces are CX_ERR_NS_NOT_FOUND and the unloaded one stays
+// CX_ERR_INDEX_CORRUPT. With auth enabled, authorization rejects a missing
+// namespace before the query runs, as before.
+class MissingNamespaceRoute {
+public:
+    static constexpr const char* kLoaded = "demo";
+    static constexpr const char* kUnloaded = "broken";
+    static constexpr const char* kDeleted = "gone";
+    static constexpr const char* kNeverCreated = "nope";
+    static constexpr const char* kTenant = "owner-tenant";
+    static constexpr const char* kKey = "missing-ns-route-key";
+
+    // `catalog_lookup_fails`: the server's permission service reads a database
+    // without a namespaces table, so every existence lookup returns no answer.
+    explicit MissingNamespaceRoute(bool auth_enabled, bool catalog_lookup_fails = false) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        harness_ = std::make_unique<cortrix::doc_summary::test::DiscoveryPoolHarness>(
+            std::filesystem::temp_directory_path() /
+            ("query_missing_ns_route_" + std::to_string(stamp)));
+        EXPECT_TRUE(harness_->Admit(kLoaded).ok());
+
+        auth_.set_enabled(auth_enabled);
+        if (auth_enabled) {
+            ApiKeyConfig kc;
+            kc.key_hash = ApiKeyAuth::HashKey(kKey);
+            kc.tenant_id = kTenant;
+            kc.permissions = kPermRead;
+            auth_.LoadKeys({kc});
+        }
+        // The catalog the server's permission service reads; every seeded namespace
+        // is owned by kTenant, so the auth-enabled key can read all of them.
+        authz_ = std::make_unique<cortrix::test::NamespaceAuthzHarness>(
+            auth_, &harness_->ipool(), kTenant,
+            std::vector<std::string>{kLoaded, kUnloaded, kDeleted});
+        // What DELETE /api/v1/namespaces/{name} leaves behind.
+        EXPECT_EQ(sqlite3_exec(authz_->catalog_db(),
+                               "UPDATE namespaces SET status='deleted' WHERE ns_id='gone'",
+                               nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+
+        cortrix::tenant::PermissionService* perm = &authz_->service();
+        if (catalog_lookup_fails) {
+            EXPECT_EQ(sqlite3_open(":memory:", &empty_db_), SQLITE_OK);
+            failing_perm_ = std::make_unique<cortrix::tenant::PermissionService>(empty_db_);
+            perm = failing_perm_.get();
+        }
+
+        EXPECT_TRUE(embedder_.Init().ok());
+        wiring_ = std::make_unique<CrossNsQueryWiring>(
+            harness_->ipool(), embedder_, fusion_, *perm,
+            /*sparse_registry=*/nullptr, /*llm=*/nullptr, /*engine_instr=*/nullptr,
+            /*reranker_model_dir=*/"",
+            /*query_complexity_model_dir=*/"/definitely/missing/query-complexity",
+            /*candidate_multiplier=*/3, /*max_candidates=*/50,
+            /*reranker_execution_provider=*/"cpu");
+        EXPECT_TRUE(wiring_->IsReady());
+        wiring_->Register(server_, auth_);
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        EXPECT_GT(port_, 0);
+        listen_ = std::thread([this] { server_.listen_after_bind(); });
+        for (int i = 0; i < 50 && !server_.is_running(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    ~MissingNamespaceRoute() {
+        server_.stop();
+        if (listen_.joinable()) listen_.join();
+        wiring_.reset();
+        failing_perm_.reset();
+        if (empty_db_ != nullptr) sqlite3_close(empty_db_);
+    }
+
+    httplib::Result Query(const std::vector<std::string>& namespaces,
+                          const std::string& granularity = "auto") {
+        httplib::Client client("127.0.0.1", port_);
+        client.set_read_timeout(60, 0);
+        // "complex" keeps the classifier from sending the query down the chat path,
+        // which answers from memory and never runs the per-namespace retrieval.
+        const json body = {{"query", "which documents describe semantic memory"},
+                           {"namespaces", namespaces},
+                           {"granularity", granularity},
+                           {"route", "complex"},
+                           {"top_k", 2}};
+        httplib::Headers headers;
+        if (auth_.enabled()) headers.emplace("Authorization", std::string("Bearer ") + kKey);
+        return client.Post("/api/v1/query", headers, body.dump(), "application/json");
+    }
+
+private:
+    std::unique_ptr<cortrix::doc_summary::test::DiscoveryPoolHarness> harness_;
+    ApiKeyAuth auth_;
+    std::unique_ptr<cortrix::test::NamespaceAuthzHarness> authz_;
+    sqlite3* empty_db_ = nullptr;
+    std::unique_ptr<cortrix::tenant::PermissionService> failing_perm_;
+    cortrix::OnnxEmbedder embedder_{"", 128};
+    RRFFusion fusion_{60};
+    httplib::Server server_;
+    std::unique_ptr<CrossNsQueryWiring> wiring_;
+    std::thread listen_;
+    int port_ = 0;
+};
+
+// The failed entry for `ns`, or null when the namespace is not listed as failed.
+json FailedEntry(const json& response, const std::string& ns) {
+    for (const auto& f : response["meta"]["namespaces_failed"]) {
+        if (f.value("namespace", "") == ns) return f;
+    }
+    return json();
+}
+
+// The case from the report: one real namespace and one misspelt one.
+TEST(QueryWiringMissingNamespaceTest, AuthDisabledReportsAMissingNamespaceAsNotFound) {
+    MissingNamespaceRoute route(/*auth_enabled=*/false);
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kNeverCreated});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json j = json::parse(res->body);
+    EXPECT_EQ(j["meta"]["namespaces_succeeded"], json::array({MissingNamespaceRoute::kLoaded}))
+        << res->body;
+    EXPECT_FLOAT_EQ(j["meta"]["coverage_ratio"].get<float>(), 0.5f);
+    ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 1u) << res->body;
+    const json f = FailedEntry(j, MissingNamespaceRoute::kNeverCreated);
+    ASSERT_TRUE(f.is_object()) << res->body;
+    EXPECT_EQ(f["error_code"], "CX_ERR_NS_NOT_FOUND");
+    EXPECT_EQ(f["category"], "permanent");
+    EXPECT_FALSE(f["retryable"].get<bool>());
+    EXPECT_TRUE(f["retry_after_ms"].is_null());
+    EXPECT_EQ(f["structured_data"], (json{{"namespace", MissingNamespaceRoute::kNeverCreated}}));
+}
+
+// Missing, deleted and present-but-unloaded side by side, at every granularity.
+TEST(QueryWiringMissingNamespaceTest, AuthDisabledTellsMissingFromUnloaded) {
+    MissingNamespaceRoute route(/*auth_enabled=*/false);
+    for (const char* granularity : {"chunk", "doc", "auto", "both"}) {
+        SCOPED_TRACE(granularity);
+        auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kUnloaded,
+                                MissingNamespaceRoute::kDeleted,
+                                MissingNamespaceRoute::kNeverCreated},
+                               granularity);
+        ASSERT_TRUE(res);
+        ASSERT_EQ(res->status, 200) << res->body;
+        const json j = json::parse(res->body);
+        EXPECT_EQ(j["meta"]["namespaces_succeeded"],
+                  json::array({MissingNamespaceRoute::kLoaded}))
+            << res->body;
+        ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 3u) << res->body;
+
+        const json unloaded = FailedEntry(j, MissingNamespaceRoute::kUnloaded);
+        ASSERT_TRUE(unloaded.is_object()) << res->body;
+        EXPECT_EQ(unloaded["error_code"], "CX_ERR_INDEX_CORRUPT");
+        EXPECT_EQ(unloaded["structured_data"]["index_state"], "unavailable");
+
+        for (const char* missing :
+             {MissingNamespaceRoute::kDeleted, MissingNamespaceRoute::kNeverCreated}) {
+            const json f = FailedEntry(j, missing);
+            ASSERT_TRUE(f.is_object()) << missing << ": " << res->body;
+            EXPECT_EQ(f["error_code"], "CX_ERR_NS_NOT_FOUND") << missing;
+            EXPECT_EQ(f["category"], "permanent") << missing;
+            EXPECT_FALSE(f["retryable"].get<bool>()) << missing;
+            EXPECT_EQ(f["structured_data"], (json{{"namespace", missing}})) << missing;
+        }
+    }
+}
+
+// The catalog cannot answer whether a namespace exists: never claim the name is
+// wrong. Every namespace the pool cannot hand out keeps CX_ERR_INDEX_CORRUPT /
+// unavailable, the row it had before the existence check existed.
+TEST(QueryWiringMissingNamespaceTest, AuthDisabledCatalogLookupErrorKeepsIndexUnavailable) {
+    MissingNamespaceRoute route(/*auth_enabled=*/false, /*catalog_lookup_fails=*/true);
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kUnloaded,
+                            MissingNamespaceRoute::kDeleted, MissingNamespaceRoute::kNeverCreated});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json j = json::parse(res->body);
+    EXPECT_EQ(j["meta"]["namespaces_succeeded"], json::array({MissingNamespaceRoute::kLoaded}))
+        << res->body;
+    ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 3u) << res->body;
+    for (const char* ns : {MissingNamespaceRoute::kUnloaded, MissingNamespaceRoute::kDeleted,
+                           MissingNamespaceRoute::kNeverCreated}) {
+        const json f = FailedEntry(j, ns);
+        ASSERT_TRUE(f.is_object()) << ns << ": " << res->body;
+        EXPECT_EQ(f["error_code"], "CX_ERR_INDEX_CORRUPT") << ns;
+        EXPECT_EQ(f["structured_data"]["index_state"], "unavailable") << ns;
+    }
+    EXPECT_EQ(res->body.find("CX_ERR_NS_NOT_FOUND"), std::string::npos) << res->body;
+}
+
+// With auth enabled nothing changes: a missing namespace rejects the whole request
+// with 403 CX_ERR_NS_UNAUTHORIZED, so the response never says whether it exists.
+TEST(QueryWiringMissingNamespaceTest, AuthEnabledStillRejectsAMissingNamespace) {
+    MissingNamespaceRoute route(/*auth_enabled=*/true);
+    auto ok = route.Query({MissingNamespaceRoute::kLoaded});
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(ok->status, 200) << ok->body;
+
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kNeverCreated});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 403) << res->body;
+    const json j = json::parse(res->body);
+    EXPECT_EQ(j["error"]["code"], "CX_ERR_NS_UNAUTHORIZED") << res->body;
+    EXPECT_EQ(j["error"]["category"], "auth") << res->body;
+    EXPECT_EQ(j["error"]["structured_data"]["unauthorized_namespaces"],
+              json::array({MissingNamespaceRoute::kNeverCreated}))
+        << res->body;
+    EXPECT_EQ(res->body.find("CX_ERR_NS_NOT_FOUND"), std::string::npos) << res->body;
+}
+
+// With auth enabled the existence check is not installed, so a readable namespace
+// that is not loaded keeps the row it always had.
+TEST(QueryWiringMissingNamespaceTest, AuthEnabledKeepsTheUnloadedRowUnchanged) {
+    MissingNamespaceRoute route(/*auth_enabled=*/true);
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kUnloaded});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json j = json::parse(res->body);
+    const json f = FailedEntry(j, MissingNamespaceRoute::kUnloaded);
+    ASSERT_TRUE(f.is_object()) << res->body;
+    EXPECT_EQ(f["error_code"], "CX_ERR_INDEX_CORRUPT");
+    EXPECT_EQ(f["structured_data"]["index_state"], "unavailable");
 }
 
 }  // namespace

@@ -150,6 +150,26 @@ TEST(CrossNsResponseTest, TimeoutFailureGetsNamespaceStructuredData) {
     EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsTimeout, sd));
 }
 
+// The executor leaves structured_data empty on a CX_ERR_NS_NOT_FOUND row; the
+// serializer adds "namespace", which is all the code requires.
+TEST(CrossNsResponseTest, NsNotFoundFailureGetsNamespaceStructuredData) {
+    CrossNsMeta meta;
+    NamespaceFailure f;
+    f.namespace_id = "nope";
+    f.error_code = "CX_ERR_NS_NOT_FOUND";
+    f.retryable = false;
+    f.category = "permanent";
+    meta.namespaces_failed.push_back(f);
+
+    auto j = meta.ToJson();
+    const auto& entry = j["namespaces_failed"][0];
+    EXPECT_EQ(entry["error_code"], "CX_ERR_NS_NOT_FOUND");
+    EXPECT_TRUE(entry["retry_after_ms"].is_null());
+    const auto& sd = entry["structured_data"];
+    EXPECT_EQ(sd, (nlohmann::json{{"namespace", "nope"}}));
+    EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound, sd));
+}
+
 // A non-retryable failure serializes retry_after_ms as null (GEN-Agent #6).
 TEST(CrossNsResponseTest, NonRetryableFailureHasNullRetryAfterMs) {
     CrossNsMeta meta;

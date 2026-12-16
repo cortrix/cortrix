@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -101,8 +102,10 @@ std::vector<retrieval::RankedChunk> FuseHybridChunksByDocId(
 /// Per ExecuteForNamespace(ns): Acquire facade → Vector+BM25 → RRF (block_id) →
 /// resolve child_id/chunk_text/metadata from the NS store → rerank (shared
 /// ScoreBatch + RerankerScoreFusion) when ctx.rerank, else RRF order → truncate to
-/// top_k → NamespaceQueryResult. A missing NS / store fault is folded in-band as
-/// CX_ERR_INDEX_CORRUPT (topic 2.4 partial success), never thrown.
+/// top_k → NamespaceQueryResult. Failures are folded in-band as a per-namespace
+/// row, never thrown: a namespace the pool cannot hand out is CX_ERR_NS_NOT_FOUND
+/// when the existence check (set_namespace_exists_check) says it does not exist,
+/// and CX_ERR_INDEX_CORRUPT otherwise; a store fault is CX_ERR_INDEX_CORRUPT.
 class LiveSingleUnitExecutor : public IScatterExecutor {
 public:
     /// @param pool      the F05 namespace pool (NOT owned).
@@ -143,7 +146,27 @@ public:
     /// clamped to >= top_k and >= 1 (mirrors SingleUnitExecutor::CandidateK).
     int CandidateK(int top_k, float oversample) const;
 
+    /// Optional check that tells a namespace that does not exist from one that
+    /// exists but could not be acquired from the pool. It is called only after
+    /// Acquire() fails, never on the success path. Returning false reports the row
+    /// as CX_ERR_NS_NOT_FOUND; returning true, or no check at all, keeps
+    /// CX_ERR_INDEX_CORRUPT with index_state "unavailable". A check that cannot
+    /// tell (for example, its own lookup failed) must return true: false is a
+    /// claim that the name is wrong.
+    ///
+    /// Install it only when the caller may learn which namespaces exist. With auth
+    /// enabled it stays unset: authorization has already rejected every namespace
+    /// the caller cannot read, missing ones included (403 CX_ERR_NS_UNAUTHORIZED).
+    /// Set it before the executor serves queries; it is not synchronized. The check
+    /// runs on executor worker threads, so it must be safe to call concurrently.
+    void set_namespace_exists_check(std::function<bool(const std::string&)> check);
+
 private:
+    /// The per-namespace row for a failed pool Acquire(). The one place both the
+    /// chunk and the doc path build it, so the two cannot disagree.
+    void FillAcquireFailure(const std::string& namespace_id,
+                            retrieval::NamespaceQueryResult& out) const;
+
     /// The existing chunk-level per-NS pipeline (Vector+BM25[+sparse] → multi-path RRF →
     /// rerank → top_k). The granularity=chunk path calls it as the explicit baseline.
     retrieval::NamespaceQueryResult ExecuteChunkRetrieval(
@@ -175,6 +198,7 @@ private:
     int candidate_multiplier_;
     int max_candidates_;
     bool doc_fts5_fallback_enabled_;
+    std::function<bool(const std::string&)> namespace_exists_;  ///< empty = not installed
 };
 
 }  // namespace cortrix::query
