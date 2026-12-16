@@ -19,7 +19,9 @@ nlohmann::json ToExplainJson(const QueryContext& ctx) {
     j["routing_decision_source"] = ctx.routing_decision_source;
     j["chat_path_triggered"] = ctx.chat_path_triggered;
     j["crag_verdict"] = ctx.crag_verdict;
-    j["crag_score"] = ctx.crag_score;
+    if (ctx.crag_verdict != "not_evaluated") {
+        j["crag_score"] = ctx.crag_score;
+    }
     j["ambiguous_action_taken"] = ctx.ambiguous_action_taken;
 
     // --- C class (anomaly debug; only when the capability ran + failed / explain) ---
@@ -46,7 +48,9 @@ nlohmann::json BuildExplainNode(const QueryContext& ctx, bool include_debug) {
     j["routing_decision_source"] = ctx.routing_decision_source;
     j["chat_path_triggered"] = ctx.chat_path_triggered;
     j["crag_verdict"] = ctx.crag_verdict;
-    j["crag_score"] = ctx.crag_score;
+    if (ctx.crag_verdict != "not_evaluated") {
+        j["crag_score"] = ctx.crag_score;
+    }
     j["ambiguous_action_taken"] = ctx.ambiguous_action_taken;
 
     // --- C class (anomaly debug — only when a capability ran AND failed) ---

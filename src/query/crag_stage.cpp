@@ -16,9 +16,14 @@ void CragStage::Apply(CrossNsResponse& resp, QueryContext& qctx) {
     if (evaluator_ == nullptr) return;
     if (QueryComplexityClassifier::ShouldSkipF37(qctx)) return;
 
+    if (!qctx.rerank) {
+        qctx.crag_verdict = "not_evaluated";
+        return;
+    }
+
     // Convert the post-rerank ResultItems to the RankedChunks the evaluator consumes
     // (RETRIEVAL_TYPES_SPEC §1: child_id + chunk_text + scores). The multi-signal
-    // feature engineering reads rerank_score + chunk_text.
+    // features read rerank_score; the classifier also receives chunk_text.
     std::vector<retrieval::RankedChunk> chunks;
     chunks.reserve(resp.results.size());
     for (const auto& it : resp.results) {
@@ -38,9 +43,8 @@ void CragStage::Apply(CrossNsResponse& resp, QueryContext& qctx) {
     evaluator_->EvaluateAndUpdateContext(qctx, chunks);
 
     // §6.3 verdict actions on the result set:
-    //   - ambiguous → fine-grained filter: keep the top-N/2 by rerank_score (the
-    //     results are already sorted best-first by the cross-NS gather, so this is a
-    //     prefix truncation to ceil(N/2)).
+    //   - ambiguous → fine-grained filter: keep the first ceil(N/2) results in the
+    //     existing cross-NS gather order.
     //   - correct / incorrect → keep the reranker top-K as-is (incorrect is a
     //     Phase-1 degraded return; the OBS counter already fired in the evaluator).
     if (qctx.crag_verdict == "ambiguous" && !resp.results.empty()) {
