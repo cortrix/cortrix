@@ -138,18 +138,29 @@ export function timezoneOffsetMs(date: Date, timeZone: string): number {
  * Convert a wall-clock time in `timeZone` to the corresponding UTC instant.
  *
  * `wall` is expressed as its UTC-epoch pseudo value (i.e. the same fields the
- * picker shows). Two correction passes are enough because a zone's offset is
- * a step function of the instant; the second pass lands on the correct side
- * of a DST transition.
+ * picker shows). If a forward offset change skips that time, use the first
+ * instant after the jump.
  */
 function zonedWallClockToUtc(wall: number, timeZone: string): number {
-  let ts = wall;
-  for (let i = 0; i < 2; i += 1) {
-    const next = wall - timezoneOffsetMs(new Date(ts), timeZone);
-    if (next === ts) break;
-    ts = next;
+  const first = wall - timezoneOffsetMs(new Date(wall), timeZone);
+  const second = wall - timezoneOffsetMs(new Date(first), timeZone);
+  if (first === second || second + timezoneOffsetMs(new Date(second), timeZone) === wall) {
+    return second;
   }
-  return ts;
+
+  // The two candidates straddle the gap. Find the transition itself when
+  // midnight falls anywhere inside the skipped interval.
+  let before = Math.min(first, second);
+  let after = Math.max(first, second);
+  while (after - before > 1) {
+    const midpoint = before + Math.floor((after - before) / 2);
+    if (midpoint + timezoneOffsetMs(new Date(midpoint), timeZone) < wall) {
+      before = midpoint;
+    } else {
+      after = midpoint;
+    }
+  }
+  return after;
 }
 
 /**

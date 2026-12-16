@@ -28,6 +28,7 @@ export function MemoryCard({ memory, explain, onEdit, onInvalidate }: MemoryCard
   const { t } = useTranslation();
   const timezone = useAppStore((s) => s.timezone);
   const invalidated = memory.status === 'invalidated';
+  const extractedAt = new Date(memory.extracted_at ?? NaN);
 
   return (
     <article
@@ -64,7 +65,7 @@ export function MemoryCard({ memory, explain, onEdit, onInvalidate }: MemoryCard
             <span className="font-mono">{memory.memory_id}</span>
             <span>
               {t('memory.extractedAt')}:{' '}
-              {formatInTimezone(new Date(memory.extracted_at), timezone)}
+              {Number.isNaN(extractedAt.getTime()) ? '—' : formatInTimezone(extractedAt, timezone)}
             </span>
             {explain && memory.extraction_method && (
               <ExtractionMethodBadge method={memory.extraction_method} />

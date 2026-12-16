@@ -134,6 +134,19 @@ describe('dateToMs', () => {
     expect(formatInTimezone(new Date(end), 'America/New_York')).toBe('2026-03-08 23:59');
   });
 
+  describe.each([
+    ['America/Santiago', '2026-09-06', '2026-09-05', '2026-09-06T04:00:00.000Z'],
+    ['America/Havana', '2026-03-08', '2026-03-07', '2026-03-08T05:00:00.000Z'],
+  ])('skipped midnight in %s', (zone, day, previousDay, transition) => {
+    it('starts the day at its first valid instant', () => {
+      expect(dateToMs(day, false, zone)).toBe(Date.parse(transition));
+    });
+
+    it('ends the previous day immediately before the transition', () => {
+      expect(dateToMs(previousDay, true, zone)).toBe(Date.parse(transition) - 1);
+    });
+  });
+
   it('keeps a 25-hour DST day inside the calendar day', () => {
     // US fall-back: 2026-11-01 is 25 hours long in New York.
     const start = dateToMs('2026-11-01', false, 'America/New_York')!;
