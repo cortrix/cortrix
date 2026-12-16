@@ -12,7 +12,9 @@ const char* ToString(StartupCheck c) {
     return "unknown";
 }
 
-StartupCheck StartupValidate(const EnricherConfig& config, llm::IHttpTransport& transport) {
+StartupCheck StartupValidate(const EnricherConfig& config, llm::IHttpTransport& transport,
+                             StartupProbeDetail* detail) {
+    if (detail) *detail = {};
     if (config.type != EnricherType::kLlm) {
         return StartupCheck::kNullType;  // null / local_ner → normal NullEnricher
     }
@@ -26,6 +28,13 @@ StartupCheck StartupValidate(const EnricherConfig& config, llm::IHttpTransport& 
     probe.timeout_ms = config.startup_probe_timeout_ms;
     probe.headers["Authorization"] = "Bearer " + config.api_key;
     llm::HttpResponse resp = transport.Send(probe);
+    if (detail) {
+        if (resp.network_ok) {
+            detail->http_status = resp.status_code;
+        } else {
+            detail->transport_error = resp.transport_error;
+        }
+    }
     return resp.ok() ? StartupCheck::kOk : StartupCheck::kEndpointUnreachable;  // scenario 3
 }
 

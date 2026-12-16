@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,6 +65,58 @@ TEST(EstimateTokensTest, AsciiWordsCounted) {
 TEST(EstimateTokensTest, CjkApproxOnePerChar) {
     // 4 CJK chars -> ~4 tokens.
     EXPECT_EQ(EstimateTokens("\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95"), 4u);
+}
+
+// Number of characters encoded with a 3-byte UTF-8 sequence (CJK ideographs and
+// full-width punctuation).
+size_t CountThreeByteChars(const std::string& s) {
+    size_t n = 0;
+    for (unsigned char c : s) {
+        if (c >= 0xE0 && c < 0xF0) ++n;
+    }
+    return n;
+}
+
+TEST(ParentChildChunkerTest, ChineseChildrenUseTheParentTokenEstimate) {
+    // The child level used to count each Chinese character as 2 tokens while the
+    // parent level counted 1, so a 200-token child held only 50 to 60 characters.
+    // Both levels now count 1, so with the defaults (child 200, overlap 20) a
+    // child holds up to about 220 characters.
+    //
+    // One paragraph of 15 copies of a 54-character Traditional Chinese sentence
+    // ("This contract takes effect on signing; its term is three years; ...").
+    const std::string sentence =
+        "\xe6\x9c\xac\xe5\x90\x88\xe7\xb4\x84\xe8\x87\xaa\xe7\xb0\xbd\xe8\xa8\x82"
+        "\xe6\x97\xa5\xe8\xb5\xb7\xe7\x94\x9f\xe6\x95\x88\xef\xbc\x8c\xe6\x9c\x89"
+        "\xe6\x95\x88\xe6\x9c\x9f\xe9\x96\x93\xe7\x82\xba\xe4\xb8\x89\xe5\xb9\xb4"
+        "\xef\xbc\x8c\xe6\x9c\x9f\xe6\xbb\xbf\xe5\x89\x8d\xe4\xb8\x89\xe5\x8d\x81"
+        "\xe6\x97\xa5\xe4\xbb\xbb\xe4\xb8\x80\xe6\x96\xb9\xe6\x9c\xaa\xe4\xbb\xa5"
+        "\xe6\x9b\xb8\xe9\x9d\xa2\xe9\x80\x9a\xe7\x9f\xa5\xe4\xbb\x96\xe6\x96\xb9"
+        "\xe7\xb5\x82\xe6\xad\xa2\xe8\x80\x85\xef\xbc\x8c\xe8\xa6\x96\xe7\x82\xba"
+        "\xe4\xbb\xa5\xe5\x90\x8c\xe4\xb8\x80\xe6\xa2\x9d\xe4\xbb\xb6\xe8\x87\xaa"
+        "\xe5\x8b\x95\xe7\xba\x8c\xe7\xb4\x84\xe4\xb8\x80\xe5\xb9\xb4\xe3\x80\x82";
+    ASSERT_EQ(CountThreeByteChars(sentence), 54u);
+    std::string para;
+    for (int i = 0; i < 15; ++i) para += sentence;
+
+    ParentChildChunker chunker;  // defaults: parent 1024, child 200, overlap 20
+    const ChunkerConfig& cfg = chunker.GetConfig();
+    auto r = chunker.Chunk(MakeInput({MakePage(1, {para})}));
+    ASSERT_TRUE(r.ok()) << r.status().message();
+    const auto& children = r.value().children;
+    ASSERT_FALSE(children.empty());
+
+    size_t longest = 0;
+    for (const auto& c : children) {
+        const size_t chars = CountThreeByteChars(c.child_text);
+        EXPECT_LE(chars, static_cast<size_t>(cfg.child_size + cfg.child_overlap))
+            << "child " << c.chunk_index << " is larger than child_size + overlap";
+        EXPECT_EQ(c.token_count, chars) << "child " << c.chunk_index;
+        longest = std::max(longest, chars);
+    }
+    // Sentence boundaries give children of three sentences (161 characters) plus
+    // the 20-character overlap. Counting 2 per character gave at most 63.
+    EXPECT_GE(longest, 150u);
 }
 
 // --- Core parent-child chunking -------------------------------------------------
@@ -286,6 +339,30 @@ TEST(ParentChildChunkerTest, ParagraphFallsBackToPageTextWhenNoParagraphs) {
     ASSERT_TRUE(r.ok());
     EXPECT_EQ(r.value().parents.size(), 1u);
     EXPECT_EQ(r.value().stats.succeeded_pages, 1u);
+}
+
+// --- Configured child size ------------------------------------------------------
+
+TEST(ParentChildChunkerTest, LargerChildSizeProducesLongerChildrenOnCjkText) {
+    // One long CJK paragraph, ~3000 characters (about 3000 tokens).
+    std::string unit = "\xe4\xb8\xad\xe6\x96\x87\xe6\xa3\x80\xe7\xb4\xa2\xe6\xb5\x8b\xe8\xaf\x95\xe6\xae\xb5\xe8\x90\xbd";  // 8 chars
+    std::string para;
+    for (int i = 0; i < 375; ++i) para += unit;
+    auto input = MakeInput({MakePage(1, {para})});
+
+    auto max_child_tokens = [&](int child_size) {
+        ChunkerConfig cfg;
+        cfg.child_size = child_size;
+        auto r = ParentChildChunker(cfg).Chunk(input);
+        EXPECT_TRUE(r.ok()) << r.status().message();
+        uint32_t m = 0;
+        for (const auto& c : r.value().children) m = std::max(m, c.token_count);
+        return m;
+    };
+    const uint32_t def = max_child_tokens(200);
+    const uint32_t big = max_child_tokens(400);
+    EXPECT_GT(big, def);
+    EXPECT_GT(big, 200u);
 }
 
 }  // namespace

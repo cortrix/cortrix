@@ -16,6 +16,7 @@ CMakeFiles/
 docs/
 *.md
 !README.md
+!NOTICE.md
 
 # IDE and editor files
 .vscode
@@ -57,6 +58,8 @@ deploy/
 !deploy/healthcheck.sh
 !deploy/download-models.sh
 !deploy/quickstart-bootstrap.sh
+!deploy/health-monitor.sh
+!deploy/parser-status.sh
 !deploy/model-manifest.tsv
 !deploy/fixtures/
 !deploy/fixtures/quickstart-demo.txt

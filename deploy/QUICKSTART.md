@@ -58,6 +58,10 @@ Add `--volumes` to remove the cached data and model assets as well.
 
 ## Scope
 
+The Quick Start profile (`CORTRIX_PROFILE: quickstart`, pinned in `deploy/docker-compose.yml`) parses only plain-text uploads (`.txt`, `.md`, `.markdown`). PDF, DOCX, PPTX, XLSX, HTML, and image uploads fail with `CX_ERR_PARSE_FAILED`; `parser_error` names the interpreter that was tried and explains how to enable the parser stack or correct `spc.python_bin`. CSV is not a supported upload format.
+
+To parse those other formats, run the image with `CORTRIX_PROFILE=full` (for example, pass `-e CORTRIX_PROFILE=full` to `docker run`). On first start, this installs the docling/PaddleOCR parser stack (about 2 GB) into the data volume. The base Compose file pins `quickstart`, so changing the shell variable or `.env` alone does not select `full`; use a Compose override for that profile.
+
 The Quick Start uses real BGE-M3 embedding and bge-reranker-v2-m3 reranking on
 CPU. External LLM roles and the built-in Agent remain disabled. The API at
 `127.0.0.1:8420` is the only published host socket; the metrics and Agent ports

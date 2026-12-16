@@ -14,6 +14,50 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# --- Build identity (cortrix_build_info metric labels git_commit / build_date) ---
+# Override with -DCORTRIX_GIT_COMMIT=<sha> / -DCORTRIX_BUILD_DATE=<UTC timestamp>
+# (the Dockerfiles pass CORTRIX_SOURCE_REVISION as CORTRIX_GIT_COMMIT, since the
+# build context has no .git).
+# Defaults: `git rev-parse --short=12 HEAD` when a git checkout is available,
+# and the current UTC time (CMake honors SOURCE_DATE_EPOCH). Unknown = empty.
+set(CORTRIX_GIT_COMMIT "" CACHE STRING "Git commit recorded in cortrix_build_info")
+set(CORTRIX_BUILD_DATE "" CACHE STRING "UTC build date recorded in cortrix_build_info")
+set(_cortrix_git_commit "${CORTRIX_GIT_COMMIT}")
+if(_cortrix_git_commit STREQUAL "")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _cortrix_git_commit
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _cortrix_git_rc)
+        if(NOT _cortrix_git_rc EQUAL 0)
+            set(_cortrix_git_commit "")
+        endif()
+    endif()
+endif()
+if(NOT _cortrix_git_commit MATCHES "^[0-9A-Fa-f]*$")
+    message(STATUS "CORTRIX_GIT_COMMIT is not a hex string; recording an empty commit")
+    set(_cortrix_git_commit "")
+endif()
+# Record at most the 12-character short form, whether given a full SHA or not.
+string(LENGTH "${_cortrix_git_commit}" _cortrix_git_commit_len)
+if(_cortrix_git_commit_len GREATER 12)
+    string(SUBSTRING "${_cortrix_git_commit}" 0 12 _cortrix_git_commit)
+endif()
+set(_cortrix_build_date "${CORTRIX_BUILD_DATE}")
+if(_cortrix_build_date STREQUAL "")
+    string(TIMESTAMP _cortrix_build_date "%Y-%m-%dT%H:%M:%SZ" UTC)
+endif()
+if(NOT _cortrix_build_date MATCHES "^[0-9A-Za-z:.+-]*$")
+    message(WARNING "CORTRIX_BUILD_DATE has unexpected characters; recording an empty date")
+    set(_cortrix_build_date "")
+endif()
+set_source_files_properties(src/common/build_info.cpp PROPERTIES COMPILE_DEFINITIONS
+    "CORTRIX_BUILD_GIT_COMMIT=\"${_cortrix_git_commit}\";CORTRIX_BUILD_DATE=\"${_cortrix_build_date}\"")
+
 include(cmake/CompilerFlags.cmake)
 include(cmake/Dependencies.cmake)
 
@@ -27,6 +71,8 @@ add_subdirectory(src/store/phnsw)
 # --- Static library: cortrix_core ---
 add_library(cortrix_core STATIC
     src/common/status.cpp
+    src/common/base64.cpp
+    src/common/build_info.cpp
     src/common/executor_engine.cpp
     src/common/in_memory_global_config.cpp
     # --- F48 §6.2 agent_llm config codec (D3.5 r2 · Wave P · P4) ---

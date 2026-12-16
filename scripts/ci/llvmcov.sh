@@ -33,9 +33,11 @@ PROF="$BUILD/prof"
 # F23 §4.1.bis dual-track gate: this script owns the core-17 BRANCH gate on the
 # clang region/branch metric (the line gates are owned by coverage.sh on gcov).
 CORE_BRANCH_MIN=80
-CORE_TARGET_TU_EXPECTED=317
-CORE_MAPPED_TU_EXPECTED=314
-CORE_TARGET_SOURCE_SHA256_EXPECTED="4e86934e2109eff7f536e4e538e9ae033109bf7fbb167aa0404c59fc7437b978"
+# Pinned cortrix_core source universe; scripts/ci/check_core_universe.py
+# checks it against CMakeLists.txt on every PR.
+CORE_TARGET_TU_EXPECTED=326
+CORE_MAPPED_TU_EXPECTED=323
+CORE_TARGET_SOURCE_SHA256_EXPECTED="9f5bc27314016ec8dcd3cc35a4db4fddca748c61a9c2a3942ea207b992a4d25f"
 
 CORE_DIRS=(
   src/store src/reranker src/spc src/query src/resource src/async

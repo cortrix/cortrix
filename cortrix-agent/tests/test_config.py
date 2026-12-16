@@ -50,3 +50,16 @@ def test_load_yaml_maps_claude_api_key(monkeypatch, tmp_path):
     assert result["LLM_PROVIDER"] == "claude"
     assert result["ANTHROPIC_API_KEY"] == "ak-yy"
     assert result["CLAUDE_MODEL"] == "claude-x"
+
+
+def test_rag_query_options_default_unset_and_read_from_env(monkeypatch):
+    s = config.Settings()
+    assert (s.rag_granularity, s.rag_include_parent, s.rag_parent_expand_top_k,
+            s.rag_parent_max_bytes) == (None, None, None, None)
+    monkeypatch.setenv("RAG_GRANULARITY", "chunk")
+    monkeypatch.setenv("RAG_INCLUDE_PARENT", "true")
+    monkeypatch.setenv("RAG_PARENT_EXPAND_TOP_K", "3")
+    monkeypatch.setenv("RAG_PARENT_MAX_BYTES", "8192")
+    s = config.Settings()
+    assert (s.rag_granularity, s.rag_include_parent, s.rag_parent_expand_top_k,
+            s.rag_parent_max_bytes) == ("chunk", True, 3, 8192)

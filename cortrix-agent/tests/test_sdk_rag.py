@@ -121,3 +121,38 @@ async def test_provider_retrieve_namespace_override():
     p = SdkRagProvider(_Client(), namespace="default")
     r = await p.retrieve("q", namespace="legal")
     assert r.chunks == []
+
+
+@pytest.mark.asyncio
+async def test_provider_sends_only_the_query_options_that_are_set():
+    class _Client:
+        def __init__(self):
+            self.kwargs = None
+
+        async def search(self, ns, query, top_k=5, **kwargs):
+            self.kwargs = kwargs
+            return {"results": [], "meta": {}}
+
+    client = _Client()
+    p = SdkRagProvider(
+        client,
+        top_k=4,
+        query_options={"granularity": "chunk", "include_parent": True,
+                       "parent_expand_top_k": None, "parent_max_bytes": None},
+    )
+    await p.retrieve("q")
+    assert client.kwargs == {"granularity": "chunk", "include_parent": True}
+
+    plain = _Client()
+    await SdkRagProvider(plain, query_options={"granularity": None}).retrieve("q")
+    assert plain.kwargs == {}  # nothing set -> the call is unchanged
+
+
+def test_normalize_prefers_parent_content_when_present():
+    # With parent expansion the section (parent_content) is the useful context.
+    res = {"results": [{"child_id": "c", "content": "chunk", "parent_content": "whole section"},
+                       {"child_id": "d", "content": "only chunk"}]}
+    rag = normalize_query_result(res)
+    assert [c.content for c in rag.chunks] == ["whole section", "only chunk"]
+    dc = _Result(results=[_Item(child_id="e", content="chunk", parent_content="section")])
+    assert normalize_query_result(dc).chunks[0].content == "section"

@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "cortrix/auth/api_key_auth.h"
+#include "cortrix/chunker/chunker_config.h"
 
 namespace cortrix {
 
@@ -101,8 +102,17 @@ struct SPCConfig {
     std::string parse_pdf_script;
     std::string parse_word_script;
     int parser_timeout_s = 120;
+    // Page limit per document for both upload paths (multipart and JSON / SDK).
+    // Pages past it are not indexed and the ready document carries a warning.
+    // 0 = no limit. Env: CORTRIX_SPC_MAX_PAGES.
+    int max_pages = 2000;
+    // Legacy keys: parsed and validated, but they do not size the chunks the
+    // ingest pipeline produces. Use `chunker` below for that.
     int chunk_size = 512;
     int chunk_overlap = 50;
+    // spc.chunker.{parent_size,child_size,child_overlap} (tokens). Only these
+    // three fields are configurable; the rest keep their ChunkerConfig defaults.
+    cortrix::chunker::ChunkerConfig chunker;
     int embedding_batch_size = 4;  // 4 = good default for both GPU and CPU batching
     // 0 = auto: 2 for an accelerator EP, min(4, cores) for CPU.
     int onnx_intra_threads = 0;
@@ -137,6 +147,7 @@ struct WatchDirConfig {
     std::string data_dir;
     std::string namespace_name = "default";
     bool watch_enabled = true;
+    bool recursive = true;
     double fsevents_latency_s = 0.5;
     int scan_batch_size = 100;
     int max_concurrent_imports = 50;
@@ -233,8 +244,8 @@ struct CortrixConfig {
     NamespaceConfig ns;
     EmbeddingConfig embedding;
     // Three independent LLM roles, each can use a different model/provider:
-    LlmConfig semantic_llm;  // Intent classification, reranking (future), query expansion (future)
-                              // Should be fast & cheap — called on every query
+    LlmConfig semantic_llm;  // Query variants (rag_fusion) and LLM rerank (llm_rerank), when a
+                              // request asks for them; intent routing does not call it
     LlmConfig vision_llm;    // OCR image enhancement — must be a multimodal model
                               // Inherits semantic_llm's provider/api_key/base_url if not set
     LlmConfig agent_llm;     // Conversational RAG & chat generation
@@ -278,8 +289,12 @@ CortrixConfig LoadConfig(const std::string& config_path);
 ///   - spc.worker_count >= 1
 ///   - spc.chunk_size >= 1
 ///   - spc.chunk_overlap >= 0 and < chunk_size
+///   - spc.chunker.* within the documented ranges, child_overlap < child_size,
+///     child_size <= parent_size, and child_size <= the reranker input limit
+///     when a reranker model is configured
 ///   - spc.task_timeout_s >= 0
 ///   - spc.parser_timeout_s >= 0
+///   - spc.max_pages >= 0
 ///   - spc.embedding_batch_size >= 1
 ///   - log.level in {"trace","debug","info","warn","error","critical","off"}
 ///   - log.format in {"json","text"}

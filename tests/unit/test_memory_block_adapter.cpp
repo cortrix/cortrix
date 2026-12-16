@@ -61,6 +61,44 @@ TEST_F(MemoryBlockAdapterTest, InsertAndGetRoundTrip) {
     EXPECT_EQ(got.value().metadata_json.value("memory_type", ""), "fact");
 }
 
+// Writing a memory creates the synthetic memory document that anchors memory
+// blocks; the namespace's document count does not include it.
+TEST_F(MemoryBlockAdapterTest, MemoryDocumentIsNotCountedAsADocument) {
+    CortrixDoc doc;
+    doc.source_type = "upload";
+    doc.source_path = "notice.txt";
+    ASSERT_EQ(store_->doc_create(doc), 0);
+    int64_t before = -1;
+    ASSERT_EQ(store_->doc_count(&before), 0);
+    ASSERT_EQ(before, 1);
+
+    ASSERT_TRUE(adapter_->InsertMemoryBlock(MakeRec(
+        "01MEMDOC1", "alice", "uses the v1 SDK",
+        FactMeta("alice", "fact", "active", "2026-06-12T11:00:00Z", 0.9))).ok());
+
+    CortrixDoc memory_doc;
+    ASSERT_EQ(store_->doc_get(kMemoryDocId, memory_doc), 0);  // the anchor row exists
+    int64_t after = -1;
+    ASSERT_EQ(store_->doc_count(&after), 0);
+    EXPECT_EQ(after, 1);  // and is not counted
+}
+
+TEST_F(MemoryBlockAdapterTest, RecordsCarryAdapterNamespace) {
+    MemoryBlockAdapter ns_adapter(*store_, nullptr, nullptr, "ns_a");
+    ASSERT_TRUE(ns_adapter.InsertMemoryBlock(MakeRec(
+        "01MEMNS1", "alice", "in Shanghai",
+        FactMeta("alice", "fact", "active", "2026-06-12T09:00:00Z", 0.9))).ok());
+    auto got = ns_adapter.GetMemoryBlock("01MEMNS1");
+    ASSERT_TRUE(got.ok());
+    EXPECT_EQ(got.value().ns_id, "ns_a");
+    auto listed = ns_adapter.ListByUser("alice");
+    ASSERT_TRUE(listed.ok());
+    ASSERT_EQ(listed.value().size(), 1u);
+    EXPECT_EQ(listed.value()[0].ns_id, "ns_a");
+    // Default adapter leaves ns_id empty.
+    EXPECT_TRUE(adapter_->GetMemoryBlock("01MEMNS1").value().ns_id.empty());
+}
+
 TEST_F(MemoryBlockAdapterTest, ListByUserFiltersByOwnerAndOrdersNewestFirst) {
     ASSERT_TRUE(adapter_->InsertMemoryBlock(MakeRec(
         "01MEMA1", "alice", "in Shanghai",

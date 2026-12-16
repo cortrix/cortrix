@@ -113,6 +113,10 @@ Status DocumentProcessor::ProcessTask(const TaskInfo& task) {
             {"task_id", task.task_id},
             {"page_number", result.failed_pages.empty() ? -1 : result.failed_pages.front()},
             {"parser_error", result.error_msg},
+            // The parser's own code and structured context (for a double failure,
+            // errors[] with each parser's reason).
+            {"parser_code", ParserErrorCodeString(result.status)},
+            {"parser_detail", result.structured_data},
         };
         return finalizer_.Fail(task, F42ErrorCodeString(F42ErrorCode::kParseFailed),
                                result.error_msg, sd, t_start);
@@ -137,6 +141,8 @@ Status DocumentProcessor::ProcessTask(const TaskInfo& task) {
         // docs show their real name (mirroring upload_handler), instead of the internal
         // batch_tmp materialize path. Fall back to filepath if no filename was given.
         spc_task.source_path = task.filename.empty() ? task.filepath : task.filename;
+        // The parser read the materialized copy (minted name); index the caller's name.
+        spc_task.original_filename = task.filename;
         spc_task.content_hash = task.content_hash;
         spc_task.processing_level = 3;  // L3 full processing for async large docs
         spc_task.source_type = "file";

@@ -8,6 +8,8 @@
 // before documents gained the status column.
 
 #include <gtest/gtest.h>
+#include <thread>
+#include <atomic>
 
 #include <sqlite3.h>
 
@@ -275,6 +277,63 @@ TEST_F(DocVersionsStoreTest, PublicationMarksReadyAndRetiresTogether) {
     EXPECT_EQ(Column(v1, "deleted_from_status"), "ready");
     EXPECT_EQ(Column(v1, "deleted_at"), "7000");
     EXPECT_FALSE(InTransaction());
+}
+
+// A ready message (a caveat such as a page-limit warning) is part of the ready write.
+TEST_F(DocVersionsStoreTest, PublicationStoresTheReadyMessageWithTheStatus) {
+    const std::string v1 = Create("http_upload", "a.md", DocStatus::kReady, kDay1);
+    const std::string v2 = Create("http_upload", "a.md", DocStatus::kProcessing, kDay2);
+    int64_t retired = -1;
+    const std::string msg = "CX_WARN_PAGES_TRUNCATED: indexed the first 2 of 3 pages";
+    ASSERT_EQ(store_->doc_publish_version(v2, 7000, &retired, msg), 0);
+    EXPECT_EQ(retired, 1);
+    EXPECT_EQ(StatusOf(v2), DocStatus::kReady);
+    EXPECT_EQ(Column(v2, "error_message"), msg);
+    EXPECT_EQ(StatusOf(v1), DocStatus::kDeleted);
+    // Without a message the ready write still clears any earlier one.
+    const std::string v3 = Create("http_upload", "a.md", DocStatus::kProcessing, kDay3);
+    ASSERT_EQ(store_->doc_update_status(v3, DocStatus::kProcessing, "old note"), 0);
+    ASSERT_EQ(store_->doc_publish_version(v3, 8000, &retired), 0);
+    EXPECT_EQ(Column(v3, "error_message"), "");
+}
+
+// A failed publication applies neither the status nor the message.
+TEST_F(DocVersionsStoreTest, RefusedCommitLeavesNoReadyMessageBehind) {
+    Create("http_upload", "a.md", DocStatus::kReady, kDay1);
+    const std::string v2 = Create("http_upload", "a.md", DocStatus::kProcessing, kDay2);
+    FailCommitWhen(v2, "ready");
+    int64_t retired = -1;
+    EXPECT_EQ(store_->doc_publish_version(v2, 7000, &retired, "CX_WARN_PAGES_TRUNCATED: x"), -1);
+    EXPECT_EQ(StatusOf(v2), DocStatus::kProcessing);
+    EXPECT_EQ(Column(v2, "error_message"), "");
+}
+
+// Readers polling while documents are published with a message never observe one
+// that is ready without it (the status and the message are one write).
+TEST_F(DocVersionsStoreTest, ReadersNeverSeeReadyWithoutTheMessage) {
+    const std::string msg = "CX_WARN_PAGES_TRUNCATED: indexed the first 2 of 3 pages";
+    for (int i = 0; i < 50; ++i) {
+        const std::string v = Create("file", "p" + std::to_string(i) + ".md",
+                                     DocStatus::kProcessing, kDay2);
+        std::atomic<bool> done{false};
+        std::atomic<int> bad{0};
+        std::thread reader([&] {
+            while (!done.load()) {
+                CortrixDoc row;
+                if (store_->doc_get(v, row) == 0 && row.status == DocStatus::kReady &&
+                    row.error_message.empty()) {
+                    bad.fetch_add(1);
+                }
+            }
+        });
+        int64_t retired = 0;
+        EXPECT_EQ(store_->doc_publish_version(v, 7000, &retired, msg), 0);
+        // Keep reading a little after the write as well.
+        for (int k = 0; k < 20; ++k) std::this_thread::yield();
+        done.store(true);
+        reader.join();
+        ASSERT_EQ(bad.load(), 0) << "a reader saw ready without the message (iteration " << i << ")";
+    }
 }
 
 TEST_F(DocVersionsStoreTest, OnlyUploadedAndWatchedVersionsRetireOlderRows) {

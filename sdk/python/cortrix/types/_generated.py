@@ -72,6 +72,7 @@ class Document:
     content_hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
     created_at: Optional[str] = None
+    warnings: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass
@@ -83,6 +84,9 @@ class DocumentTask:
     namespace: Optional[str] = None
     progress: Optional["DocumentProgress"] = None
     created_at: Optional[str] = None
+    error_code: Optional[str] = None
+    error_msg: Optional[str] = None
+    structured_data: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -98,7 +102,7 @@ class UploadDocumentResult:
 
 @dataclass
 class QueryFilter:
-    """Restricts results to documents that match every condition given. Keys other than `tags` and `date_range` are not applied; the response lists them in a `meta.warnings` entry with code `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or date format is rejected with 400 `CX_ERR_BAD_REQUEST`."""
+    """Restricts results to documents that match every condition given. The filter is applied to the candidates that retrieval returns, not during retrieval, so a selective filter can return fewer than `top_k` results, or none, even when matching documents exist. Keys other than `tags` and `date_range` are not applied; the response lists them in a `meta.warnings` entry with code `CX_WARN_FILTER_KEY_IGNORED`. A wrong type or date format is rejected with 400 `CX_ERR_BAD_REQUEST`."""
     tags: Optional[List[str]] = None
     date_range: Optional[Dict[str, Any]] = None
 
@@ -114,6 +118,8 @@ class QueryRequest:
     include_sources: Optional[bool] = None
     route: Optional[Literal["auto", "simple", "complex", "chat"]] = None
     rag_fusion: Optional[bool] = None
+    crag: Optional[bool] = None
+    granularity: Optional[Literal["auto", "chunk", "doc", "both"]] = None
     include_parent: Optional[bool] = None
     parent_expand_top_k: Optional[int] = None
     parent_max_bytes: Optional[int] = None
@@ -234,7 +240,7 @@ class Memory:
     memory_id: str
     content: str
     memory_type: Literal["fact", "preference", "event"]
-    status: Literal["valid", "invalidated"]
+    status: Literal["active", "tentative", "invalidated"]
     source_session_id: Optional[str] = None
     source_interaction_id: Optional[str] = None
     created_at: Optional[str] = None
@@ -558,6 +564,7 @@ class BatchSubmitDocument:
     """One document in a batch submission."""
     doc_id: str
     content: str
+    content_encoding: Optional[Literal["utf-8", "base64"]] = None
     metadata: Optional[Dict[str, Any]] = None
 
 

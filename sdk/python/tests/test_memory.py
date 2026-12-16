@@ -10,7 +10,7 @@ import respx
 from cortrix import Cortrix
 from cortrix.types import MemoryCreateAck, MemoryDeleteAck, MemoryEditAck, MemoryList, MemorySearchResponse
 
-_MEM = {"memory_id": "m1", "content": "x", "memory_type": "fact", "status": "valid"}
+_MEM = {"memory_id": "m1", "content": "x", "memory_type": "fact", "status": "active"}
 _SEARCH = {
     "results": [
         {

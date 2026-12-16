@@ -22,9 +22,9 @@ Cortrix is in active pre-release development. Nothing on this page is a producti
 | Docker Quick Start | `Preview` | The Compose deployment builds from source, downloads the pinned local models, and serves the loopback API; it is for local evaluation, without authentication. |
 | Namespaces, documents, and query | `Preview` | Core surfaces exist and are documented; verify against your runtime before production use. |
 | Directory watchers | `Preview` | Adding, listing, and removing a watcher are documented; removing a watcher also purges the documents it imported. `GET /watch/{id}/events` is not implemented on this line and returns 404. |
-| Explicit memory write, list, edit, and delete | `Preview` | The four endpoints exist and are documented. Read explicit memories back with `GET /memory`; semantic search over them (`POST /memory/search` and `/query`) does not return results on this line. |
-| Self-service memory correction | `Preview` | The manual invalidate and restore flow and its audit trail are documented in [Agent Memory Correction](agent-memory-correction.md) and present; automatic contradiction handling depends on memory extraction, which is `In development`. |
-| MCP server | `Preview` | The local stdio adapter supports modern `2026-07-28` (`server/discover`) and legacy `2025-11-25` (initialize); verify it against your target server and API. |
+| Explicit memory write, list, edit, and delete | `Preview` | The four endpoints exist and are documented. `GET /memory` lists explicit memories, and `POST /memory/search` returns them for the same user and namespace. Normal document retrieval through `POST /query` does not include memory records. |
+| Self-service memory correction | `Preview` | Manual invalidate (`DELETE /memory/{id}`) and admin revoke (`POST /memory/invalidations/{id}/revoke`) are present, and memory actions are recorded in the operations log; [Agent Memory Correction](agent-memory-correction.md) describes the wider design, and automatic contradiction handling depends on memory extraction, which is `In development`. |
+| MCP server | `Preview` | The local stdio adapter supports modern `2026-07-28` (`server/discover`) and legacy `2025-11-25` (initialize); verify it against your target server and API. The admin tool `cortrix_admin_db_credential_register` takes a database connection string, password included, as a tool argument, so the password passes through the model; to avoid that, register the connection with `POST /api/v1/admin/db-connections` yourself and give the agent only the returned `ref_id` (see the [cortrix-mcp README](../cortrix-mcp/README.md#admin-2--require-roleadmin)). |
 | Python SDK | `Preview` | The typed models are generated from the published specification, and CI fails when the two drift. The resource methods are tested against mocked responses rather than a live server, so compatibility follows the live API contract. |
 | Framework adapters (`cortrix-skills`) | `Preview` | Tool definitions for LangChain, Claude, and OpenAI install from PyPI and are test-covered; a full round trip depends on your LLM provider. |
 | pgcortrix | `In development` | The SQL contract and helper exist with standalone tests; loading into a live PostgreSQL and `pg_regress` integration have not been run on this line. |
@@ -91,6 +91,22 @@ The built-in Agent offers fixed-flow chat only.
 Published benchmark numbers must link to immutable measured artifacts and methodology. The current accepted scope is the pinned [four-corpus CPU measurement bundle](https://github.com/cortrix/cortrix-benchmarks/tree/4b94390c1d5f7be95065e7483362ec7f93774ed7/results/published/beir-four-corpus-cpu-2026-08-v1): full-corpus SciFact, NFCorpus, and FiQA with every judged test query, plus full-corpus Quora with the first 2,000 of 10,000 judged queries. It was measured against Core `79a4eb17c62521338d1ac47a9749e6230e87e69b` with public runner commit `9490520c24a96ed97b80073ed3ebab096b80550b`.
 
 The bundle measures retrieval quality at `top_k=10`. It is not evidence of end-to-end answer quality, concurrent production latency or capacity, security or compliance properties, competitive ranking, or business outcomes. Comparisons across independently ingested namespaces carry the bundle's measured variation floor; Quora is the only strictly controlled shared-namespace arm comparison.
+
+## Retrieval Language Boundaries
+
+The retrieval routes do not treat every language alike on this release line:
+
+- **Keyword search does not segment Chinese.** The lexical (BM25) route and the
+  document-level full-text match use SQLite's `unicode61` tokenizer, which has no
+  word dictionary: a run of Chinese characters between two punctuation marks is one
+  term, and the lexical route splits the query text on whitespace only. A query word therefore
+  matches a passage only when it equals a whole such run, so on Chinese text the
+  keyword route returns little and results come mainly from dense-vector retrieval.
+  The same applies to other text written without spaces between words.
+- **Sparse retrieval** splits text on whitespace as well; see the sparse retrieval
+  row in the [Feature Index](feature-index.md).
+- **Reranking** has been measured on English corpora only; see
+  [Reranking Applicability](operations/reranking-applicability.md).
 
 ## Production Boundary
 

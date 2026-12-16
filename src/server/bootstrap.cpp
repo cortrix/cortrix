@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -13,6 +14,7 @@
 #include <sqlite3.h>
 
 #include "cortrix/logging/logging.h"
+#include "cortrix/common/build_info.h"
 #include "cortrix/common/version.h"  // [P5] single SoT for the version string
 #include "cortrix/auth/api_key_auth.h"
 // [D3.5 r2 · Wave P · P1] P08-CE auth: platform.db + bootstrap + API Keys REST.
@@ -76,6 +78,7 @@
 // [V1.0 acceptance · Wave2 integration] A3 startup validation / A4+TC4 F13 agent_trace
 // global wiring / A6 doc-summary discover route / F query-trace EngineInstrumentation.
 #include "cortrix/onnx/startup_validator.h"               // A3 F22 fail-fast ONNX validation
+#include "cortrix/onnx/onnx_cli.h"
 #include "cortrix/auth/auth_middleware.h"                 // A6 WithAuth for the discover route
 #include "cortrix/doc_summary/discover_handler.h"         // A6 GET /documents/discover
 #include "cortrix/agent_trace/agent_trace_schema.h"       // TC4 agent_trace in global catalog.db
@@ -200,6 +203,11 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         return *rc;
     }
 
+    if (auto rc = cortrix::onnx::MaybeRunRuntimeVersionCli(argc, argv, std::cout, std::cerr);
+        rc.has_value()) {
+        return *rc;
+    }
+
     // Parse --config <path> argument
     std::string config_path;
     for (int i = 1; i < argc; ++i) {
@@ -226,6 +234,11 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     //  13. Start SPC workers + HTTP listen
     // ---------------------------------------------------------------
 
+    if (cortrix::onnx::HasCheckOnnxFlag(argc, argv) &&
+        !cortrix::onnx::CheckOnnxConfigReadable(config_path, std::cerr)) {
+        return 1;
+    }
+
     // 1. Load config
     auto config = cortrix::LoadConfig(config_path);
     const auto config_errors = cortrix::ValidateConfig(config);
@@ -235,6 +248,10 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             std::cerr << "  - " << error << '\n';
         }
         return 1;
+    }
+
+    if (cortrix::onnx::HasCheckOnnxFlag(argc, argv)) {
+        return cortrix::onnx::RunCheckOnnxCli(config, std::cout, std::cerr);
     }
 
     // 2. Initialize logging
@@ -532,7 +549,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         f06_factory.SetFallbackParser(std::make_unique<cortrix::spc::PaddleOCRParser>(pc));
     }
 
-    cortrix::chunker::ParentChildChunker pc_chunker(cortrix::chunker::ChunkerConfig{});
+    // spc.chunker.{parent_size,child_size,child_overlap} flow in here (validated by
+    // ValidateConfig above); every other ChunkerConfig field keeps its default.
+    cortrix::chunker::ParentChildChunker pc_chunker(config.spc.chunker);
     cortrix::BlockAssembler assembler;
     // [D3.5 wire · gap①] F03 enricher (plan B, F03 §2.7.bis): the connection triple
     // comes from the config.yaml `enricher_llm` role (symmetric with doc_summary_llm);
@@ -567,14 +586,16 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             enricher_cfg.max_tokens = std::min(
                 config.enricher_llm.max_tokens, cortrix::spc::kEnricherMaxTokensCap);
         }
-        CORTRIX_LOG_INFO("main",
-                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
-                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
-                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
     } else {
         CORTRIX_LOG_INFO("main", "F03 enricher disabled (enricher_llm not configured)");
     }
     auto enricher = cortrix::spc::CreateEnricher(enricher_cfg);
+    if (config.enricher_llm.IsConfigured() && enricher->Name() == "LlmEnricher") {
+        CORTRIX_LOG_INFO("main",
+                         "F03 enricher enabled (model={} timeout_ms={} batch_size={} max_tokens={})",
+                         config.enricher_llm.model, enricher_cfg.task_timeout_ms,
+                         enricher_cfg.batch_size, enricher_cfg.max_tokens);
+    }
 
     // [I1 · GS-2] Enricher chain (F03 → F35 → F38, fail-soft serial). The chain
     // supersedes the single F03 enricher above when it has any available member.
@@ -697,6 +718,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     //     dispatch (kTaskDocParse → DocumentProcessor; kTaskDocSummary →
     //     F41AsyncWorker, only when doc_summary_llm is configured).
     auto f42_config = std::make_shared<cortrix::InMemoryGlobalConfig>();
+    // One page limit for both upload paths (spc.max_pages, 0 = none); the async
+    // document processor reads it here.
+    f42_config->Set("f42.async_max_pages", std::to_string(config.spc.max_pages));
     f42_config->Set("f42.worker_pool_size",
                     std::to_string(config.spc.worker_count > 0 ? config.spc.worker_count : 2));
     // Default 4 (parser-subprocess memory protection); explicitly raisable via
@@ -763,6 +787,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // proxy, breaking the doc_processor → spc_mgr → pipeline(seam) → worker_pool cycle.
     auto pipeline = std::make_unique<cortrix::SPCPipeline>(
         f06_factory, pc_chunker, embedder, assembler, *enricher);
+    pipeline->SetMaxPages(config.spc.max_pages);  // multipart path; async: f42.async_max_pages
     cortrix::SPCManager spc_mgr(config.spc, ns_pool, std::move(pipeline));
     // [I1 · GS-2] Install the enricher chain on the managed pipeline (no-op when the
     // chain has no available member → pipeline keeps the single-enricher path).
@@ -1427,7 +1452,8 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // OpenMetrics endpoint on a loopback-only, separate port. The MetricsServer
     // always renders the DeployMetrics gauges (disk/shutdown/uptime/build_info); the
     // §5.3 subsystem recorders are AddSource()'d below.
-    cortrix::deploy::DeployMetrics::Instance().SetBuildInfo(cortrix::kCortrixVersion, "", "");
+    cortrix::deploy::DeployMetrics::Instance().SetBuildInfo(
+        cortrix::kCortrixVersion, cortrix::BuildGitCommit(), cortrix::BuildDate());
     cortrix::deploy::DeployMetrics::Instance().MarkStart();
     int metrics_port = 9091;
     if (const char* value = std::getenv("CORTRIX_METRICS_PORT"); value && *value) {

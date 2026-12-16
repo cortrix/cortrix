@@ -65,12 +65,14 @@ _DEFAULT_WAIT_TIMEOUT = 300.0
 
 def _read_content(
     file: Union[str, Path, BinaryIO], filename: Optional[str]
-) -> tuple[str, str]:
-    """Return ``(content, filename)``.
+) -> tuple[str, str, Optional[str]]:
+    """Return ``(content, filename, content_encoding)``.
 
-    Text files are sent verbatim; binary content is base64-encoded (the spec's
-    ``content`` field accepts text or base64). A path supplies its basename when
-    ``filename`` is omitted; a file-like object requires an explicit filename.
+    Text files are sent verbatim (``content_encoding`` None, the server default
+    ``utf-8``); anything that is not valid UTF-8, such as a PDF, is base64-encoded
+    and marked ``"base64"`` so the server decodes it back to the original bytes.
+    A path supplies its basename when ``filename`` is omitted; a file-like object
+    requires an explicit filename.
     """
     if isinstance(file, (str, Path)):
         p = Path(file)
@@ -88,16 +90,21 @@ def _read_content(
         if isinstance(raw, str):
             raw = raw.encode("utf-8")
     try:
-        content = raw.decode("utf-8")
+        return raw.decode("utf-8"), resolved, None
     except UnicodeDecodeError:
-        content = base64.b64encode(raw).decode("ascii")
-    return content, resolved
+        return base64.b64encode(raw).decode("ascii"), resolved, "base64"
 
 
 def _upload_body(
-    namespace: str, content: str, filename: str, metadata: Optional[dict[str, Any]]
+    namespace: str,
+    content: str,
+    filename: str,
+    metadata: Optional[dict[str, Any]],
+    content_encoding: Optional[str] = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"namespace": namespace, "content": content, "filename": filename}
+    if content_encoding is not None:
+        body["content_encoding"] = content_encoding
     if metadata is not None:
         body["metadata"] = metadata
     return body
@@ -133,7 +140,8 @@ def _batch_body(
     """Build the batch-submit request body (TD-F42-BULK §2.2).
 
     ``documents`` items are passed through verbatim (each needs a ``doc_id`` +
-    ``content``; optional ``filename`` / ``metadata``) so the caller controls the
+    ``content``; optional ``filename`` / ``metadata``, and ``content_encoding:
+    "base64"`` for base64-encoded binary content) so the caller controls the
     client-supplied ``doc_id``. ``on_duplicate`` is validated client-side to fail
     fast before the round-trip.
     """
@@ -165,11 +173,11 @@ class Documents(SyncResource):
 
         Poll progress via :meth:`task_progress`, or use :meth:`upload_and_wait`.
         """
-        content, resolved = _read_content(file, filename)
+        content, resolved, encoding = _read_content(file, filename)
         raw = self._client._request(
             "POST",
             PATH_DOCUMENTS,
-            json=_upload_body(namespace, content, resolved, metadata),
+            json=_upload_body(namespace, content, resolved, metadata, encoding),
         )
         return _task_from_wire(raw)
 
@@ -302,11 +310,11 @@ class AsyncDocuments(AsyncResource):
         filename: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> DocumentTask:
-        content, resolved = _read_content(file, filename)
+        content, resolved, encoding = _read_content(file, filename)
         raw = await self._client._request(
             "POST",
             PATH_DOCUMENTS,
-            json=_upload_body(namespace, content, resolved, metadata),
+            json=_upload_body(namespace, content, resolved, metadata, encoding),
         )
         return _task_from_wire(raw)
 

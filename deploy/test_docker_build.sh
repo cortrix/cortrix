@@ -16,14 +16,15 @@ echo "Cortrix Docker QuickStart contract tests"
 echo "Test 1: required files and shell syntax"
 for file in Dockerfile docker-compose.yml cortrix.yaml supervisord.conf \
     entrypoint.sh healthcheck.sh download-models.sh quickstart-bootstrap.sh \
-    model-manifest.tsv fixtures/quickstart-demo.txt; do
+    health-monitor.sh parser-status.sh model-manifest.tsv fixtures/quickstart-demo.txt; do
     if [ -f "$DEPLOY_DIR/$file" ]; then
         pass "$file exists"
     else
         fail "$file is missing"
     fi
 done
-for file in entrypoint.sh healthcheck.sh download-models.sh quickstart-bootstrap.sh; do
+for file in entrypoint.sh healthcheck.sh download-models.sh quickstart-bootstrap.sh \
+    health-monitor.sh parser-status.sh; do
     if bash -n "$DEPLOY_DIR/$file"; then
         pass "$file syntax is valid"
     else
@@ -69,7 +70,8 @@ COMPOSE="$DEPLOY_DIR/docker-compose.yml"
 for contract in 'CORTRIX_PROFILE: quickstart' 'CORTRIX_LLM_ENABLED: "false"' \
     'CORTRIX_AGENT_ENABLED: "false"' 'CORTRIX_QUICKSTART_BOOTSTRAP_ENABLED: "true"' \
     'CORTRIX_SERVER_ALLOW_UNAUTHENTICATED_CONTAINER_BIND: "true"' \
-    "127.0.0.1:\${CORTRIX_HTTP_PORT:-8420}:8420" 'CORTRIX_SOURCE_REVISION:'; do
+    "\${CORTRIX_PUBLISH_HOST:-127.0.0.1}:\${CORTRIX_HTTP_PORT:-8420}:8420" \
+    'CORTRIX_SOURCE_REVISION:'; do
     if contains "$COMPOSE" "$contract"; then
         pass "Compose contains $contract"
     else
@@ -105,6 +107,7 @@ fi
 echo "Test 4: runtime proof and no-stub contract"
 BOOTSTRAP="$DEPLOY_DIR/quickstart-bootstrap.sh"
 SUPERVISOR="$DEPLOY_DIR/supervisord.conf"
+MONITOR="$DEPLOY_DIR/health-monitor.sh"
 CORE_BOOTSTRAP="$PROJECT_DIR/src/server/bootstrap.cpp"
 for contract in '"rerank":true' 'cortrix_onnx_inference_duration_seconds_count' \
     'cortrix_reranker_score_duration_seconds_count' 'quickstart-demo.txt' \
@@ -118,7 +121,9 @@ done
 if contains "$SUPERVISOR" 'autostart=%(ENV_CORTRIX_AGENT_ENABLED)s' && \
    contains "$SUPERVISOR" '[program:quickstart-bootstrap]' && \
    contains "$SUPERVISOR" 'autostart=%(ENV_CORTRIX_QUICKSTART_BOOTSTRAP_ENABLED)s' && \
-   contains "$SUPERVISOR" 'supervisorctl -c /etc/supervisor/conf.d/cortrix.conf restart cortrix-server'; then
+   contains "$SUPERVISOR" 'command=/app/scripts/health-monitor.sh' && \
+   contains "$MONITOR" 'SUPERVISOR_CONF=/etc/supervisor/conf.d/cortrix.conf' && \
+   contains "$MONITOR" 'supervisorctl -c "$SUPERVISOR_CONF" restart cortrix-server'; then
     pass "Supervisor process gates and control socket are configured"
 else
     fail "Supervisor process gates or control socket are incomplete"
@@ -142,6 +147,21 @@ for contract in 'org.opencontainers.image.revision' 'model-manifest.tsv' \
     fi
 done
 
+echo "Test 6: CUDA Dockerfile ships the same QuickStart deploy files"
+CUDA_DOCKERFILE="$DEPLOY_DIR/Dockerfile.cuda"
+for contract in 'COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv' \
+    'COPY deploy/quickstart-bootstrap.sh /app/scripts/quickstart-bootstrap.sh' \
+    'COPY deploy/fixtures/quickstart-demo.txt /app/fixtures/quickstart-demo.txt' \
+    'COPY deploy/health-monitor.sh /app/scripts/health-monitor.sh' \
+    'COPY deploy/parser-status.sh /app/scripts/parser-status.sh' \
+    'COPY deploy/download-models.sh /app/scripts/download-models.sh'; do
+    if contains "$DOCKERFILE" "$contract" && contains "$CUDA_DOCKERFILE" "$contract"; then
+        pass "both Dockerfiles contain: $contract"
+    else
+        fail "Dockerfile and Dockerfile.cuda differ on: $contract"
+    fi
+done
+
 if [ "${CORTRIX_TEST_DOCKER_BUILD:-0}" = "1" ]; then
     if docker build --build-arg CORTRIX_SOURCE_REVISION=test-revision \
         -t cortrix:quickstart-contract-test -f "$DOCKERFILE" "$PROJECT_DIR"; then
@@ -152,6 +172,30 @@ if [ "${CORTRIX_TEST_DOCKER_BUILD:-0}" = "1" ]; then
 else
     echo "  [SKIP] Docker image build (set CORTRIX_TEST_DOCKER_BUILD=1)"
 fi
+
+echo "Test 7: both Dockerfiles pass the source revision into CMake"
+for dockerfile in "$DOCKERFILE" "$DEPLOY_DIR/Dockerfile.cuda"; do
+    for contract in 'ARG CORTRIX_SOURCE_REVISION=local-source' \
+        '-DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}"'; do
+        if contains "$dockerfile" "$contract"; then
+            pass "$(basename "$dockerfile") contains $contract"
+        else
+            fail "$(basename "$dockerfile") is missing $contract"
+        fi
+    done
+done
+
+echo "Test 8: .dockerignore keeps every deploy file the Dockerfiles copy"
+DOCKERIGNORE="$PROJECT_DIR/.dockerignore"
+for dockerfile in "$DOCKERFILE" "$DEPLOY_DIR/Dockerfile.cuda"; do
+    for src in $(awk '$1 == "COPY" { for (i = 2; i < NF; i++) if ($i ~ /^deploy\//) print $i }' "$dockerfile"); do
+        if grep -Fxq -- "!$src" "$DOCKERIGNORE"; then
+            pass "$(basename "$dockerfile"): .dockerignore keeps $src"
+        else
+            fail "$(basename "$dockerfile"): .dockerignore excludes $src"
+        fi
+    done
+done
 
 TOTAL=$((PASS + FAIL))
 echo "Results: $PASS/$TOTAL passed, $FAIL failed"

@@ -517,14 +517,37 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteChunkRetrieval(
         vector_result.route_name = "vector";
         vector_result.status = RouteStatus::kSkipped;
         if (past_deadline()) return MakeNamespaceTimeoutRow(namespace_id, t0);
+        // SearchWidening passes and the hit loop share this memo so each block is
+        // read once per query on chunk-only routes.
+        std::unordered_map<uint64_t, std::pair<CortrixBlock, std::string>> chunk_only_dense;
+        std::unordered_set<uint64_t> chunk_only_rejected;
         if (ctx.enable_vector) {
             VectorSearcher vec_searcher(facade.vec_index(), embedder_);
-            // §3.8 W2: the ANN pool mixes chunk + hype (≤3) + contextual (≤1)
-            // points per fully-enriched chunk, so over-fetch to keep the
-            // distinct-chunk depth (F38 §8.1 top_k*4 spirit; the aux points are
-            // votes for their chunks, not waste, so 3× is enough headroom).
-            const int vec_k = chunk_only_route ? candidate_k : candidate_k * 3;
-            vector_result = vec_searcher.Search(ctx.query, vec_k, kRouteTimeoutUs);
+            // Simple/chat widen until candidate_k chunk hits are found, the index
+            // is exhausted, candidate_k*3*16 points are fetched, or time runs out.
+            // Complex keeps the mixed ANN pool, including auxiliary votes.
+            if (chunk_only_route) {
+                auto accept = [&](uint64_t block_id) {
+                    if (chunk_only_dense.count(block_id)) return true;
+                    if (chunk_only_rejected.count(block_id)) return false;
+                    CortrixBlock block;
+                    std::string child;
+                    if (store.block_get(block_id, block) == 0 &&
+                        ClassifyVectorHit(block.block_type, block.child_id,
+                                          block.metadata_json, &child) == VectorHitPath::kDense) {
+                        chunk_only_dense.emplace(block_id,
+                                                 std::make_pair(std::move(block), std::move(child)));
+                        return true;
+                    }
+                    chunk_only_rejected.insert(block_id);
+                    return false;
+                };
+                vector_result = vec_searcher.SearchWidening(
+                    ctx.query, candidate_k, kRouteTimeoutUs, accept,
+                    /*want=*/candidate_k, /*max_search_k=*/candidate_k * 3 * 16);
+            } else {
+                vector_result = vec_searcher.Search(ctx.query, candidate_k * 3, kRouteTimeoutUs);
+            }
         }
 
         RouteResult bm25_result;
@@ -618,15 +641,35 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteChunkRetrieval(
         // through contextual_vec_labels). Each hit lands in its five-path slot;
         // simple/chat keep the chunk-only contract.
         if (vector_result.ok()) {
+            std::unordered_set<std::string> dense_seen;
             std::unordered_set<std::string> hype_seen;  // ≤3 questions/chunk → dedupe votes
             rrf_in.dense.reserve(vector_result.items.size());
             for (const auto& it : vector_result.items) {
+                if (chunk_only_route) {
+                    const auto cached = chunk_only_dense.find(it.block_id);
+                    if (cached != chunk_only_dense.end()) {
+                        const auto& block = cached->second.first;
+                        const auto& hit_child = cached->second.second;
+                        if (!dense_seen.insert(hit_child).second) continue;
+                        retrieval::SparseHit h;
+                        h.child_id = hit_child;
+                        h.score = it.raw_score;
+                        by_child.emplace(hit_child,
+                                         ChunkRow{block.content_text, block.metadata_json,
+                                                  block.doc_id, block.score_signals,
+                                                  block.parent_id, block.parent_offset});
+                        rrf_in.dense.push_back(std::move(h));
+                        continue;
+                    }
+                    if (chunk_only_rejected.count(it.block_id)) continue;
+                }
                 CortrixBlock block;
                 if (store.block_get(it.block_id, block) == 0) {
                     std::string hit_child;
                     switch (ClassifyVectorHit(block.block_type, block.child_id,
                                               block.metadata_json, &hit_child)) {
                         case VectorHitPath::kDense: {
+                            if (!dense_seen.insert(hit_child).second) break;
                             retrieval::SparseHit h;
                             h.child_id = hit_child;
                             h.score = it.raw_score;

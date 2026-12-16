@@ -107,8 +107,9 @@ and refuses to start. New deployments should use only the canonical names.
 
 ## Model-profile startup contract
 
-`CORTRIX_PROFILE=full` is the default. The bundled container configuration has
-a non-empty embedding model and tokenizer path. On first start, the entrypoint
+`quickstart` is the default when `CORTRIX_PROFILE` is unset; `CORTRIX_PROFILE=full` additionally provisions the document parser stack. The model-asset contract below applies to both `quickstart` and `full`.
+
+The bundled container configuration has a non-empty embedding model and tokenizer path. On first start, the entrypoint
 provisions `model.onnx`, `model.onnx_data`, and `tokenizer.json` into the data
 volume. If those required assets remain missing or empty, the entrypoint exits
 with an error. A configured invalid model or tokenizer also causes the server

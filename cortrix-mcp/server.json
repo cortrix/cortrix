@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.cortrix/cortrix-mcp",
+  "title": "Cortrix",
+  "description": "Hybrid semantic search, document upload and memory tools for a self-hosted Cortrix server.",
+  "websiteUrl": "https://cortrix.ai",
+  "repository": {
+    "url": "https://github.com/cortrix/cortrix",
+    "source": "github",
+    "subfolder": "cortrix-mcp"
+  },
+  "version": "1.0.0rc2",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "cortrix-mcp",
+      "version": "1.0.0rc2",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "CORTRIX_URL",
+          "description": "Base URL of the running Cortrix server.",
+          "default": "http://127.0.0.1:8420"
+        },
+        {
+          "name": "CORTRIX_NAMESPACE",
+          "description": "Default namespace for queries and uploads.",
+          "default": "default"
+        },
+        {
+          "name": "CORTRIX_API_KEY",
+          "description": "API key or Bearer token for the Cortrix server. Leave empty for a server without authentication.",
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

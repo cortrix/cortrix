@@ -129,6 +129,7 @@ def run_ocr(filepath, max_pages, lang, use_gpu):
     engine = PaddleOCR(use_textline_orientation=True, lang=lang or "ch")
 
     pages = []
+    total = 1  # pages in the source; a single image is one page
     if ext == ".pdf":
         # Page-by-page to avoid OOM (mirrors the MVP run_ocr.py approach).
         import fitz  # PyMuPDF
@@ -164,6 +165,9 @@ def run_ocr(filepath, max_pages, lang, use_gpu):
             "mime_type": "",
             "file_size_bytes": os.path.getsize(filepath),
             "page_count": len(pages),
+            "page_count_total": total,
+            "truncated": bool(max_pages and max_pages > 0 and total > max_pages),
+            "max_pages": max_pages or 0,
             "doc_language": lang or "",
             "upload_timestamp": int(time.time() * 1000),
             "parse_time_ms": int((time.time() - start) * 1000),

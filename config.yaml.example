@@ -100,7 +100,13 @@ reranker:
 # Download model files into models/query-complexity/:
 #   model.onnx + vocab.txt
 #
-# When absent, F39 falls back to heuristic backend (all queries routed as Complex).
+# When absent, the classifier routes with a built-in heuristic: a query of fewer
+# than 12 words with no comparison or multi-hop cue ("compare", "vs", "difference
+# between", "why does", ...) is routed as Simple, anything else as Complex.
+# Simple queries search plain chunks only: they skip the HyPE question and
+# contextualized vector paths written by LLM enrichment (enricher_llm), plus
+# RAG-Fusion query expansion and CRAG. To make LLM enrichment take part in a
+# short query, send route=complex (the "route" body field or ?route=complex).
 # Override via env CORTRIX_QUERY_COMPLEXITY_MODEL_DIR (env wins over yaml).
 # -----------------------------------------------------------------------------
 query_complexity:
@@ -123,8 +129,15 @@ retrieval:
 # -----------------------------------------------------------------------------
 spc:
   worker_count: 2            # Parallel processing thread count (recommended 2~4)
-  chunk_size: 512            # Target token count per text chunk
-  chunk_overlap: 50          # Overlap tokens between adjacent chunks (preserves context continuity)
+  chunk_size: 512            # Legacy keys: validated at startup, but they do not set chunk sizes;
+  chunk_overlap: 50          # use the chunker block below for that
+  chunker:                   # Parent/child chunking, in tokens. Changes apply only to documents
+    parent_size: 1024        #   ingested afterwards; re-ingest existing documents to apply them.
+    child_size: 200          # Range 50-8192; must be <= parent_size, <= embedding.max_seq_length
+                             #   when an embedding model is configured (longer children would be
+                             #   truncated before they are embedded), and <= the reranker input
+                             #   limit (512) when a reranker model is configured
+    child_overlap: 20        # Range 0-100; must be < child_size
   embedding_batch_size: 1    # Chunks vectorized per batch
   onnx_intra_threads: 4      # ONNX inference intra-op parallel thread count
   onnx_inter_threads: 1      # ONNX inter-inference parallel count
@@ -133,9 +146,19 @@ spc:
   python_bin: "./scripts/ocr_venv/bin/python3.12"
   parse_pdf_script: "./scripts/parse_pdf.py"
   parse_word_script: "./scripts/parse_word.py"
-  ocr_script: "./scripts/run_ocr.py"
-  parser_timeout_s: 120      # Document parsing timeout (seconds)
-  ocr_timeout_s: 3600        # OCR timeout (seconds; scanned files may be slow)
+  ocr_script: "./scripts/paddleocr_bridge.py"   # OCR fallback bridge (empty = located automatically)
+  parser_timeout_s: 120      # Document parsing timeout per document (seconds). On CPU, Docling
+                             # takes roughly 2 s per PDF page, so raise this for long PDFs
+                             # (for example 1200 for a 500-page book); 0 = no limit
+  ocr_timeout_s: 3600        # OCR timeout per document (seconds; scanned files may be slow)
+  max_pages: 2000            # Pages indexed per document, for every upload path; pages past
+                             # it are dropped and the ready document carries a
+                             # CX_WARN_PAGES_TRUNCATED warning. 0 = no limit. Env: CORTRIX_SPC_MAX_PAGES
+                             # A paragraph that runs over the limit is cut at the page break,
+                             # using the per-page character spans the parser reports; one whose
+                             # spans are missing or leave any of its text (other than
+                             # whitespace) outside them is kept whole under its first page,
+                             # and the warning then says how many such paragraphs there are.
 
   # Vision LLM enhancement (optional): after OCR, use the vision_llm role's model to refine recognition quality
   # Also configure the vision_llm role section below and uncomment
@@ -146,7 +169,10 @@ spc:
 # LLM configuration — five independent roles, each a flat section
 #
 # The server parses exactly these sections (src/config/config.cpp):
-#   semantic_llm     — intent classification & reranking (every query; fast/cheap)
+#   semantic_llm     — query-time LLM steps a request asks for: query variants
+#                      (rag_fusion: true) and LLM rerank (llm_rerank: true).
+#                      Unset, those requests run without the LLM step. Intent
+#                      routing is keyword-based and does not call it.
 #   vision_llm       — OCR image refinement (model must support vision input)
 #   agent_llm        — conversational RAG/chat
 #   doc_summary_llm  — F41 ingest-side document summary (async via F42)

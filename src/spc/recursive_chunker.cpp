@@ -9,7 +9,9 @@ RecursiveChunker::RecursiveChunker(const ChunkConfig& config)
     : config_(config) {}
 
 // Approximate token count:
-// - CJK chars: ~2 tokens per char
+// - Non-ASCII chars (CJK included): 1 token per char. This is the estimate
+//   ParentChildChunker's EstimateTokens uses for parents, so the parent and
+//   child levels agree, and it is close to the bge-m3 tokenizer for Chinese.
 // - ASCII words: ~1.3 tokens per word (approx 1 token per 4 chars)
 static int ApproxTokenCount(const std::string& text) {
     if (text.empty()) return 0;
@@ -34,13 +36,8 @@ static int ApproxTokenCount(const std::string& text) {
             size_t word_len = i - word_start;
             tokens += std::max(1, static_cast<int>((word_len + 2) / 3));
         } else {
-            // Multi-byte UTF-8 char
-            // CJK ranges: most multi-byte chars treated as ~2 tokens
-            if (c >= 0xE0) {
-                tokens += 2;
-            } else {
-                tokens += 1;
-            }
+            // Multi-byte UTF-8 char: 1 token
+            tokens += 1;
             // Skip remaining bytes of multi-byte sequence
             if (c >= 0xF0) i += 4;
             else if (c >= 0xE0) i += 3;

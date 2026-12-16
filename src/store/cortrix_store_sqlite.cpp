@@ -338,7 +338,7 @@ int CortrixStoreSqlite::RetireOlderVersionsLocked(const std::string& keep_doc_id
 }
 
 int CortrixStoreSqlite::doc_publish_version(const std::string& doc_id, int64_t now_ms,
-                                            int64_t* retired) {
+                                            int64_t* retired, const std::string& ready_message) {
     if (retired) *retired = 0;
     if (TryConsumeOpFault()) return -1;  // testing seam (SetFailNextOps)
     std::lock_guard<std::mutex> lock(mu_);
@@ -359,7 +359,9 @@ int CortrixStoreSqlite::doc_publish_version(const std::string& doc_id, int64_t n
             sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
         }
     };
-    const int urc = UpdateStatusLocked(doc_id, DocStatus::kReady, "");
+    // The ready message (a caveat such as a page-limit warning) commits with the
+    // status, so no reader sees the document ready without it.
+    const int urc = UpdateStatusLocked(doc_id, DocStatus::kReady, ready_message);
     if (urc != 0) {
         rollback();
         return urc;  // -2: missing or deleted, -1: error; nothing is applied either way
@@ -1145,10 +1147,12 @@ int CortrixStoreSqlite::doc_count(int64_t* count) {
     if (TryConsumeOpFault()) return -1;  // testing seam (F23 §4.5)
     std::lock_guard<std::mutex> lock(mu_);
 
-    const char* sql = "SELECT COUNT(*) FROM documents";
+    // The synthetic memory document only anchors memory blocks; it is not a user document.
+    const char* sql = "SELECT COUNT(*) FROM documents WHERE doc_id <> ?";
     sqlite3_stmt* stmt = nullptr;
     int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
     if (rc != SQLITE_OK) return -1;
+    sqlite3_bind_text(stmt, 1, kMemoryDocId, -1, SQLITE_STATIC);
 
     rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW) {

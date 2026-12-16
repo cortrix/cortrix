@@ -43,6 +43,11 @@ Status ChunkerGuc::ValidateConfig(const ChunkerConfig& config) {
             std::string(guc::kChildSize) + "=" + std::to_string(config.child_size) +
             " must be <= " + guc::kParentSize + "=" + std::to_string(config.parent_size));
     }
+    if (config.child_overlap >= config.child_size) {
+        return Status::InvalidArgument(
+            std::string(guc::kChildOverlap) + "=" + std::to_string(config.child_overlap) +
+            " must be < " + guc::kChildSize + "=" + std::to_string(config.child_size));
+    }
     return Status::Ok();
 }
 

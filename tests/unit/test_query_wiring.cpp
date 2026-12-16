@@ -997,46 +997,103 @@ TEST_F(QueryWiringHttpCoverage, RagFusionGateStaysOffOnSimpleRouteAndWithoutOptI
         << complex_res->body;
 }
 
+// Posts `body` to a wiring built WITHOUT an LLM client on its own port and returns the
+// parsed response; `status` receives the HTTP status.
+class QueryWiringNoLlm : public QueryWiringHttpCoverage {
+protected:
+    json PostNoLlm(const json& body, int& status) {
+        httplib::Server no_llm_server;
+        CrossNsQueryWiring no_llm_wiring(
+            harness_->ipool(), *embedder_, *fusion_, *permission_,
+            /*sparse_registry=*/nullptr, /*llm=*/nullptr, /*engine_instr=*/nullptr,
+            /*reranker_model_dir=*/"",
+            /*query_complexity_model_dir=*/"/definitely/missing/query-complexity",
+            /*candidate_multiplier=*/3, /*max_candidates=*/50,
+            /*reranker_execution_provider=*/"cpu");
+        EXPECT_TRUE(no_llm_wiring.IsReady());
+        no_llm_wiring.Register(no_llm_server, auth_);
+        const int port = no_llm_server.bind_to_any_port("127.0.0.1");
+        EXPECT_GT(port, 0);
+        std::thread listen_thread([&] { no_llm_server.listen_after_bind(); });
+        for (int i = 0; i < 50 && !no_llm_server.is_running(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        httplib::Client client("127.0.0.1", port);
+        auto res = client.Post("/api/v1/query", body.dump(), "application/json");
+        no_llm_server.stop();
+        listen_thread.join();
+        if (!res) {
+            status = 0;
+            return json::object();
+        }
+        status = res->status;
+        return json::parse(res->body, nullptr, /*allow_exceptions=*/false);
+    }
+};
+
 // Third gate leg ([R7]): rag_fusion opted in on the complex route but the
 // wiring has NO LLM client → the gate stays off and the request degrades to
-// plain scatter (200) instead of crashing on a null LLM. Uses a second wiring
-// built without an LLM on its own port.
-TEST_F(QueryWiringHttpCoverage, RagFusionGateOffWithoutLlm) {
-    httplib::Server no_llm_server;
-    CrossNsQueryWiring no_llm_wiring(
-        harness_->ipool(), *embedder_, *fusion_, *permission_,
-        /*sparse_registry=*/nullptr, /*llm=*/nullptr, /*engine_instr=*/nullptr,
-        /*reranker_model_dir=*/"",
-        /*query_complexity_model_dir=*/"/definitely/missing/query-complexity",
-        /*candidate_multiplier=*/3, /*max_candidates=*/50,
-        /*reranker_execution_provider=*/"cpu");
-    ASSERT_TRUE(no_llm_wiring.IsReady());
-    no_llm_wiring.Register(no_llm_server, auth_);
-    const int port = no_llm_server.bind_to_any_port("127.0.0.1");
-    ASSERT_GT(port, 0);
-    std::thread listen_thread([&] { no_llm_server.listen_after_bind(); });
-    for (int i = 0; i < 50 && !no_llm_server.is_running(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-
+// plain scatter (200) instead of crashing on a null LLM. With explain on, the
+// skipped stage is reported as inactive with reason no_llm_configured.
+TEST_F(QueryWiringNoLlm, RagFusionGateOffWithoutLlm) {
     json body = BaseBody();
     body["route"] = "complex";
     body["explain"] = true;
     body["rag_fusion"] = true;
-    httplib::Client client("127.0.0.1", port);
-    auto res = client.Post("/api/v1/query", body.dump(), "application/json");
+    int status = 0;
+    const json j = PostNoLlm(body, status);
 
-    no_llm_server.stop();
-    listen_thread.join();
-
-    ASSERT_TRUE(res);
-    ASSERT_EQ(res->status, 200) << res->body;
-    const json j = json::parse(res->body);
+    ASSERT_EQ(status, 200) << j.dump();
     EXPECT_EQ(j["explain"]["routing_path"], "complex");
-    // Gate off (no LLM) → plain scatter ran; no rag_fusion feature block.
-    EXPECT_FALSE(j["explain"].contains("llm_dependent_features"))
-        << "no-LLM wiring must keep the rag-fusion gate off (degrade to scatter): "
-        << res->body;
+    // Gate off (no LLM) → plain scatter ran; the stage did not run and says why.
+    ASSERT_TRUE(j["explain"].contains("llm_dependent_features")) << j.dump();
+    const json& rf = j["explain"]["llm_dependent_features"]["rag_fusion"];
+    EXPECT_EQ(rf["active"], false);
+    EXPECT_EQ(rf["reason"], "no_llm_configured");
+    EXPECT_EQ(rf["variant_count"], 0);
+    EXPECT_FALSE(j["explain"]["llm_dependent_features"].contains("llm_rerank"));
+    // No warning is added for a configuration-level skip.
+    EXPECT_TRUE(j["meta"]["warnings"].empty()) << j["meta"].dump();
+}
+
+TEST_F(QueryWiringNoLlm, LlmRerankAskedWithoutLlmReportsSkippedInExplain) {
+    json body = BaseBody();
+    body["explain"] = true;
+    body["llm_rerank"] = true;
+    int status = 0;
+    const json j = PostNoLlm(body, status);
+
+    ASSERT_EQ(status, 200) << j.dump();
+    ASSERT_TRUE(j["explain"].contains("llm_dependent_features")) << j.dump();
+    const json& lr = j["explain"]["llm_dependent_features"]["llm_rerank"];
+    EXPECT_EQ(lr["active"], false);
+    EXPECT_EQ(lr["reason"], "no_llm_configured");
+    EXPECT_EQ(lr["order_changed"], false);
+    EXPECT_TRUE(j["meta"]["warnings"].empty()) << j["meta"].dump();
+}
+
+TEST_F(QueryWiringNoLlm, AskedWithoutLlmAndWithoutExplainLeavesResponseUnchanged) {
+    json body = BaseBody();
+    body["route"] = "complex";
+    body["rag_fusion"] = true;
+    body["llm_rerank"] = true;
+    int status = 0;
+    const json j = PostNoLlm(body, status);
+
+    ASSERT_EQ(status, 200) << j.dump();
+    EXPECT_FALSE(j.contains("explain")) << j.dump();
+    EXPECT_TRUE(j["meta"]["warnings"].empty()) << j["meta"].dump();
+}
+
+TEST_F(QueryWiringNoLlm, NotAskedWithoutLlmAddsNoFeatureBlock) {
+    json body = BaseBody();
+    body["route"] = "complex";
+    body["explain"] = true;
+    int status = 0;
+    const json j = PostNoLlm(body, status);
+
+    ASSERT_EQ(status, 200) << j.dump();
+    EXPECT_FALSE(j["explain"].contains("llm_dependent_features")) << j.dump();
 }
 
 // --- ValidateParentExpansion (RETRIEVAL_TYPES_SPEC §2 v1.2) ---------------------

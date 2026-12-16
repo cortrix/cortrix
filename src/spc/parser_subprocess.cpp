@@ -190,4 +190,70 @@ SubprocessResult RunParserSubprocess(const std::vector<std::string>& args,
     return res;
 }
 
+namespace {
+
+// Length of the valid UTF-8 sequence starting at s[i] (RFC 3629: no overlongs,
+// no surrogates, nothing above U+10FFFF), or 0 if the bytes there are invalid.
+size_t ValidUtf8SequenceAt(const std::string& s, size_t i) {
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[i + k]); };
+    const size_t left = s.size() - i;
+    const unsigned char c = b(0);
+    if (c < 0x80) return 1;
+    const auto cont = [&](size_t k) { return k < left && (b(k) & 0xC0) == 0x80; };
+    if (c >= 0xC2 && c <= 0xDF) return cont(1) ? 2 : 0;
+    if (c >= 0xE0 && c <= 0xEF) {
+        if (!cont(1) || !cont(2)) return 0;
+        if (c == 0xE0 && b(1) < 0xA0) return 0;  // overlong
+        if (c == 0xED && b(1) > 0x9F) return 0;  // surrogate
+        return 3;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        if (!cont(1) || !cont(2) || !cont(3)) return 0;
+        if (c == 0xF0 && b(1) < 0x90) return 0;  // overlong
+        if (c == 0xF4 && b(1) > 0x8F) return 0;  // above U+10FFFF
+        return 4;
+    }
+    return 0;
+}
+
+}  // namespace
+
+std::string Utf8SafeTail(const std::string& s, size_t max_bytes) {
+    size_t start = s.size() > max_bytes ? s.size() - max_bytes : 0;
+    // Move the cut forward past continuation bytes so it lands on a boundary
+    // (at most three of them belong to a character cut in half).
+    for (int k = 0; k < 3 && start < s.size() &&
+                    (static_cast<unsigned char>(s[start]) & 0xC0) == 0x80;
+         ++k) {
+        ++start;
+    }
+    std::string out;
+    out.reserve(s.size() - start);
+    size_t i = start;
+    while (i < s.size()) {
+        const size_t n = ValidUtf8SequenceAt(s, i);
+        if (n == 0) {
+            out += "\xEF\xBF\xBD";  // U+FFFD REPLACEMENT CHARACTER
+            ++i;
+        } else {
+            out.append(s, i, n);
+            i += n;
+        }
+    }
+    return out;
+}
+
+int EffectiveParseTimeoutMs(int configured_ms, int per_document_ms,
+                            bool* per_document_applied) {
+    const bool per_document =
+        per_document_ms > 0 && (configured_ms <= 0 || per_document_ms < configured_ms);
+    if (per_document_applied != nullptr) *per_document_applied = per_document;
+    return per_document ? per_document_ms : configured_ms;
+}
+
+std::string FormatTimeoutLimit(int timeout_ms) {
+    if (timeout_ms > 0 && timeout_ms % 1000 == 0) return std::to_string(timeout_ms / 1000) + " s";
+    return std::to_string(timeout_ms) + " ms";
+}
+
 }  // namespace cortrix::spc

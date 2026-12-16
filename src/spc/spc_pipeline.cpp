@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <cstdint>
 #include "cortrix/spc/spc_pipeline.h"
 
@@ -5,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
@@ -58,6 +60,8 @@ std::string MetaToJson(const cortrix::spc::DocumentMetadata& m) {
     j["mime_type"] = m.mime_type;
     j["file_size_bytes"] = m.file_size_bytes;
     j["page_count"] = m.page_count;
+    if (m.page_count_total >= 0) j["page_count_total"] = m.page_count_total;
+    if (m.pages_truncated) j["pages_truncated"] = true;
     j["doc_language"] = m.doc_language;
     j["upload_timestamp"] = m.upload_timestamp;
     j["parse_time_ms"] = m.parse_time_ms;
@@ -132,6 +136,12 @@ constexpr const char* kUnpublishedMessage =
     "could not mark this version ready; any earlier version stays in place, and the "
     "next upload of this file, or its next change or event, replaces it";
 
+// A ready write that failed is tried again this many times, for a document whose task
+// has no version to withdraw. Each try already waits the store's lock wait, so the
+// pause between tries is short.
+constexpr int kReadyWriteRetries = 3;
+constexpr std::chrono::milliseconds kReadyWriteRetryPause{100};
+
 }  // namespace
 
 SPCPipeline::SPCPipeline(cortrix::spc::DocumentParserFactory& parser_factory,
@@ -155,7 +165,20 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
     int64_t retired = 0;
-    const int rc = store.doc_publish_version(task.doc_id, now_ms, &retired);
+    // A caveat (task.ready_warning, e.g. pages past the page limit) is written with
+    // the ready status in the same transaction as the version retirement.
+    int rc = store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    // A new version of an uploaded or watched file that cannot be marked ready is
+    // withdrawn below. A task of any other type has no such step, so its write is
+    // tried again first: the usual cause is a database another writer kept busy past
+    // the store's lock wait, and that passes. On the SQLite store a failed write
+    // applied nothing.
+    const bool versioned =
+        task.source_type == "http_upload" || task.source_type == "watch_dir";
+    for (int retry = 0; rc == -1 && !versioned && retry < kReadyWriteRetries; ++retry) {
+        std::this_thread::sleep_for(kReadyWriteRetryPause);
+        rc = store.doc_publish_version(task.doc_id, now_ms, &retired, task.ready_warning);
+    }
     if (rc == 0) return 0;
     if (rc == -2) {
         // The write refuses a deleted row. A row that is there and deleted was
@@ -177,9 +200,10 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
     // The version could not be marked ready. A new version of an uploaded or watched
     // file is then deleted while an earlier version of the file is live, so the two are
     // never served together. The task's type decides: a task of another type, such as
-    // a batch task that reuses the id of an uploaded row, never deletes it, and keeps
-    // today's outcome (logged, done, the row left processing until restart recovery).
-    if (task.source_type == "http_upload" || task.source_type == "watch_dir") {
+    // a batch task that reuses the id of an uploaded row, never deletes it. Once its
+    // retries have failed too, it keeps today's outcome (logged, done, the row left
+    // processing until restart recovery).
+    if (versioned) {
         const int wrc = store.doc_withdraw_version(task.doc_id, now_ms, kWithdrawnMessage);
         if (wrc == 0) {
             CORTRIX_LOG_WARN("spc",
@@ -216,8 +240,8 @@ int SPCPipeline::MarkDocumentReady(SPCTask& task, resource::NamespaceFacade& fac
         task.error_message = kUnpublishedMessage;
         return -1;
     }
-    CORTRIX_LOG_WARN("spc", "ready write failed for doc_id={} ns={} rc={}", task.doc_id,
-                     facade.namespace_id(), rc);
+    CORTRIX_LOG_WARN("spc", "ready write failed for doc_id={} ns={} rc={} after {} tries",
+                     task.doc_id, facade.namespace_id(), rc, kReadyWriteRetries + 1);
     return 0;
 }
 
@@ -272,6 +296,11 @@ int SPCPipeline::Process(SPCTask& task, resource::NamespaceFacade& facade) {
         CortrixBlock block = assembler_.Assemble(
             task.doc_id, chunk, emb, kBlockMemory, /*processing_level=*/3,
             task.metadata_json);
+        // The flat Assemble() writes metadata only into the BLOB payload. Retrieval's
+        // PostFilter reads the blocks row's metadata_json, and the memory searcher's
+        // scope filter drops a row without user_id, so carry it on the row too.
+        block.metadata_json = task.metadata_json;
+        if (memory_block_write_hook_) memory_block_write_hook_(task);
 
         std::vector<std::pair<const float*, uint64_t>> vec_points;
         if (!emb.vector.empty()) {
@@ -367,10 +396,11 @@ int SPCPipeline::Process(SPCTask& task, resource::NamespaceFacade& facade) {
     }
     task.stage = SPCStage::kParsing;
 
-    // ParserOptions defaults are the F12-resolved CE values (max_pages / file-size
-    // limits / OCR fallback on); a per-task / NS override merge is a separate D3.5
-    // item, so use defaults here.
+    // ParserOptions defaults (file-size limits / OCR fallback on); the page limit is
+    // spc.max_pages, the same one the async upload path applies. A per-task / NS
+    // override merge is a separate D3.5 item.
     cortrix::spc::ParserOptions opts;
+    opts.max_pages = max_pages_;
     cortrix::spc::ParsedDoc d = parser_factory_.ParseDocument(task.source_path, opts);
     if (!d.ok()) {
         task.stage = SPCStage::kError;
@@ -397,6 +427,43 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         return -1;
     }
     task.stage = SPCStage::kChunking;
+
+    // Index the caller's file name, not the temporary copy the parser read (both
+    // upload paths parse a server-side file with a minted name). The title follows
+    // when the parser only derived it from that copy's name.
+    if (!task.original_filename.empty()) {
+        const std::string original =
+            std::filesystem::path(task.original_filename).filename().string();
+        const std::string parsed_stem = std::filesystem::path(d.metadata.filename).stem().string();
+        if (!d.metadata.doc_title.empty() && d.metadata.doc_title == parsed_stem) {
+            d.metadata.doc_title = std::filesystem::path(original).stem().string();
+        }
+        if (!original.empty()) d.metadata.filename = original;
+    }
+
+    // Pages past the page limit were dropped by the parser: index what was kept and
+    // publish the document ready with a warning that says so. A paragraph that runs
+    // past the limit without usable per-page spans was kept whole, so the warning
+    // names that exception rather than claim every later page is gone.
+    if (d.metadata.pages_truncated) {
+        const int limit = d.metadata.max_pages_applied;
+        task.ready_warning =
+            "CX_WARN_PAGES_TRUNCATED: indexed the first " + std::to_string(limit) + " of " +
+            (d.metadata.page_count_total >= 0 ? std::to_string(d.metadata.page_count_total)
+                                              : std::string("more")) +
+            " pages; pages past the page limit (spc.max_pages = " + std::to_string(limit) +
+            ") were not indexed";
+        const int whole = d.metadata.paragraphs_kept_whole_past_limit;
+        if (whole > 0) {
+            const bool one = whole == 1;
+            task.ready_warning += ", except part of " + std::to_string(whole) +
+                                  (one ? " paragraph that continues" : " paragraphs that continue") +
+                                  " past page " + std::to_string(limit) +
+                                  ": the parser gave no usable per-page spans to cut " +
+                                  (one ? "it" : "them") + " at the page break, so " +
+                                  (one ? "it was" : "they were") + " kept whole";
+        }
+    }
 
     cortrix::chunker::ChunkerInput in;
     in.doc_id = task.doc_id;
@@ -1243,6 +1310,10 @@ void SPCPipeline::SetEnricherChain(cortrix::spc::EnricherChain* chain) {
 void SPCPipeline::SetSparseIndexRegistry(
     cortrix::retrieval::SparseIndexRegistry* registry) {
     sparse_registry_ = registry;
+}
+
+void SPCPipeline::SetMemoryBlockWriteHook(std::function<void(const SPCTask&)> fn) {
+    memory_block_write_hook_ = std::move(fn);
 }
 
 void SPCPipeline::SetCleaningConfigResolver(

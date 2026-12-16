@@ -68,7 +68,7 @@ public:
     int doc_retire_older_versions(const std::string& keep_doc_id, int64_t now_ms,
                                   int64_t* retired) override;
     int doc_publish_version(const std::string& doc_id, int64_t now_ms,
-                            int64_t* retired) override;
+                            int64_t* retired, const std::string& ready_message = "") override;
     int doc_withdraw_version(const std::string& doc_id, int64_t now_ms,
                              const std::string& error_message) override;
     int doc_restore_unless_superseded(const std::string& doc_id) override;
