@@ -103,7 +103,7 @@ TEST(Utf8SafeTruncate, HandlesFourByteSequences) {
 
 TEST(Utf8SafeTruncate, RespectsByteBudgetAndWellFormedness) {
     // Random-ish CJK + ASCII mix: result must ALWAYS be <= max bytes and
-    // well-formed (this is what kept the 100B summaries poisible before).
+    // well-formed (this is what kept the 100B summaries possible before).
     std::string s;
     for (int i = 0; i < 80; ++i) {
         s += (i % 3 == 0) ? "\xE4\xB8\xAD" : (i % 3 == 1) ? "ab" : "\xF0\x9F\x98\x80";
@@ -137,31 +137,6 @@ TEST(Utf8SafeTruncate, ReproducesIncidentByteCutAt100) {
     json jf;
     jf["summary"] = fixed;
     EXPECT_NO_THROW(jf.dump());
-}
-
-// ---------------------------------------------------------------------------
-// Utf8SafeHeadTail -- agent_trace params/result truncation (head+mid+tail).
-// ---------------------------------------------------------------------------
-
-TEST(Utf8SafeHeadTail, AlignsBothSides) {
-    const std::string s =
-        "1234567890"
-        "\xE7\xBB\x8F\xE9\xAA\x8C\xE5\xBA\x93"  // three 3-byte chars at offset 10..19
-        "abcdef";
-    const std::string out = Utf8SafeHeadTail(s, 12, "...", 5);
-    // head: 12B budget cuts at offset 12 = mid of second 3-byte char (E9 AA 8C); walks back to 10.
-    EXPECT_EQ(out.substr(0, 10), "1234567890");
-    EXPECT_EQ(out.find("..."), 10u);
-    // tail: 5B back from end -> offset 20 ("bcdef"), already on ASCII boundary:
-    // test a mid-sequence tail cut as well below.
-    EXPECT_EQ(out.substr(out.size() - 4), "cdef");
-    EXPECT_TRUE(IsWellFormedUtf8(out));
-}
-
-TEST(Utf8SafeHeadTail, ShortStringsKeepWholeTail) {
-    const std::string s = "short";
-    EXPECT_EQ(Utf8SafeHeadTail(s, 2, "...", 10), "sh...short");  // tail budget >= size: full tail
-    // (documented behavior: tail keeps whole string when tail_bytes >= size)
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +220,7 @@ TEST(Utf8SafeTruncateSanitized, CapsTheSanitizedOutput) {
     const std::string out = Utf8SafeTruncateSanitized(poison, 512);
     EXPECT_LE(out.size(), 512u);
     EXPECT_TRUE(IsWellFormedUtf8(out));
+    EXPECT_EQ(Utf8SafeTruncateSanitized(poison, 0), "");
 
     json j;
     j["v"] = out;
@@ -261,6 +237,23 @@ TEST(Utf8SafeHeadTailSanitized, CapsHeadAndTailIndependently) {
     const std::string out = Utf8SafeHeadTailSanitized(poison, 400, "[truncated]", 100);
     EXPECT_LE(out.size(), 400u + std::string("[truncated]").size() + 100u);
     EXPECT_TRUE(IsWellFormedUtf8(out));
+}
+
+TEST(Utf8SafeHeadTailSanitized, KeepsTheSuffixWhenTheTailCutSplitsACharacter) {
+    const std::string suffix = std::string(97, 'b') + "Z";
+    const std::string input = std::string(600, 'a') + "\xE2\x82\xAC" + suffix;
+    EXPECT_EQ(Utf8SafeHeadTailSanitized(input, 400, "[truncated]", 100),
+              std::string(400, 'a') + "[truncated]" + suffix);
+}
+
+TEST(Utf8SafeHeadTailSanitized, DropsPartialHeadCharacterWithoutReplacingIt) {
+    const std::string input = "ab\xF0\x9F\x98\x80" "end";
+    EXPECT_EQ(Utf8SafeHeadTailSanitized(input, 5, "...", 3), "ab...end");
+}
+
+TEST(Utf8SafeHeadTailSanitized, KeepsTheSuffixAfterReplacementExpandsIt) {
+    EXPECT_EQ(Utf8SafeHeadTailSanitized("head\x80\x80Z", 4, "...", 4),
+              "head...\xEF\xBF\xBDZ");
 }
 
 TEST(Utf8SafeHeadTailBudgeted, ReviewerCaseStaysInsideThe512ByteLimit) {
@@ -314,10 +307,12 @@ TEST(Utf8SafeHeadTailBudgeted, HoldsTheBudgetForEveryInputShape) {
         "\xE4\xB8\xAD\xE6\x96\x87",
     };
     for (const auto& in : inputs) {
-        for (size_t cap : {1u, 3u, 7u, 64u, 100u, 256u, 512u, 2048u}) {
-            const std::string out = Utf8SafeHeadTailBudgeted(in, 400, "[truncated]", 100, cap);
-            EXPECT_LE(out.size(), cap) << "cap=" << cap;
-            EXPECT_TRUE(IsWellFormedUtf8(out)) << "cap=" << cap;
+        for (size_t cap : {0u, 1u, 3u, 7u, 64u, 100u, 256u, 512u, 2048u}) {
+            for (const std::string& marker : {std::string("[truncated]"), poison_byte}) {
+                const std::string out = Utf8SafeHeadTailBudgeted(in, 400, marker, 100, cap);
+                EXPECT_LE(out.size(), cap) << "cap=" << cap;
+                EXPECT_TRUE(IsWellFormedUtf8(out)) << "cap=" << cap;
+            }
         }
     }
 }

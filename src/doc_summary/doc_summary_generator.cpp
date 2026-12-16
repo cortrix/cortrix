@@ -82,9 +82,8 @@ std::string TruncateForDiagnostics(const std::string& value, size_t max_bytes) {
     constexpr const char* kMarker = "...[truncated]";
     const std::string sanitized = common::SanitizeUtf8(value);
     if (sanitized.size() <= max_bytes) return sanitized;
-    const size_t marker_len = std::string(kMarker).size();
-    const size_t room = (max_bytes > marker_len) ? max_bytes - marker_len : 0;
-    return common::Utf8SafeTruncate(sanitized, room) + kMarker;
+    const std::string marker = common::Utf8SafeTruncate(kMarker, max_bytes);
+    return common::Utf8SafeTruncate(sanitized, max_bytes - marker.size()) + marker;
 }
 
 json BuildLlmInvalidOutputDiagnostics(const llm::ChatCompletionResponse& resp,

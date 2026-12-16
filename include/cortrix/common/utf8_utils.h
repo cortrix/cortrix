@@ -13,14 +13,12 @@
 // GET /api/v1/operations when operation_log.summary was byte-truncated at 100
 // bytes in the middle of a multi-byte character).
 //
-// Close the class at both ends:
+// At the telemetry call sites that use these helpers:
 //   * write sites  -> sanitize and truncate on a character boundary so stored
 //     text stays well-formed, and keep the FINAL output inside the documented
 //     byte budget;
-//   * read sites   -> normalize historical poison (SanitizeUtf8) before the
-//     value is re-serialized, so old rows can never take an endpoint down;
-//   * untrusted raw bytes (query params, client payloads) -> sanitize before
-//     they enter a json that will be dumped.
+//   * read sites   -> sanitize historical malformed text before serializing
+//     the affected fields.
 //
 // Budget rule: sanitizing can WIDEN a value (one ill-formed byte becomes a
 // 3-byte U+FFFD), so a byte cap applied BEFORE sanitizing does not bound the
@@ -28,6 +26,7 @@
 // applies the cap to the SANITIZED output, and counts any truncation marker
 // inside that budget.
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -152,49 +151,32 @@ inline std::string Utf8SafeTruncateSanitized(const std::string& s, std::size_t m
     return Utf8SafeTruncate(SanitizeUtf8(s), max_bytes);
 }
 
-// Head + mid + tail split for telemetry truncation (§3-style "first N + ... +
-// last M bytes"): both sides are character-boundary aligned (the tail starts
-// at the first non-continuation byte at or after s.size() - tail_bytes).
-// Like Utf8SafeTruncate, this aligns the CUTS only; sanitize the result for
-// untrusted inputs.
-inline std::string Utf8SafeHeadTail(const std::string& s, std::size_t head_bytes,
-                                    const std::string& mid, std::size_t tail_bytes) {
-    const std::string head = Utf8SafeTruncate(s, head_bytes);
-    std::size_t tstart = (s.size() > tail_bytes) ? (s.size() - tail_bytes) : 0;
-    // Walk forward off any continuation bytes so the tail starts on a
-    // lead byte (or on nothing at all if the string is entirely continuations).
-    while (tstart < s.size() && (static_cast<unsigned char>(s[tstart]) & 0xC0) == 0x80) {
-        ++tstart;
+namespace detail {
+
+// Both inputs are well-formed. Advance a split tail boundary so the window
+// keeps the original suffix within its budget.
+inline std::string Utf8HeadTailFromSanitized(const std::string& s, std::size_t head_bytes,
+                                             const std::string& mid, std::size_t tail_bytes) {
+    std::size_t tail_start = s.size() - std::min(s.size(), tail_bytes);
+    while (tail_start < s.size() &&
+           (static_cast<unsigned char>(s[tail_start]) & 0xC0) == 0x80) {
+        ++tail_start;
     }
-    return head + mid + s.substr(tstart);
+    return Utf8SafeTruncate(s, head_bytes) + mid + s.substr(tail_start);
 }
 
-// Head + mid + tail split that also sanitizes, with a hard byte budget.
+}  // namespace detail
+
+// Sanitize before selecting the longest complete prefix and suffix that fit
+// their respective byte budgets. The sanitized marker is bounded by the
+// original marker length.
 //
 // The result is always well-formed UTF-8 and never longer than
-// head_bytes + mid.size() + tail_bytes:
-//   * the head window is the first head_bytes raw bytes, sanitized and then
-//     capped back to head_bytes;
-//   * the tail window is the last tail_bytes raw bytes, started on a
-//     character boundary and then sanitized and capped to tail_bytes.
-//
-// Sanitizing a window can WIDEN it (one ill-formed byte becomes a 3-byte
-// U+FFFD), which is exactly why the cap is applied AFTER the sanitize. A
-// boundary-aligned cut on ill-formed input can also collapse the window to
-// nothing, so the window is taken raw and cut after the sanitize.
+// head_bytes + mid.size() + tail_bytes.
 inline std::string Utf8SafeHeadTailSanitized(const std::string& s, std::size_t head_bytes,
                                              const std::string& mid, std::size_t tail_bytes) {
-    const std::string head_raw = s.substr(0, head_bytes);
-    std::string head = Utf8SafeTruncate(SanitizeUtf8(head_raw), head_bytes);
-
-    std::size_t tail_start = (s.size() > tail_bytes) ? (s.size() - tail_bytes) : 0;
-    // Start the tail on a character boundary (walk back off any continuation
-    // byte of the character that straddles the window edge).
-    while (tail_start > 0 && (static_cast<unsigned char>(s[tail_start]) & 0xC0) == 0x80) {
-        --tail_start;
-    }
-    std::string tail = Utf8SafeTruncate(SanitizeUtf8(s.substr(tail_start)), tail_bytes);
-    return head + mid + tail;
+    return detail::Utf8HeadTailFromSanitized(
+        SanitizeUtf8(s), head_bytes, Utf8SafeTruncateSanitized(mid, mid.size()), tail_bytes);
 }
 
 // Budget-aware head + mid + tail split for telemetry truncation.
@@ -202,7 +184,7 @@ inline std::string Utf8SafeHeadTailSanitized(const std::string& s, std::size_t h
 // The returned string is always well-formed UTF-8 and never longer than
 // max_bytes, with the marker counted inside that budget:
 //
-//   * input already within max_bytes -> the sanitized whole value (no marker);
+//   * raw input within max_bytes -> a capped sanitized prefix (no marker);
 //   * otherwise -> head_bytes + mid + tail_bytes, where the TAIL shrinks first
 //     (the head keeps the documented priority) and the head shrinks only once
 //     the tail is exhausted.
@@ -217,23 +199,13 @@ inline std::string Utf8SafeHeadTailBudgeted(const std::string& s, std::size_t he
         // widen a bad subpart to 3 bytes, so the cap is applied to the result).
         return Utf8SafeTruncateSanitized(s, max_bytes);
     }
-    std::size_t head_budget = head_bytes;
-    std::size_t tail_budget = tail_bytes;
-    const std::size_t preferred = head_budget + mid.size() + tail_budget;
-    if (preferred > max_bytes) {
-        std::size_t excess = preferred - max_bytes;
-        const std::size_t tail_cut = (excess < tail_budget) ? excess : tail_budget;
-        tail_budget -= tail_cut;
-        excess -= tail_cut;
-        head_budget = (excess >= head_budget) ? 0 : head_budget - excess;
-    }
-    std::string out = Utf8SafeHeadTailSanitized(s, head_budget, mid, tail_budget);
-    if (out.size() > max_bytes) {
-        // Safety net: the budget is the hard invariant, even if a future
-        // change to the split arithmetic produced a longer result.
-        out = Utf8SafeTruncate(out, max_bytes);
-    }
-    return out;
+    const std::string marker = Utf8SafeTruncateSanitized(mid, mid.size());
+    if (marker.size() >= max_bytes) return Utf8SafeTruncate(marker, max_bytes);
+
+    const std::size_t room = max_bytes - marker.size();
+    const std::size_t head_budget = std::min(head_bytes, room);
+    const std::size_t tail_budget = std::min(tail_bytes, room - head_budget);
+    return detail::Utf8HeadTailFromSanitized(SanitizeUtf8(s), head_budget, marker, tail_budget);
 }
 
 }  // namespace cortrix::common

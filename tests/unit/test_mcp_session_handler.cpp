@@ -234,6 +234,24 @@ TEST_F(McpSessionHandlerTest, TruncateParamsKeepsHeadAndTail) {
     EXPECT_EQ(out.substr(0, 10), std::string(10, 'x'));  // head preserved
 }
 
+TEST_F(McpSessionHandlerTest, TruncateParamsKeepsTheClosingJsonBytes) {
+    std::string params = R"({"q": ")";
+    for (int i = 0; i < 998; ++i) params += "\xE4\xB8\xAD";
+    params += "\"}";
+    ASSERT_EQ(params.size(), 3003u);
+    EXPECT_EQ(McpSessionHandler::TruncateParams(params),
+              params.substr(0, 1534) + "[...truncated...]" + params.substr(2509));
+}
+
+TEST_F(McpSessionHandlerTest, TruncateResultKeepsTheLastCjkCharacter) {
+    std::string summary;
+    for (int i = 0; i < 199; ++i) summary += "\xE4\xB8\xAD";
+    summary += "\xE6\x96\x87";
+    ASSERT_EQ(summary.size(), 600u);
+    EXPECT_EQ(McpSessionHandler::TruncateResult(summary),
+              summary.substr(0, 399) + "[truncated]" + summary.substr(501));
+}
+
 TEST_F(McpSessionHandlerTest, TruncateResultAndFormatError) {
     EXPECT_EQ(McpSessionHandler::TruncateResult("ok"), "ok");
     std::string big(1000, 'y');
@@ -288,6 +306,15 @@ TEST_F(McpSessionHandlerTest, FormatErrorKeepsMalformedInputInsideTheBudget) {
     EXPECT_LE(fe.size(), 512u);
     EXPECT_TRUE(common::IsWellFormedUtf8(fe));
     EXPECT_EQ(fe.substr(0, 9), "CX_ERR_X:");
+}
+
+TEST_F(McpSessionHandlerTest, FormatErrorCapsAnOversizedSanitizedCode) {
+    const std::string code(171, static_cast<char>(0x80));
+    std::string expected;
+    for (int i = 0; i < 170; ++i) expected += "\xEF\xBF\xBD";
+    expected += ": ";
+    EXPECT_EQ(McpSessionHandler::FormatError(code, ""), expected);
+    EXPECT_EQ(McpSessionHandler::FormatError(code, "message"), expected);
 }
 
 }  // namespace

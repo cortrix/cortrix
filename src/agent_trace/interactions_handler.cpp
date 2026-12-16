@@ -98,7 +98,12 @@ Result<InteractionSourcesView> InteractionsHandler::GetSources(
         sqlite3_bind_text(stmt, 1, interaction_id.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             found = true;
-            if (sqlite3_column_type(stmt, 0) != SQLITE_NULL) owner_user_id = ColText(stmt, 0);
+            if (sqlite3_column_type(stmt, 0) != SQLITE_NULL) {
+                // Keep the stored bytes for the permission check.
+                const auto* owner = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+                owner_user_id = owner ? std::string(owner, sqlite3_column_bytes(stmt, 0))
+                                      : std::string();
+            }
         }
         sqlite3_finalize(stmt);
     }
@@ -116,7 +121,7 @@ Result<InteractionSourcesView> InteractionsHandler::GetSources(
     if (ctx.is_admin && owner_user_id.has_value() &&
         *owner_user_id != ctx.requester_user_id) {
         // §12 forensics: admin reading another user's interaction sources.
-        ObservabilityAuditLog::Emit(ctx.requester_user_id, *owner_user_id,
+        ObservabilityAuditLog::Emit(ctx.requester_user_id, common::SanitizeUtf8(*owner_user_id),
                                     ObservabilityAuditLog::Endpoint::kInteractionsSources);
     }
 

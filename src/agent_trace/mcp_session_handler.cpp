@@ -1,6 +1,7 @@
 #include <cstdint>
 #include "cortrix/agent_trace/mcp_session_handler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 #include <vector>
@@ -52,20 +53,12 @@ std::string McpSessionHandler::TruncateResult(const std::string& summary) {
 
 std::string McpSessionHandler::FormatError(const std::optional<std::string>& error_code,
                                            const std::string& error_message) {
-    // §3: on failure keep only the error_code + first 256 chars of the message.
-    // Sanitize before capping: an ill-formed byte becomes a 3-byte U+FFFD, so a
-    // cap applied to the raw message would not bound the stored bytes.
-    std::string code = common::SanitizeUtf8(error_code.value_or("CX_ERR_F13_INTERNAL"));
-    std::string msg = common::Utf8SafeTruncateSanitized(error_message, kErrorMsgMaxBytes);
-    // The "code: " prefix is part of the result_summary, so it counts against
-    // the §3 result budget too.
-    const std::size_t prefix_bytes = code.size() + 2;  // "code" + ": "
-    if (prefix_bytes + msg.size() > kResultMaxBytes) {
-        const std::size_t room =
-            (kResultMaxBytes > prefix_bytes) ? kResultMaxBytes - prefix_bytes : 0;
-        msg = common::Utf8SafeTruncate(msg, room);
-    }
-    return code + ": " + msg;
+    // Reserve room for the separator even when the sanitized code fills the
+    // result budget. The message has its own cap inside the remaining room.
+    const std::string prefix = common::Utf8SafeTruncateSanitized(
+        error_code.value_or("CX_ERR_F13_INTERNAL"), kResultMaxBytes - 2) + ": ";
+    const std::size_t message_budget = std::min(kErrorMsgMaxBytes, kResultMaxBytes - prefix.size());
+    return prefix + common::Utf8SafeTruncateSanitized(error_message, message_budget);
 }
 
 McpSessionHandler::McpSessionHandler(std::shared_ptr<IAgentTraceWriter> writer,
