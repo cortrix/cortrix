@@ -168,7 +168,11 @@ bool IsCjkCodePoint(uint32_t cp) {
            (cp >= 0x30000 && cp <= 0x3134F) ||  // Extension G
            (cp >= 0x3005 && cp <= 0x3007) ||    // iteration mark, closing mark, zero
            (cp >= 0x3040 && cp <= 0x309F) ||    // Hiragana
-           (cp >= 0x30A0 && cp <= 0x30FF) ||    // Katakana
+           // Katakana without the two punctuation marks of the block: U+30A0
+           // (double hyphen) and U+30FB (middle dot) separate runs, as the
+           // halfwidth middle dot U+FF65 does.
+           (cp >= 0x30A1 && cp <= 0x30FA) ||
+           (cp >= 0x30FC && cp <= 0x30FF) ||
            (cp >= 0x31F0 && cp <= 0x31FF) ||    // Katakana phonetic extensions
            (cp >= 0xFF66 && cp <= 0xFF9F) ||    // Halfwidth Katakana
            (cp >= 0xAC00 && cp <= 0xD7AF) ||    // Hangul syllables

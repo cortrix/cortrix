@@ -24,7 +24,9 @@ namespace cortrix::store {
 inline constexpr char kCjkTokenizerName[] = "cortrix_cjk";
 
 /// True for code points the tokenizer treats as CJK (Han, kana, Hangul, and the
-/// iteration marks U+3005-3007). Everything else is handled by `unicode61`.
+/// iteration marks U+3005-3007). Everything else is handled by `unicode61`,
+/// including the punctuation inside the Katakana block (U+30A0, U+30FB), which
+/// therefore ends a run like any other punctuation.
 bool IsCjkCodePoint(uint32_t cp);
 
 /// Decode one UTF-8 sequence at `p` (bounded by `end`). Returns the sequence

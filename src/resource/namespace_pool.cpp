@@ -387,7 +387,7 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespaceInner(
     //     replaces the MVP per-Acquire CortrixStoreSqlite::CreateTables on the
     //     production (external-conn) path.
     {
-        cortrix::store::F09SchemaProvider f09_provider;
+        cortrix::store::F09SchemaProvider f09_provider(ns_id);  // names the NS in the index-rebuild log lines
         cortrix::store::F34SchemaProvider f34_provider;  // [A unified-blocks] after F09 (needs blocks)
         cortrix::spc::F03SchemaProvider f03_provider;    // [A unified-blocks] enriched_score +3 cols + entities + FTS5
         cortrix::scoring::ScoringSchemaProvider f07_provider;  // [A unified-blocks] semantic_score col (§1.3.bis.3 #6, gap-fill 2026-06-08)

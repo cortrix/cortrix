@@ -4,12 +4,16 @@
 // \u5408\u540c\u7ea0\u7eb7 "contract dispute", \u7a0e "tax", \u6771\u4eac\u30bf\u30ef\u30fc "Tokyo Tower".
 #include <gtest/gtest.h>
 
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 #include <sqlite3.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -102,12 +106,13 @@ protected:
 TEST(CjkCodePoint, RangeBoundaries) {
     const uint32_t in[] = {0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xF900, 0xFAFF, 0x20000,
                            0x2FFFF, 0x30000, 0x3134F, 0x3005, 0x3006, 0x3007, 0x3040,
-                           0x309F, 0x30A0, 0x30FF, 0x31F0, 0x31FF, 0xFF66, 0xFF9F,
-                           0xAC00, 0xD7AF, 0x1100, 0x11FF, 0x3130, 0x318F};
+                           0x309F, 0x30A1, 0x30FA, 0x30FC, 0x30FF, 0x31F0, 0x31FF,
+                           0xFF66, 0xFF9F, 0xAC00, 0xD7AF, 0x1100, 0x11FF, 0x3130, 0x318F};
     for (uint32_t cp : in) EXPECT_TRUE(IsCjkCodePoint(cp)) << std::hex << cp;
     const uint32_t out[] = {0x33FF, 0x4DC0, 0x4DFF, 0xA000, 0xF8FF, 0xFB00, 0x1FFFF, 0x31350,
                             0x3004, 0x3008, 0x303F, 0x3100, 0x312F, 0x3190, 0x31EF, 0x3200,
                             0xFF65, 0xFFA0, 0xFF00, 0xABFF, 0xD7B0, 0x10FF, 0x1200,
+                            0x30A0, 0x30FB,  // punctuation inside the Katakana block
                             'a', '0', 0x00E9, 0x0000};
     for (uint32_t cp : out) EXPECT_FALSE(IsCjkCodePoint(cp)) << std::hex << cp;
 }
@@ -220,6 +225,24 @@ TEST_F(TokenizerTest, MixedScriptsKeepByteOffsets) {
 TEST_F(TokenizerTest, PunctuationSplitsCjkRuns) {
     std::vector<Tok> want = {{"\u5408\u540c", 0, 0, 6}, {"\u7ea0\u7eb7", 0, 9, 15}};
     EXPECT_EQ(Run("cortrix_cjk", "\u5408\u540c\uff0c\u7ea0\u7eb7", kQuery), want);
+}
+
+TEST_F(TokenizerTest, KatakanaPunctuationSplitsRuns) {
+    // U+30FB (middle dot) and U+30A0 (double hyphen) sit inside the Katakana block
+    // but are punctuation: no token contains them and no pair spans them.
+    const std::string dot = "\u30b8\u30e7\u30f3\u30fb\u30b9\u30df\u30b9";
+    std::vector<Tok> qwant = {{"\u30b8\u30e7", 0, 0, 6},  {"\u30e7\u30f3", 0, 3, 9},
+                              {"\u30b9\u30df", 0, 12, 18}, {"\u30df\u30b9", 0, 15, 21}};
+    EXPECT_EQ(Run("cortrix_cjk", dot, kQuery), qwant);
+    for (const Tok& t : Run("cortrix_cjk", dot, kDocument)) {
+        EXPECT_EQ(t.text.find("\u30fb"), std::string::npos) << t.text;
+        EXPECT_TRUE(t.end <= 9 || t.start >= 12) << t.text;
+    }
+    std::vector<Tok> hwant = {{"\u30d1\u30ea", 0, 0, 6}, {"\u6771\u4eac", 0, 9, 15}};
+    EXPECT_EQ(Run("cortrix_cjk", "\u30d1\u30ea\u30a0\u6771\u4eac", kQuery), hwant);
+    // The prolonged sound mark U+30FC stays part of the run.
+    std::vector<Tok> lwant = {{"\u30bf\u30ef", 0, 0, 6}, {"\u30ef\u30fc", 0, 3, 9}};
+    EXPECT_EQ(Run("cortrix_cjk", "\u30bf\u30ef\u30fc", kQuery), lwant);
 }
 
 TEST_F(TokenizerTest, JapaneseKanaAndKorean) {
@@ -613,4 +636,92 @@ TEST(F09CjkMigration, V1StoreIsRebuiltFromBlocks) {
                            nullptr, nullptr, nullptr),
               SQLITE_OK);
     sqlite3_close(db);
+}
+
+// The 1 -> 2 rebuild holds up the namespace load, so it announces itself: one info
+// line when it starts and one when it ends, naming the store. Creating a fresh
+// store logs nothing.
+TEST(F09CjkMigration, RebuildLogsStartAndEnd) {
+    std::ostringstream captured;
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured);
+    auto logger = std::make_shared<spdlog::logger>("f09_rebuild_capture", sink);
+    logger->set_level(spdlog::level::info);
+    logger->set_pattern("[%l] %v");
+    struct RestoreLogger {
+        std::shared_ptr<spdlog::logger> saved = spdlog::default_logger();
+        ~RestoreLogger() {
+            spdlog::set_default_logger(saved);
+            spdlog::drop("f09_rebuild_capture");
+        }
+    } restore;
+    spdlog::set_default_logger(logger);
+
+    auto open_v1 = [](sqlite3** db) {
+        ASSERT_EQ(sqlite3_open(":memory:", db), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(*db, V1Ddl().c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(
+                      *db,
+                      "CREATE TABLE schema_version (feature TEXT PRIMARY KEY, version INTEGER NOT NULL);"
+                      "INSERT INTO schema_version VALUES('F09', 1);"
+                      "INSERT INTO documents(doc_id, source_type, source_path) VALUES('d','f','/p');"
+                      "INSERT INTO blocks(block_id, doc_id, chunk_index, block_type, processing_level,"
+                      " data, content_text) VALUES"
+                      "(1,'d',0,0,3,x'00','alpha bravo'),(2,'d',1,0,3,x'00','charlie delta');",
+                      nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+    };
+    auto lines = [&captured, &logger] {
+        logger->flush();
+        const std::string out = captured.str();
+        return std::count(out.begin(), out.end(), '\n');
+    };
+
+    // Labelled, as on the pool's load path.
+    sqlite3* db = nullptr;
+    open_v1(&db);
+    {
+        store::F09SchemaProvider p("ns-a");
+        catalog::SchemaMigrator m;
+        m.Register(&p);
+        ASSERT_TRUE(m.MigrateUnit(db, "u").ok());
+    }
+    sqlite3_close(db);
+    EXPECT_EQ(lines(), 2) << captured.str();
+    std::string out = captured.str();
+    const auto start = out.find(
+        "[info] [store] rebuilding the full-text index of namespace 'ns-a' with the "
+        "cortrix_cjk tokenizer: 2 passages");
+    const auto end = out.find("[info] [store] rebuilt the full-text index of namespace 'ns-a': 2 passages in ");
+    EXPECT_NE(start, std::string::npos) << out;
+    EXPECT_NE(end, std::string::npos) << out;
+    EXPECT_LT(start, end);
+
+    // Unlabelled, as in tools and tests: the line names the database instead.
+    captured.str("");
+    db = nullptr;
+    open_v1(&db);
+    {
+        store::F09SchemaProvider p;
+        catalog::SchemaMigrator m;
+        m.Register(&p);
+        ASSERT_TRUE(m.MigrateUnit(db, "u").ok());
+    }
+    sqlite3_close(db);
+    EXPECT_EQ(lines(), 2) << captured.str();
+    EXPECT_NE(captured.str().find("the full-text index of an in-memory store"), std::string::npos)
+        << captured.str();
+
+    // A store already at version 2, and a fresh one, log nothing.
+    captured.str("");
+    db = nullptr;
+    ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+    {
+        store::F09SchemaProvider p("ns-b");
+        catalog::SchemaMigrator m;
+        m.Register(&p);
+        ASSERT_TRUE(m.MigrateUnit(db, "u").ok());
+        ASSERT_TRUE(m.MigrateUnit(db, "u").ok());
+    }
+    sqlite3_close(db);
+    EXPECT_EQ(lines(), 0) << captured.str();
 }
