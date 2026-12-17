@@ -115,7 +115,7 @@ inline bool IsWellFormedUtf8(const std::string& s) {
 // NOTE: the result can be LONGER than the input (one ill-formed byte becomes a
 // 3-byte U+FFFD), so a byte budget must be applied to the SANITIZED output.
 inline std::string SanitizeUtf8(const std::string& s) {
-    if (IsWellFormedUtf8(s)) return s;  // fast path keeps hot readers allocation-free
+    if (IsWellFormedUtf8(s)) return s;
     std::string out;
     out.reserve(s.size());
     const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
@@ -169,14 +169,20 @@ inline std::string Utf8HeadTailFromSanitized(const std::string& s, std::size_t h
 
 // Sanitize before selecting the longest complete prefix and suffix that fit
 // their respective byte budgets. The sanitized marker is bounded by the
-// original marker length.
+// original marker length. The head and tail windows must not overlap to
+// produce a split. If they overlap, return the entire sanitized input.
 //
 // The result is always well-formed UTF-8 and never longer than
 // head_bytes + mid.size() + tail_bytes.
 inline std::string Utf8SafeHeadTailSanitized(const std::string& s, std::size_t head_bytes,
                                              const std::string& mid, std::size_t tail_bytes) {
+    std::string sanitized = SanitizeUtf8(s);
+    const std::size_t tail_start = sanitized.size() - std::min(tail_bytes, sanitized.size());
+    if (std::min(head_bytes, sanitized.size()) > tail_start) {
+        return sanitized;
+    }
     return detail::Utf8HeadTailFromSanitized(
-        SanitizeUtf8(s), head_bytes, Utf8SafeTruncateSanitized(mid, mid.size()), tail_bytes);
+        sanitized, head_bytes, Utf8SafeTruncateSanitized(mid, mid.size()), tail_bytes);
 }
 
 // Budget-aware head + mid + tail split for telemetry truncation.
@@ -184,7 +190,7 @@ inline std::string Utf8SafeHeadTailSanitized(const std::string& s, std::size_t h
 // The returned string is always well-formed UTF-8 and never longer than
 // max_bytes, with the marker counted inside that budget:
 //
-//   * raw input within max_bytes -> a capped sanitized prefix (no marker);
+//   * sanitized input within max_bytes -> the entire sanitized input (no marker);
 //   * otherwise -> head_bytes + mid + tail_bytes, where the TAIL shrinks first
 //     (the head keeps the documented priority) and the head shrinks only once
 //     the tail is exhausted.
@@ -194,18 +200,16 @@ inline std::string Utf8SafeHeadTailSanitized(const std::string& s, std::size_t h
 inline std::string Utf8SafeHeadTailBudgeted(const std::string& s, std::size_t head_bytes,
                                             const std::string& mid, std::size_t tail_bytes,
                                             std::size_t max_bytes) {
-    if (s.size() <= max_bytes) {
-        // Already within the budget: sanitize and keep the cap (sanitizing can
-        // widen a bad subpart to 3 bytes, so the cap is applied to the result).
-        return Utf8SafeTruncateSanitized(s, max_bytes);
-    }
+    if (max_bytes == 0) return {};
+    std::string sanitized = SanitizeUtf8(s);
+    if (sanitized.size() <= max_bytes) return sanitized;
     const std::string marker = Utf8SafeTruncateSanitized(mid, mid.size());
     if (marker.size() >= max_bytes) return Utf8SafeTruncate(marker, max_bytes);
 
     const std::size_t room = max_bytes - marker.size();
     const std::size_t head_budget = std::min(head_bytes, room);
     const std::size_t tail_budget = std::min(tail_bytes, room - head_budget);
-    return detail::Utf8HeadTailFromSanitized(SanitizeUtf8(s), head_budget, marker, tail_budget);
+    return detail::Utf8HeadTailFromSanitized(sanitized, head_budget, marker, tail_budget);
 }
 
 }  // namespace cortrix::common

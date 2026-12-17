@@ -256,17 +256,35 @@ TEST(Utf8SafeHeadTailSanitized, KeepsTheSuffixAfterReplacementExpandsIt) {
               "head...\xEF\xBF\xBDZ");
 }
 
+TEST(Utf8SafeHeadTailSanitized, ReturnsWholeInputWhenWindowsOverlap) {
+    EXPECT_EQ(Utf8SafeHeadTailSanitized("abcdef", 4, "...", 4), "abcdef");
+    EXPECT_EQ(Utf8SafeHeadTailSanitized("ab\x80z", 4, "...", 4), "ab\xEF\xBF\xBDz");
+}
+
 TEST(Utf8SafeHeadTailBudgeted, ReviewerCaseStaysInsideThe512ByteLimit) {
     // Upstream review: TruncateResult(std::string(512, char(0x80))) took the
     // early-return branch and produced 1536 bytes, violating the documented
     // 512-byte result-summary limit that the writer persists unchanged.
     const std::string poison(512, static_cast<char>(0x80));
     const std::string out = Utf8SafeHeadTailBudgeted(poison, 400, "[truncated]", 100, 512);
+    std::string head;
+    for (int i = 0; i < 133; ++i) head += "\xEF\xBF\xBD";
+    const std::string expected = head + "[truncated]" + head.substr(0, 99);
+    EXPECT_EQ(out, expected);
+    EXPECT_EQ(Utf8SafeHeadTailBudgeted(std::string(200, static_cast<char>(0x80)), 400,
+                                       "[truncated]", 100, 512),
+              expected);
     EXPECT_LE(out.size(), 512u);
     EXPECT_TRUE(IsWellFormedUtf8(out));
     json j;
     j["result_summary"] = out;
     EXPECT_NO_THROW(j.dump());
+}
+
+TEST(Utf8SafeHeadTailBudgeted, KeepsHeadAndTailWhenSanitizingExceedsTheBudget) {
+    const std::string input = "lead" + std::string(6, static_cast<char>(0x80)) + "tail";
+    EXPECT_EQ(Utf8SafeHeadTailBudgeted(input, 7, "...", 7, 17),
+              "lead\xEF\xBF\xBD...\xEF\xBF\xBDtail");
 }
 
 TEST(Utf8SafeHeadTailBudgeted, LongInputStaysInsideTheBudgetWithMarker) {
@@ -280,6 +298,7 @@ TEST(Utf8SafeHeadTailBudgeted, LongInputStaysInsideTheBudgetWithMarker) {
 TEST(Utf8SafeHeadTailBudgeted, ShortInputKeepsNoMarker) {
     const std::string in(100, 'y');
     EXPECT_EQ(Utf8SafeHeadTailBudgeted(in, 400, "[truncated]", 100, 512), in);
+    EXPECT_EQ(Utf8SafeHeadTailBudgeted("a\x80z", 4, "...", 4, 5), "a\xEF\xBF\xBDz");
 }
 
 TEST(Utf8SafeHeadTailBudgeted, ShrinksTailBeforeHead) {

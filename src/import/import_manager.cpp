@@ -17,9 +17,9 @@ namespace {
 // "import_<ulid>" task id.
 ImportTaskId NewTaskId() { return "import_" + cortrix::id::GenerateUlid(); }
 
-// A short, stable signature of the D2 query for Block provenance + the D3 overwrite
-// match (§4.3 source_query_signature). table+filter → "table:<keys>"; sql → its hash
-// is overkill for V1 — use a truncated form so the signature stays human-skimmable.
+// A short D2 query signature for Block provenance (§4.3 source_query_signature).
+// D3 overwrite matches the source address prefix. Use table and filter keys or
+// a truncated SQL query to keep the signature readable.
 std::string QuerySignature(const QueryRequest& q) {
     if (q.table) {
         std::string sig = *q.table + ":";

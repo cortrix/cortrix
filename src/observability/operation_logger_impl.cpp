@@ -34,8 +34,7 @@ void BindOptText(sqlite3_stmt* stmt, int idx, const std::optional<std::string>& 
 // boundary-safe summary truncation may carry incomplete UTF-8 sequences.
 // Re-serializing them in GET /api/v1/operations would otherwise throw json
 // type_error.316 inside dump() -> 500 CX_ERR_INTERNAL_ERROR. Normalizing to
-// U+FFFD keeps legacy rows readable and is an allocation-free identity on
-// well-formed text.
+// U+FFFD keeps legacy rows readable and preserves well-formed text byte for byte.
 std::string ColText(sqlite3_stmt* stmt, int col) {
     const char* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
     return t ? common::SanitizeUtf8(std::string(t)) : std::string();
