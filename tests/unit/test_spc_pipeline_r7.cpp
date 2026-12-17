@@ -58,6 +58,7 @@
 #include "cortrix/spc_enricher/enrich_backfill_worker.h"  // §3.7 backfill worker
 #include "cortrix/spc_enricher/enrich_retry_sweeper.h"    // §3.7 retry sweeper
 #include "cortrix/spc_enricher/enrich_state_store.h"      // §3.7 coverage SoT helpers
+#include "cortrix/spc_enricher/enricher_metrics.h"
 #include "cortrix/async/task_manager.h"
 #include "cortrix/async/task_scheduler.h"
 #include "cortrix/async/task_info.h"
@@ -432,6 +433,19 @@ protected:
         t->stage = SPCStage::kQueued;
         t->cancelled.store(false);
         return t;
+    }
+
+    void SeedEnrichRow(sqlite3* db, uint64_t block_id, const std::string& doc_id,
+                       const std::string& status, int64_t due = 1) {
+        cortrix::spc::EnrichStateRow row;
+        row.block_id = block_id;
+        row.child_id = "c" + std::to_string(block_id);
+        row.doc_id = doc_id;
+        row.status = status;
+        row.failed_members = status == cortrix::spc::kEnrichStatusOk ? "" : "f03";
+        row.next_retry_at = due;
+        row.updated_at = 1;
+        ASSERT_TRUE(cortrix::spc::UpsertEnrichState(db, row).ok());
     }
 
     int CountSql(const char* sql) {
@@ -1404,6 +1418,79 @@ TEST_F(SPCPipelineR7Test, EnrichSweeper_EnqueuesDueDocsAndLeases) {
     EXPECT_EQ(sweeper.RunSweepNow("test-ns"), 0);
     EXPECT_EQ(CountSql(
         "SELECT COUNT(*) FROM enrich_state WHERE doc_id='doc-later' AND next_retry_at > 32503670000"), 1);
+}
+
+TEST_F(SPCPipelineR7Test, SweepAggregatesEnrichStateGaugesAcrossNamespaces) {
+    auto& metrics = cortrix::spc::EnricherMetrics::Instance();
+    metrics.ResetForTest();
+    std::filesystem::create_directories(tmp_root_ / "other-ns-u");
+    ASSERT_TRUE(pool_->AdmitCreate("other-ns", 100).ok());
+    resource::NamespaceFacade other(*pool_, "other-ns");
+    ASSERT_TRUE(other.Acquire().ok());
+    auto* db = facade_->store().db_handle();
+    auto* other_db = other.store().db_handle();
+    ASSERT_NE(db, nullptr);
+    ASSERT_NE(other_db, nullptr);
+    SeedEnrichRow(db, 901, "doc-a", cortrix::spc::kEnrichStatusPendingRetry, 32503680000LL);
+    SeedEnrichRow(db, 902, "doc-a", cortrix::spc::kEnrichStatusFailedPermanent);
+    SeedEnrichRow(other_db, 903, "doc-b", cortrix::spc::kEnrichStatusPendingRetry, 32503680000LL);
+    SeedEnrichRow(other_db, 904, "doc-b", cortrix::spc::kEnrichStatusPendingRetry, 32503680000LL);
+    SeedEnrichRow(other_db, 905, "doc-b", cortrix::spc::kEnrichStatusFailedPermanent);
+    cortrix::spc::EnrichRetrySweeper sweeper(*pool_, nullptr, nullptr, nullptr);
+    EXPECT_EQ(sweeper.RunSweepNow(), 0);
+    const auto out = metrics.RenderOpenMetrics();
+    EXPECT_NE(out.find("cortrix_enricher_pending_chunks 3\n"), std::string::npos);
+    EXPECT_NE(out.find("cortrix_enricher_failed_chunks 2\n"), std::string::npos);
+    EXPECT_EQ(sweeper.RunSweepNow("test-ns"), 0);
+    EXPECT_EQ(metrics.RenderOpenMetrics(), out);
+    metrics.ResetForTest();
+}
+
+TEST_F(SPCPipelineR7Test, SweeperStartCountsGaugesBeforeFirstWait) {
+    auto& metrics = cortrix::spc::EnricherMetrics::Instance();
+    metrics.ResetForTest();
+    auto* db = facade_->store().db_handle();
+    ASSERT_NE(db, nullptr);
+    SeedEnrichRow(db, 901, "doc-due", cortrix::spc::kEnrichStatusPendingRetry);
+    SeedEnrichRow(db, 902, "doc-failed", cortrix::spc::kEnrichStatusFailedPermanent);
+    async::TaskManager mgr;
+    ASSERT_TRUE(mgr.Init((tmp_root_ / "startup-tasks.db").string()).ok());
+    cortrix::InMemoryGlobalConfig cfg;
+    async::TaskScheduler sched(&mgr, &cfg);
+    cortrix::spc::EnrichRetrySweeper sweeper(*pool_, &sched, nullptr, nullptr);
+    sweeper.set_test_interval_ms(60000);
+    sweeper.Start();
+    bool counted = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        const auto out = metrics.RenderOpenMetrics();
+        counted = out.find("cortrix_enricher_pending_chunks 1\n") != std::string::npos &&
+                  out.find("cortrix_enricher_failed_chunks 1\n") != std::string::npos;
+        if (counted) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (std::chrono::steady_clock::now() < deadline);
+    sweeper.Stop();
+    EXPECT_TRUE(counted);
+    auto active = sched.HasActiveTaskFor("test-ns", "doc-due", async::kTaskEnrichBackfill);
+    ASSERT_TRUE(active.ok());
+    EXPECT_FALSE(active.value());
+    EXPECT_EQ(CountSql("SELECT COUNT(*) FROM enrich_state WHERE next_retry_at=1"), 2);
+    metrics.ResetForTest();
+}
+
+TEST_F(SPCPipelineR7Test, ResolveDocEnrichmentCoverageReturnsCountsNullOnNoRowsAndUnloadedNamespace) {
+    auto* db = facade_->store().db_handle();
+    ASSERT_NE(db, nullptr);
+    SeedEnrichRow(db, 901, "doc-a", cortrix::spc::kEnrichStatusOk);
+    SeedEnrichRow(db, 902, "doc-a", cortrix::spc::kEnrichStatusPendingRetry);
+    SeedEnrichRow(db, 903, "doc-a", cortrix::spc::kEnrichStatusPendingRetry);
+    SeedEnrichRow(db, 904, "doc-a", cortrix::spc::kEnrichStatusFailedPermanent);
+    SeedEnrichRow(db, 905, "doc-b", cortrix::spc::kEnrichStatusOk);
+    const nlohmann::json expected = {
+        {"total", 4}, {"ok", 1}, {"pending_retry", 2}, {"failed_permanent", 1}};
+    EXPECT_EQ(cortrix::spc::ResolveDocEnrichmentCoverage(*pool_, "test-ns", "doc-a"), expected);
+    EXPECT_TRUE(cortrix::spc::ResolveDocEnrichmentCoverage(*pool_, "test-ns", "no-rows").is_null());
+    EXPECT_TRUE(cortrix::spc::ResolveDocEnrichmentCoverage(*pool_, "unloaded", "doc-a").is_null());
 }
 
 // §3.7.6 enqueue dedup: while a doc's backfill task is still queued/processing,

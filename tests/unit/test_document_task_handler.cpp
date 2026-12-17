@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 
 #include "cortrix/async/document_task_handler.h"
@@ -137,6 +138,28 @@ TEST_F(DocumentTaskHandlerTest, ThresholdConfigurable) {
 
 // ---- GET progress (§6.3) ---------------------------------------------------
 
+TEST_F(DocumentTaskHandlerTest, ProgressBodyCarriesEnrichmentCoverage) {
+    TaskInfo task;
+    task.status = task_status::kCompleted;
+    task.doc_id = "doc-coverage";
+    const nlohmann::json coverage = {
+        {"total", 6}, {"ok", 3}, {"pending_retry", 2}, {"failed_permanent", 1}};
+    EXPECT_EQ(DocumentTaskHandler::BuildProgressBody(task, coverage).at("enrichment_coverage"),
+              coverage);
+    EXPECT_TRUE(DocumentTaskHandler::BuildProgressBody(task).at("enrichment_coverage").is_null());
+    for (const auto* status : {task_status::kQueued, task_status::kProcessing,
+                               task_status::kFailed}) {
+        task.status = status;
+        EXPECT_TRUE(DocumentTaskHandler::BuildProgressBody(task, coverage)
+                        .at("enrichment_coverage").is_null());
+    }
+    task.status = task_status::kCompleted;
+    EXPECT_TRUE(DocumentTaskHandler::BuildProgressBody(task, 42).at("enrichment_coverage").is_null());
+    task.doc_id.clear();
+    EXPECT_TRUE(DocumentTaskHandler::BuildProgressBody(task, coverage)
+                    .at("enrichment_coverage").is_null());
+}
+
 TEST_F(DocumentTaskHandlerTest, GetProgressReturnsBodyWithMeta) {
     auto sub = handler_->SubmitAsync(MakeParams("docP", 800, true));
     std::string task_id = sub.body["task_id"];
@@ -176,6 +199,44 @@ TEST_F(DocumentTaskHandlerTest, GetProgressCompletedHint) {
     EXPECT_EQ(r.body["status"], "completed");
     EXPECT_EQ(r.body["doc_id"], "final-doc");
     EXPECT_EQ(r.body["meta"]["agent_decision_hint"], "done_fetch_doc");
+}
+
+TEST_F(DocumentTaskHandlerTest, GetProgressResolvesLiveCoverageAndToleratesResolverFailure) {
+    auto sub = handler_->SubmitAsync(MakeParams("docCoverage", 800, true));
+    const std::string task_id = sub.body.at("task_id");
+    EXPECT_TRUE(handler_->GetProgress(task_id).body.at("enrichment_coverage").is_null());
+    nlohmann::json coverage = {
+        {"total", 3}, {"ok", 1}, {"pending_retry", 1}, {"failed_permanent", 1}};
+    int calls = 0;
+    handler_->SetEnrichmentCoverageResolver(
+        [&](const std::string& ns, const std::string& doc) {
+            EXPECT_EQ(ns, "ns1");
+            EXPECT_EQ(doc, "final-doc");
+            ++calls;
+            return coverage;
+        });
+    EXPECT_TRUE(handler_->GetProgress(task_id).body.at("enrichment_coverage").is_null());
+    ASSERT_TRUE(mgr_.MarkProcessing(task_id, 1).ok());
+    EXPECT_TRUE(handler_->GetProgress(task_id).body.at("enrichment_coverage").is_null());
+    EXPECT_EQ(calls, 0);
+    ASSERT_TRUE(mgr_.MarkCompleted(task_id, "final-doc").ok());
+    EXPECT_EQ(handler_->GetProgress(task_id).body.at("enrichment_coverage"), coverage);
+    coverage["ok"] = 3;
+    coverage["pending_retry"] = 0;
+    coverage["failed_permanent"] = 0;
+    EXPECT_EQ(handler_->GetProgress(task_id).body.at("enrichment_coverage"), coverage);
+    EXPECT_EQ(calls, 2);
+    coverage = "unavailable";
+    EXPECT_TRUE(handler_->GetProgress(task_id).body.at("enrichment_coverage").is_null());
+    handler_->SetEnrichmentCoverageResolver(
+        [](const std::string&, const std::string&) -> nlohmann::json {
+            throw std::runtime_error("coverage unavailable");
+        });
+    auto result = handler_->GetProgress(task_id);
+    EXPECT_EQ(result.status, 200);
+    EXPECT_TRUE(result.body.at("enrichment_coverage").is_null());
+    handler_->SetEnrichmentCoverageResolver({});
+    EXPECT_TRUE(handler_->GetProgress(task_id).body.at("enrichment_coverage").is_null());
 }
 
 TEST_F(DocumentTaskHandlerTest, GetProgressUnknownTask404) {

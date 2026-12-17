@@ -50,6 +50,7 @@
 #include "cortrix/spc/enricher_chain.h"            // I1 EnricherChain (F03→F35→F38)
 #include "cortrix/spc_enricher/enrich_backfill_worker.h"  // §3.7 kTaskEnrichBackfill handler
 #include "cortrix/spc_enricher/enrich_retry_sweeper.h"    // §3.7 enrich_state due-row sweeper
+#include "cortrix/spc_enricher/enrich_state_store.h"
 #include "cortrix/server/routes/enrich_routes.h"          // §3.7 backfill ops surface
 #include "cortrix/spc/contextual_enricher.h"       // I2 ContextualRetrievalEnricher / ResolveContextualConfig
 #include "cortrix/spc/hype_enricher.h"             // I3 HyPEEnricher / HyPEConfig
@@ -1215,6 +1216,10 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     cortrix::async::DocumentTaskHandler doc_task_handler(
         &task_scheduler, &task_mgr, &worker_pool, f42_config.get(),
         cortrix::server::BatchTempDir(config.ns.data_dir));
+    doc_task_handler.SetEnrichmentCoverageResolver(
+        [&ns_pool](const std::string& namespace_id, const std::string& doc_id) -> nlohmann::json {
+            return cortrix::spc::ResolveDocEnrichmentCoverage(ns_pool, namespace_id, doc_id);
+        });
     // [F41 · A6] GET /api/v1/documents/discover — doc-summary granularity recall (HNSW
     // over doc_summary blocks + FTS5 fallback). MUST be mounted BEFORE RegisterFlatDocumentRoutes
     // below, whose GET /documents/{id} catch-all would otherwise swallow the literal

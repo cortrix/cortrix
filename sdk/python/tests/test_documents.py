@@ -144,6 +144,22 @@ def test_task_progress_maps_doc_id_to_document_id(api_base: str, client: Cortrix
     assert t.status == "completed" and t.document_id == "doc_42"
 
 
+@pytest.mark.parametrize(
+    "coverage",
+    [{"total": 8, "ok": 0, "pending_retry": 8, "failed_permanent": 0}, None],
+)
+@respx.mock
+def test_task_progress_carries_enrichment_coverage(api_base: str, client: Cortrix, coverage) -> None:
+    respx.get(api_base + "/documents/tasks/task_6/progress").mock(
+        return_value=httpx.Response(
+            200,
+            json={"task_id": "task_6", "status": "completed", "doc_id": "doc_42",
+                  "enrichment_coverage": coverage},
+        )
+    )
+    assert client.documents.task_progress("task_6").enrichment_coverage == coverage
+
+
 @respx.mock
 def test_task_progress_exposes_the_failure_reason(api_base: str, client: Cortrix) -> None:
     # A failed task carries error_code / error_msg / structured_data; the SDK keeps

@@ -87,6 +87,7 @@ class DocumentTask:
     error_code: Optional[str] = None
     error_msg: Optional[str] = None
     structured_data: Optional[Dict[str, Any]] = None
+    enrichment_coverage: Optional[Dict[str, Any]] = None
 
 
 @dataclass

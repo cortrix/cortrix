@@ -7,6 +7,8 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "cortrix/common/i_global_config.h"
 
 namespace cortrix {
@@ -18,6 +20,12 @@ class WorkerPool;
 namespace resource { class INamespacePool; }
 
 namespace spc {
+
+/// Live document coverage, or null when no rows exist or the read fails.
+/// Read failures are logged; a successful empty count is normal and stays quiet.
+nlohmann::json ResolveDocEnrichmentCoverage(resource::INamespacePool& pool,
+                                           const std::string& namespace_id,
+                                           const std::string& doc_id);
 
 /// EnrichRetrySweeper — the addendum §3.7 periodic sentinel that turns durable
 /// enrich_state debt into kTaskEnrichBackfill work. Every sweep tick it walks
@@ -53,6 +61,9 @@ public:
     /// One synchronous sweep over all loaded namespaces (or just `only_ns` when
     /// non-empty). Returns the number of backfill tasks enqueued.
     int RunSweepNow(const std::string& only_ns = "");
+
+    /// Refresh pool-wide gauges without leasing rows or enqueueing tasks.
+    void RefreshEnrichStateGauges();
 
     static constexpr int kDefaultSweepIntervalSec = 60;
     /// Lease horizon: a swept doc's rows are pushed this far into the future; the

@@ -16,6 +16,22 @@ protected:
     EnricherMetrics& m = EnricherMetrics::Instance();
 };
 
+TEST_F(EnricherMetricsTest, RendersEnrichStateGauges) {
+    m.ResetForTest();
+    m.SetEnrichStateGauges(39, 2);
+    auto out = m.RenderOpenMetrics();
+    EXPECT_EQ(out.find(std::string("cortrix_enrich_") + "pending_chunks"), std::string::npos);
+    EXPECT_EQ(out.find(std::string("cortrix_enrich_") + "failed_chunks"), std::string::npos);
+    EXPECT_NE(out.find("# TYPE cortrix_enricher_pending_chunks gauge\n"), std::string::npos);
+    EXPECT_NE(out.find("cortrix_enricher_pending_chunks 39\n"), std::string::npos);
+    EXPECT_NE(out.find("# TYPE cortrix_enricher_failed_chunks gauge\n"), std::string::npos);
+    EXPECT_NE(out.find("cortrix_enricher_failed_chunks 2\n"), std::string::npos);
+    m.ResetForTest();
+    out = m.RenderOpenMetrics();
+    EXPECT_NE(out.find("cortrix_enricher_pending_chunks 0\n"), std::string::npos);
+    EXPECT_NE(out.find("cortrix_enricher_failed_chunks 0\n"), std::string::npos);
+}
+
 TEST_F(EnricherMetricsTest, CircuitBreakerStateAndTrips) {
     EXPECT_EQ(m.CircuitBreakerState(), 0);
     m.SetCircuitBreakerState(1);

@@ -70,6 +70,10 @@ public:
     void SetQueueDepth(int depth);
     int QueueDepth() const;
 
+    /// cortrix_enricher_pending_chunks / cortrix_enricher_failed_chunks: enrich_state
+    /// rows summed over open namespaces at sweeper startup and each full sweep.
+    void SetEnrichStateGauges(int64_t pending, int64_t failed);
+
     // --- cortrix_enricher_batch_size_actual (Histogram, §3.6) — actual per-LLM-call
     // batch size (topic 1.2 batch_size 1-32, default 8); fed once per RunOneBatch. ---
     void ObserveBatchSizeActual(int batch_size);
@@ -103,6 +107,8 @@ private:
     std::atomic<uint64_t> endpoint_probe_failed_{0};
     std::atomic<uint64_t> truncated_{0};
     std::atomic<int> queue_depth_{0};
+    std::atomic<int64_t> enrich_pending_chunks_{0};
+    std::atomic<int64_t> enrich_failed_chunks_{0};
 
     // batch_size_actual histogram (last bucket = +Inf). sum kept as integer total.
     std::array<std::atomic<uint64_t>, kBatchBucketCount + 1> batch_bkt_{};
