@@ -12,7 +12,7 @@ import { listApiKeys, createApiKey, revokeApiKey } from '../../api/apiKeys';
 import { parseAgentError } from '../../api/errors';
 import { Button, Input, Modal, Badge, notify, Select } from '../ui';
 import { ProgrammaticBanner } from '../Common/ProgrammaticBanner';
-import { listTimezones, formatDateOnly } from '../../utils/timezone';
+import { listTimezones, formatDateOnly, getTimezonePickerValue } from '../../utils/timezone';
 
 const AGENT_URL = '/agent';
 
@@ -378,13 +378,13 @@ export function SettingsPage() {
 
   const semanticEnabled = !!systemStatus?.llm_enabled;
 
-  // The picker must always offer the zone the browser is in, even when the
-  // runtime does not expose the full IANA list.
+  const timezoneValue = getTimezonePickerValue(timezone);
+  // Keep a saved zone selectable even if the runtime does not enumerate it.
   const timezoneOptions = useMemo(() => {
     const zones = listTimezones();
-    if (!zones.includes(timezone)) zones.push(timezone);
+    if (!zones.includes(timezoneValue)) zones.push(timezoneValue);
     return zones;
-  }, [timezone]);
+  }, [timezoneValue]);
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-8">
@@ -420,8 +420,9 @@ export function SettingsPage() {
       <Section icon={<GlobeAltIcon className="w-4 h-4" />} title={t('settings.timezoneSection')}>
         <div className="bg-surface rounded-xl border border-line px-5 py-4">
           <Select
+            id="display-timezone"
             label={t('settings.timezoneLabel')}
-            value={timezone}
+            value={timezoneValue}
             onChange={setTimezone}
             options={timezoneOptions.map((tz) => ({ value: tz, label: tz }))}
           />

@@ -1,10 +1,9 @@
 // Timezone helpers.
 //
-// The backend stores every timestamp as Unix epoch-ms in UTC (see
-// api/paths/observability.yaml — `from_timestamp` / `to_timestamp` are
-// int64 Unix-ms). This module is the single place where that UTC instant is
-// projected into a user-visible wall clock, so that every screen agrees on
-// the same zone and the same "day" boundaries.
+// API timestamp formats vary by field: Operation Log uses Unix epoch-ms,
+// user creation times use epoch seconds, and chat sessions use ISO strings.
+// These helpers format Date values in the display zone and convert calendar
+// filters back to Unix epoch-ms for the Operation Log API.
 
 // Curated, always-available zones. `Intl.supportedValuesOf('timeZone')` is
 // the full IANA list, but it is only declared in the ES2022 lib while this
@@ -34,6 +33,23 @@ export const TIMEZONES = [
   'Australia/Sydney',
   'Pacific/Auckland',
 ];
+
+// Some Intl runtimes still enumerate these older CLDR identifiers.
+const RENAMED_TIMEZONES = new Map([
+  ['Africa/Asmera', 'Africa/Asmara'],
+  ['America/Coral_Harbour', 'America/Atikokan'],
+  ['America/Godthab', 'America/Nuuk'],
+  ['Asia/Calcutta', 'Asia/Kolkata'],
+  ['Asia/Katmandu', 'Asia/Kathmandu'],
+  ['Asia/Rangoon', 'Asia/Yangon'],
+  ['Asia/Saigon', 'Asia/Ho_Chi_Minh'],
+  ['Asia/Ulan_Bator', 'Asia/Ulaanbaatar'],
+  ['Atlantic/Faeroe', 'Atlantic/Faroe'],
+  ['Europe/Kiev', 'Europe/Kyiv'],
+  ['Pacific/Enderbury', 'Pacific/Kanton'],
+  ['Pacific/Ponape', 'Pacific/Pohnpei'],
+  ['Pacific/Truk', 'Pacific/Chuuk'],
+]);
 
 type SupportedValuesOf = (key: string) => string[];
 
@@ -65,27 +81,32 @@ export function getSystemTimezone(): string {
 export function isValidTimezone(tz: string): boolean {
   if (!tz) return false;
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    getPartsFormatter(tz);
     return true;
   } catch {
     return false;
   }
 }
 
+function preferRenamedTimezone(timeZone: string): string {
+  const renamed = RENAMED_TIMEZONES.get(timeZone);
+  return renamed && isValidTimezone(renamed) ? renamed : timeZone;
+}
+
+/** Resolve a saved or system timezone for display in the picker. */
+export function getTimezonePickerValue(timeZone: string): string {
+  if (!isValidTimezone(timeZone)) return timeZone;
+  return preferRenamedTimezone(getPartsFormatter(timeZone).resolvedOptions().timeZone);
+}
+
 /**
- * The zones offered in the Settings picker: the full IANA list when the
- * runtime exposes it, always including UTC, the curated list, and the
- * browser's own zone (the user's current zone must always be selectable,
- * even when the runtime does not expose the full list).
- *
- * `Intl.supportedValuesOf('timeZone')` returns canonical names only, so
- * aliases such as `Asia/Kolkata` (canonical: `Asia/Calcutta`) would be
- * missing — hence the curated list is always merged in.
+ * Offer the runtime's primary zones alongside UTC, the curated fallback,
+ * and the browser's zone. Prefer current names where the runtime accepts them.
  */
 export function listTimezones(): string[] {
-  const zones = new Set<string>(['UTC', getSystemTimezone()]);
+  const zones = new Set<string>(['UTC', getTimezonePickerValue(getSystemTimezone())]);
   for (const tz of TIMEZONES) zones.add(tz);
-  for (const tz of allIanaTimezones()) zones.add(tz);
+  for (const tz of allIanaTimezones()) zones.add(preferRenamedTimezone(tz));
   return Array.from(zones);
 }
 
@@ -98,8 +119,14 @@ interface DateParts {
   second: number;
 }
 
-function partsInZone(date: Date, timeZone: string): DateParts {
-  const parts = new Intl.DateTimeFormat('en-US', {
+// Validation, display with or without seconds, and offset calculations share
+// the same formatToParts options.
+const partsFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getPartsFormatter(timeZone: string): Intl.DateTimeFormat {
+  const cached = partsFormatters.get(timeZone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
@@ -108,7 +135,13 @@ function partsInZone(date: Date, timeZone: string): DateParts {
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(date);
+  });
+  partsFormatters.set(timeZone, formatter);
+  return formatter;
+}
+
+function partsInZone(date: Date, formatter: Intl.DateTimeFormat): DateParts {
+  const parts = formatter.formatToParts(date);
   const map: Record<string, string> = {};
   for (const part of parts) {
     if (part.type !== 'literal') map[part.type] = part.value;
@@ -128,7 +161,7 @@ function partsInZone(date: Date, timeZone: string): DateParts {
  * (Asia/Shanghai => +8h).
  */
 export function timezoneOffsetMs(date: Date, timeZone: string): number {
-  const p = partsInZone(date, timeZone);
+  const p = partsInZone(date, getPartsFormatter(timeZone));
   const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
   // formatToParts drops milliseconds, so compare against the truncated instant.
   return asUtc - Math.floor(date.getTime() / 1000) * 1000;
@@ -138,13 +171,19 @@ export function timezoneOffsetMs(date: Date, timeZone: string): number {
  * Convert a wall-clock time in `timeZone` to the corresponding UTC instant.
  *
  * `wall` is expressed as its UTC-epoch pseudo value (i.e. the same fields the
- * picker shows). If a forward offset change skips that time, use the first
- * instant after the jump.
+ * picker shows). Use the earliest match for a repeated time, or the first
+ * instant after a forward jump that skips it.
  */
 function zonedWallClockToUtc(wall: number, timeZone: string): number {
   const first = wall - timezoneOffsetMs(new Date(wall), timeZone);
   const second = wall - timezoneOffsetMs(new Date(first), timeZone);
   if (first === second || second + timezoneOffsetMs(new Date(second), timeZone) === wall) {
+    // A probe one day earlier can see the offset before a rollback even
+    // when both initial probes landed after it.
+    const earlier = wall - timezoneOffsetMs(new Date(second - 86_400_000), timeZone);
+    if (earlier < second && earlier + timezoneOffsetMs(new Date(earlier), timeZone) === wall) {
+      return earlier;
+    }
     return second;
   }
 
@@ -164,16 +203,18 @@ function zonedWallClockToUtc(wall: number, timeZone: string): number {
 }
 
 /**
- * Format an instant as `YYYY-MM-DD HH:mm` in `timeZone`.
+ * Format an instant as `YYYY-MM-DD HH:mm` in `timeZone`, with optional seconds.
  *
  * `formatToParts` is used rather than `format()` because `format()` output
  * is locale-shaped (`Jan 15, 2026, 08:00`) and cannot be sliced safely.
  */
-export function formatInTimezone(date: Date, timeZone: string): string {
+export function formatInTimezone(date: Date, timeZone: string, includeSeconds = false): string {
+  if (Number.isNaN(date.getTime())) return '—';
   const zone = isValidTimezone(timeZone) ? timeZone : 'UTC';
-  const p = partsInZone(date, zone);
+  const p = partsInZone(date, getPartsFormatter(zone));
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(p.hour)}:${pad(p.minute)}`;
+  const minutes = `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(p.hour)}:${pad(p.minute)}`;
+  return includeSeconds ? `${minutes}:${pad(p.second)}` : minutes;
 }
 
 /**

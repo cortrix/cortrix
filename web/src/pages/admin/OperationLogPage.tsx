@@ -63,9 +63,9 @@ export function OperationLogPage() {
     () => [
       {
         key: 'timestamp',
-        header: t('admin.operations.colTimestamp'),
+        header: t('admin.operations.colTimestamp', { timezone }),
         className: 'whitespace-nowrap font-mono text-xs text-muted',
-        render: (o) => formatInTimezone(new Date(o.timestamp), timezone),
+        render: (o) => formatInTimezone(new Date(o.timestamp), timezone, true),
       },
       { key: 'user_id', header: t('admin.operations.colUser'), className: 'font-mono text-xs', render: (o) => o.user_id },
       {

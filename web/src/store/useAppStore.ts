@@ -23,12 +23,8 @@ interface HealthResponse {
 // 'default', losing the user's working namespace across chat / search / upload.
 const NAMESPACE_KEY = 'cortrix-namespace';
 
-// The timezone preference is persisted the same hand-rolled way as the
-// namespace: the backend stores every timestamp as Unix epoch-ms UTC, so the
-// *only* place a timezone can be applied is the UI. Without a persisted
-// preference a reload would silently fall back to the browser zone and the
-// user would lose the setting they picked in Settings.
 const THEME_KEY = 'cortrix-theme';
+// Persist the UI display zone so reloading keeps the user's Settings choice.
 const TZ_KEY = 'cortrix-timezone';
 
 function browserStorage(): Storage | null {

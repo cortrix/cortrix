@@ -365,7 +365,7 @@
       "allResources": "All resources",
       "filterFrom": "From",
       "filterTo": "To",
-      "colTimestamp": "Time",
+      "colTimestamp": "Time ({{timezone}})",
       "colUser": "User",
       "colAction": "Action",
       "colResourceType": "Resource type",

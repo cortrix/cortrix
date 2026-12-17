@@ -5,6 +5,7 @@ import {
   formatDateOnly,
   formatInTimezone,
   getSystemTimezone,
+  getTimezonePickerValue,
   isValidTimezone,
   listTimezones,
   timezoneOffsetMs,
@@ -43,6 +44,18 @@ describe('formatInTimezone', () => {
     const date = new Date(Date.UTC(2026, 0, 1, 12, 0, 0));
     expect(formatInTimezone(date, 'Not/AZone')).toBe('2026-01-01 12:00');
   });
+
+  it('includes seconds only when requested', () => {
+    const date = new Date(Date.UTC(2026, 0, 1, 12, 0, 7));
+    expect(formatInTimezone(date, 'Asia/Singapore')).toBe('2026-01-01 20:00');
+    expect(formatInTimezone(date, 'Asia/Singapore', true)).toBe('2026-01-01 20:00:07');
+  });
+
+  it('returns an em dash for an invalid date', () => {
+    const date = new Date(NaN);
+    expect(formatInTimezone(date, 'UTC')).toBe('—');
+    expect(formatInTimezone(date, 'UTC', true)).toBe('—');
+  });
 });
 
 describe('getSystemTimezone', () => {
@@ -67,10 +80,10 @@ describe('isValidTimezone', () => {
 });
 
 describe('listTimezones', () => {
-  it('always includes UTC and the browser zone', () => {
+  it('always includes UTC and the preferred name for the browser zone', () => {
     const zones = listTimezones();
     expect(zones).toContain('UTC');
-    expect(zones).toContain(getSystemTimezone());
+    expect(zones).toContain(getTimezonePickerValue(getSystemTimezone()));
   });
 
   it('includes the curated fallback list', () => {
@@ -83,6 +96,21 @@ describe('listTimezones', () => {
   it('has no duplicates', () => {
     const zones = listTimezones();
     expect(new Set(zones).size).toBe(zones.length);
+  });
+
+  it('offers Kolkata under its current name and resolves a saved Calcutta alias', () => {
+    const zones = listTimezones();
+    expect(zones).toContain('Asia/Kolkata');
+    expect(zones).not.toContain('Asia/Calcutta');
+    expect(getTimezonePickerValue('Asia/Calcutta')).toBe('Asia/Kolkata');
+  });
+
+  it('prefers Kyiv when supported and otherwise keeps Kiev', () => {
+    const zones = listTimezones();
+    const preferred = isValidTimezone('Europe/Kyiv') ? 'Europe/Kyiv' : 'Europe/Kiev';
+    expect(zones).toContain(preferred);
+    expect(zones).not.toContain(preferred === 'Europe/Kyiv' ? 'Europe/Kiev' : 'Europe/Kyiv');
+    expect(getTimezonePickerValue('Europe/Kiev')).toBe(preferred);
   });
 });
 
@@ -145,6 +173,14 @@ describe('dateToMs', () => {
     it('ends the previous day immediately before the transition', () => {
       expect(dateToMs(previousDay, true, zone)).toBe(Date.parse(transition) - 1);
     });
+  });
+
+  it('starts a day at the first occurrence of a repeated midnight', () => {
+    expect(dateToMs('2021-10-29', false, 'Asia/Amman')).toBe(Date.parse('2021-10-28T21:00:00.000Z'));
+  });
+
+  it('ends the previous day immediately before the first repeated midnight', () => {
+    expect(dateToMs('2021-10-28', true, 'Asia/Amman')).toBe(Date.parse('2021-10-28T20:59:59.999Z'));
   });
 
   it('keeps a 25-hour DST day inside the calendar day', () => {

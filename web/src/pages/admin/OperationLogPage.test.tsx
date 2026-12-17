@@ -20,7 +20,7 @@ it('applies the timezone selected in Settings to Operation Log timestamps and fi
   const response: OperationLogResponse = {
     operations: [{
       id: 1,
-      timestamp: Date.parse('2026-09-05T18:00:00.000Z'),
+      timestamp: Date.parse('2026-09-05T18:00:07.000Z'),
       user_id: 'usr_1',
       action: 'memory_create',
       resource_type: 'memory',
@@ -48,7 +48,8 @@ it('applies the timezone selected in Settings to Operation Log timestamps and fi
     </QueryClientProvider>,
   );
 
-  expect(await screen.findByText('2026-09-05 18:00')).toBeInTheDocument();
+  expect(await screen.findByRole('cell', { name: '2026-09-05 18:00:07' })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Time (UTC)' })).toBeInTheDocument();
   fireEvent.change(screen.getByTestId('oplog-from-filter'), { target: { value: '2026-09-05' } });
   fireEvent.change(screen.getByTestId('oplog-to-filter'), { target: { value: '2026-09-05' } });
   const requestedRange = (from: number, to: number) => request.mock.calls.some(([url]) => {
@@ -61,10 +62,11 @@ it('applies the timezone selected in Settings to Operation Log timestamps and fi
     Date.parse('2026-09-06T00:00:00.000Z') - 1,
   )).toBe(true));
 
-  fireEvent.click(screen.getByRole('button', { name: 'UTC' }));
+  fireEvent.click(screen.getByLabelText('Display timezone', { selector: 'button' }));
   fireEvent.click(await screen.findByRole('option', { name: 'America/Santiago' }));
 
   expect(window.localStorage.getItem('cortrix-timezone')).toBe('America/Santiago');
-  expect(await screen.findByText('2026-09-05 14:00')).toBeInTheDocument();
+  expect(await screen.findByRole('cell', { name: '2026-09-05 14:00:07' })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Time (America/Santiago)' })).toBeInTheDocument();
   expect(requestedRange(Date.parse('2026-09-05T04:00:00.000Z'), transition - 1)).toBe(true);
 });
