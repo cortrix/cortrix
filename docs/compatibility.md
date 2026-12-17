@@ -124,13 +124,21 @@ requests. The rebuilt index stores single characters and character pairs for Chi
 Japanese and Korean text, so it is larger than the one it replaces, by several times
 when most of the text is in these scripts.
 
+A namespace loaded during startup is re-indexed before the server reports ready, so
+the first start after an upgrade can take a while on large stores. Each rebuild
+writes a line to the server log when it starts and another when it ends, with the
+namespace, the number of passages and the time taken.
+
 The upgrade is one-way. An earlier release still starts, loads an upgraded store and
 answers queries, and reports nothing when it does, but its keyword route then finds
 nothing in that store: a query is answered from the other routes, the response carries
 no warning, and the only trace is a `no such tokenizer: cortrix_cjk` error in the
-server log. It also cannot add, change or delete passages in that store. This applies
-to the published release candidates as well. Back up the data directory before
-upgrading.
+server log. It also cannot add, change or delete passages in that store. The delete
+calls still answer with success there: `DELETE /api/v1/documents/{id}` returns 204,
+because it only marks the document deleted, and `POST /api/v1/gc/purge` returns 202,
+but the passages stay in the store and the error appears only in the server log. This
+applies to the published release candidates as well. Back up the data directory
+before upgrading.
 
 ## Production Boundary
 
