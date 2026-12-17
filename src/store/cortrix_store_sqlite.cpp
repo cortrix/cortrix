@@ -1,11 +1,15 @@
 #include <cstdint>
 #include "cortrix/store/cortrix_store_sqlite.h"
 #include "cortrix/store/per_unit_schema_ddl.h"  // [D3.5-B] kPerUnitFrameworkDdl (single DDL SoT)
+#include "cortrix/store/fts5_cjk_tokenizer.h"    // cortrix_cjk tokenizer for blocks_fts
 #include "cortrix/store/f34_schema_provider.h"  // [A unified-blocks] standalone child cols + parents
 #include "cortrix/store/doc_status_lookup.h"    // HiddenDocPredicate (BM25's visibility)
 #include "cortrix/logging/logging.h"
 #include <sqlite3.h>
 #include <algorithm>
+#include <cctype>
+#include <unordered_set>
+#include <vector>
 #include "cortrix/id/ulid.h"   // id::GenerateUlid (doc_id ULID mint, D-I6)
 #include "cortrix/id/types.h"  // id::ToSqliteInt (block_id uint64 → int64, D3.5 wire⑤)
 
@@ -153,18 +157,28 @@ std::string SanitizeFts5Query(const std::string& raw_query) {
     return sanitized;
 }
 
+// The owns-db constructors open the connection later in Open(); blocks_fts needs the
+// cortrix_cjk tokenizer on every connection, so make sure the process registers it
+// for connections opened from here on.
 CortrixStoreSqlite::CortrixStoreSqlite(const std::string& db_path)
-    : db_path_(db_path), owns_db_(true) {}
+    : db_path_(db_path), owns_db_(true) {
+    store::EnsureCjkFts5TokenizerAutoExtension();
+}
 
 CortrixStoreSqlite::CortrixStoreSqlite(const std::string& db_path, OpenOptions options)
-    : db_path_(db_path), owns_db_(true), opts_(options) {}
+    : db_path_(db_path), owns_db_(true), opts_(options) {
+    store::EnsureCjkFts5TokenizerAutoExtension();
+}
 
 // D-I1.bis: borrowed-connection view, single-threaded contexts ONLY (F05
 // load-time tooling + tests; see header). We do NOT own the conn — Open()
 // skips sqlite3_open, Close()/dtor skip sqlite3_close. db_path_ is a label
 // only (for logs). PRAGMAs were already applied by the conn's owner.
 CortrixStoreSqlite::CortrixStoreSqlite(sqlite3* external_conn)
-    : db_path_("<external-conn>"), db_(external_conn), owns_db_(false) {}
+    : db_path_("<external-conn>"), db_(external_conn), owns_db_(false) {
+    // The borrowed handle may predate the auto-extension; register on it directly.
+    if (db_ != nullptr) (void)store::RegisterCjkFts5Tokenizer(db_);
+}
 
 // Testing seam (F23 §4.5, SetFailNextOps): consume one pending fault, if any.
 // Production leaves fail_next_ops_ at 0, making this a single relaxed load.
@@ -1552,6 +1566,147 @@ int CortrixStoreSqlite::parent_get(const std::string& parent_id, CortrixParent& 
     return -2;
 }
 
+// --- blocks_fts query builder (cortrix_cjk tokenizer) ---
+
+namespace {
+
+// True if a non-CJK stretch carries a letter or digit worth searching for. ASCII uses
+// isalnum; non-ASCII code points count unless they are general punctuation, CJK
+// symbols/punctuation, or fullwidth/halfwidth forms that are not alphanumerics.
+bool SegmentHasWordChar(const std::string& seg) {
+    const char* p = seg.data();
+    const char* end = p + seg.size();
+    while (p < end) {
+        uint32_t cp = 0;
+        size_t len = store::DecodeUtf8(p, end, &cp);
+        p += len;
+        if (cp == 0xFFFFFFFFu) {
+            // Invalid byte: same as SanitizeFts5Query, bytes above 127 are content.
+            if (static_cast<unsigned char>(p[-1]) > 127) return true;
+            continue;
+        }
+        if (cp < 0x80) {
+            if (std::isalnum(static_cast<int>(cp))) return true;
+            continue;
+        }
+        if (cp >= 0x2000 && cp <= 0x206F) continue;
+        if (cp >= 0x3000 && cp <= 0x303F) continue;
+        if (cp >= 0xFF00 && cp <= 0xFF65) {
+            const bool full_alnum = (cp >= 0xFF10 && cp <= 0xFF19) ||
+                                    (cp >= 0xFF21 && cp <= 0xFF3A) ||
+                                    (cp >= 0xFF41 && cp <= 0xFF5A);
+            if (!full_alnum) continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+std::string QuoteFtsPhrase(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 4);
+    out += '"';
+    for (char c : text) {
+        if (c == '"') out += '"';
+        out += c;
+    }
+    out += '"';
+    return out;
+}
+
+}  // namespace
+
+std::string BuildBlocksFtsQuery(const std::string& raw_query) {
+    // Without CJK text this is exactly the unicode61-era query.
+    bool has_cjk = false;
+    {
+        const char* p = raw_query.data();
+        const char* end = p + raw_query.size();
+        while (p < end) {
+            uint32_t cp = 0;
+            p += store::DecodeUtf8(p, end, &cp);
+            if (store::IsCjkCodePoint(cp)) {
+                has_cjk = true;
+                break;
+            }
+        }
+    }
+    if (!has_cjk) return SanitizeFts5Query(raw_query);
+
+    // Phrases in first-seen order; `seen` keeps the de-duplication linear, since
+    // this runs under the store mutex and the query length is caller-controlled.
+    std::vector<std::string> phrases;
+    std::unordered_set<std::string> seen;
+    auto add = [&phrases, &seen](std::string phrase) {
+        if (seen.insert(phrase).second) phrases.push_back(std::move(phrase));
+    };
+
+    size_t i = 0;
+    const size_t n = raw_query.size();
+    auto is_space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    while (i < n) {
+        while (i < n && is_space(raw_query[i])) ++i;
+        if (i >= n) break;
+        size_t start = i;
+        while (i < n && !is_space(raw_query[i])) ++i;
+        const std::string token = raw_query.substr(start, i - start);
+
+        // Same filter as SanitizeFts5Query: drop tokens with no letter, digit or
+        // non-ASCII byte (pure FTS5 syntax characters).
+        bool has_alnum = false;
+        for (char c : token) {
+            if (std::isalnum(static_cast<unsigned char>(c)) ||
+                static_cast<unsigned char>(c) > 127) {
+                has_alnum = true;
+                break;
+            }
+        }
+        if (!has_alnum) continue;
+
+        // Split into CJK runs and other stretches.
+        const char* base = token.data();
+        const char* end = base + token.size();
+        const char* cur = base;
+        std::string other;
+        std::vector<std::string> run;  // one entry per CJK character
+        auto flush_other = [&]() {
+            if (!other.empty() && SegmentHasWordChar(other)) add(QuoteFtsPhrase(other));
+            other.clear();
+        };
+        auto flush_run = [&]() {
+            if (run.size() == 1) {
+                add(QuoteFtsPhrase(run[0]));
+            } else {
+                for (size_t k = 0; k + 1 < run.size(); ++k) {
+                    add(QuoteFtsPhrase(run[k] + run[k + 1]));
+                }
+            }
+            run.clear();
+        };
+        while (cur < end) {
+            uint32_t cp = 0;
+            size_t len = store::DecodeUtf8(cur, end, &cp);
+            if (store::IsCjkCodePoint(cp)) {
+                flush_other();
+                run.emplace_back(cur, len);
+            } else {
+                if (!run.empty()) flush_run();
+                other.append(cur, len);
+            }
+            cur += len;
+        }
+        if (!run.empty()) flush_run();
+        flush_other();
+    }
+
+    std::string out;
+    for (size_t k = 0; k < phrases.size(); ++k) {
+        if (k > 0) out += " OR ";
+        out += phrases[k];
+    }
+    return out;
+}
+
 // --- FTS5 Search ---
 
 int CortrixStoreSqlite::search_fulltext(const std::string& query, int top_k,
@@ -1559,8 +1714,9 @@ int CortrixStoreSqlite::search_fulltext(const std::string& query, int top_k,
     if (TryConsumeOpFault()) return -1;  // testing seam (F23 §4.5)
     std::lock_guard<std::mutex> lock(mu_);
 
-    // Sanitize query to prevent FTS5 operator injection (M-SEC-001)
-    std::string sanitized = SanitizeFts5Query(query);
+    // Sanitize query to prevent FTS5 operator injection (M-SEC-001); CJK runs become
+    // character bigrams to match the blocks_fts cortrix_cjk tokenizer.
+    std::string sanitized = BuildBlocksFtsQuery(query);
     if (sanitized.empty()) {
         results.clear();
         return 0;  // empty/whitespace-only query returns no results

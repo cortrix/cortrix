@@ -31,8 +31,8 @@ OVERALL_LINE_MIN=80
 CORE_LINE_MIN=90
 # Pinned cortrix_core source universe; scripts/ci/check_core_universe.py
 # checks it against CMakeLists.txt on every PR.
-CORE_TARGET_TU_EXPECTED=326
-CORE_TARGET_SOURCE_SHA256_EXPECTED="9f5bc27314016ec8dcd3cc35a4db4fddca748c61a9c2a3942ea207b992a4d25f"
+CORE_TARGET_TU_EXPECTED=327
+CORE_TARGET_SOURCE_SHA256_EXPECTED="4be8ce289927f7213d5bdd1ab014c33b4469282e2ba63ffca73850a6cce11a6f"
 
 # F01(store/phnsw) F25(store) F02 F03+F07(spc) F04(query) F05(resource)
 # F08(async) F12(catalog) F13(observability+agent_trace) F18a(logging)

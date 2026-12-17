@@ -12,6 +12,20 @@
 
 namespace cortrix::store {
 
+// blocks_fts on its own, so the step that replaces the index (F09 1 -> 2) creates
+// exactly this table and nothing else. kPerUnitFrameworkDdl embeds the same text.
+// Ordinary string literals on purpose: a raw string literal that spans lines inside
+// a #define does not compile with GCC 11.
+#define CORTRIX_BLOCKS_FTS_DDL                                                  \
+    "        CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(\n"       \
+    "            content_text,\n"                                               \
+    "            content='blocks',\n"                                           \
+    "            content_rowid='block_id',\n"                                   \
+    "            tokenize='cortrix_cjk'\n"                                      \
+    "        );\n"
+
+inline constexpr char kBlocksFtsDdl[] = CORTRIX_BLOCKS_FTS_DDL;
+
 // documents.deleted_from_status holds the status a soft-deleted row had when it was
 // deleted; it is NULL for a live row and for a row deleted before the column existed.
 // Stores created earlier lack the column and no step adds it, so version 1 of this
@@ -75,12 +89,7 @@ inline constexpr char kPerUnitFrameworkDdl[] = R"SQL(
         CREATE INDEX IF NOT EXISTS idx_block_hnsw ON blocks(hnsw_node_id) WHERE hnsw_node_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_block_hash ON blocks(content_hash) WHERE content_hash IS NOT NULL;
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
-            content_text,
-            content='blocks',
-            content_rowid='block_id'
-        );
-
+)SQL" CORTRIX_BLOCKS_FTS_DDL R"SQL(
         CREATE TRIGGER IF NOT EXISTS blocks_ai AFTER INSERT ON blocks
         WHEN NEW.content_text IS NOT NULL BEGIN
             INSERT INTO blocks_fts(rowid, content_text)
@@ -103,5 +112,7 @@ inline constexpr char kPerUnitFrameworkDdl[] = R"SQL(
             WHERE NEW.content_text IS NOT NULL;
         END;
     )SQL";
+
+#undef CORTRIX_BLOCKS_FTS_DDL
 
 }  // namespace cortrix::store

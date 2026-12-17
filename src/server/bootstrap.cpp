@@ -39,6 +39,7 @@
 #include "cortrix/server/routes/gc_routes.h"
 #include "cortrix/resource/namespace_pool.h"
 #include "cortrix/store/iindex_factory.h"
+#include "cortrix/store/fts5_cjk_tokenizer.h"
 #include "cortrix/spc/onnx_embedder.h"
 #include "cortrix/spc/parser_factory.h"          // F06 structured parser factory
 #include "cortrix/spc/docling_parser.h"          // F06 primary parser
@@ -195,6 +196,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // the unsynchronized bootstrap inside sqlite3MutexInit. One explicit call
     // here pins the documented "init before threads" invariant.
     sqlite3_initialize();
+    // Every connection opened from here on registers the cortrix_cjk FTS5 tokenizer
+    // that blocks_fts depends on.
+    cortrix::store::EnsureCjkFts5TokenizerAutoExtension();
 
     // [OPEN-2] GC admin subcommands (gc-status / gc-run / restore / purge) run
     // against the catalog and exit without starting the server. Returns a value

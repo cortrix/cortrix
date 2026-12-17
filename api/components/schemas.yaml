@@ -477,11 +477,11 @@ components:
           type: boolean
           default: true
           description: >-
-            Run the lexical BM25 route. The route does not segment Chinese, or other text
-            written without spaces between words: a run of such characters between two
-            punctuation marks is one term, and the query is split on whitespace only, so
-            a query word matches only a passage whose whole run equals it. For such text
-            the results come mainly from the dense-vector route.
+            Run the lexical BM25 route. Runs of Chinese, Japanese and Korean characters
+            are matched by character pairs: a query matches a passage that shares a
+            two-character sequence with it, and a one-character query matches that
+            character. There is no word dictionary. Other text written without spaces
+            between words is one term per run.
         enable_sparse:
           type: boolean
           default: false

@@ -45,7 +45,7 @@ bool Exec(sqlite3* db, const std::string& sql) {
 TEST(F09SchemaProviderTest, IdentityAndVersion) {
     F09SchemaProvider p;
     EXPECT_EQ(p.FeatureName(), "F09");
-    EXPECT_EQ(p.CurrentVersion(), 1);
+    EXPECT_EQ(p.CurrentVersion(), 2);
 }
 
 // five-piece set #1: all framework objects present (tables + indices + triggers + FTS).
@@ -53,7 +53,7 @@ TEST(F09SchemaProviderTest, MigrateBuildsFrameworkSchema) {
     F09SchemaProvider p;
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
-    ASSERT_TRUE(p.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p.Migrate(db, 0, 2).ok());
 
     EXPECT_TRUE(ObjectExists(db, "documents"));
     EXPECT_TRUE(ObjectExists(db, "blocks"));
@@ -65,7 +65,7 @@ TEST(F09SchemaProviderTest, MigrateBuildsFrameworkSchema) {
     EXPECT_TRUE(ObjectExists(db, "blocks_ad"));
     EXPECT_TRUE(ObjectExists(db, "blocks_au"));
 
-    EXPECT_TRUE(p.Migrate(db, 1, 1).ok());  // already current = no-op success
+    EXPECT_TRUE(p.Migrate(db, 2, 2).ok());  // already current = no-op success
     sqlite3_close(db);
 }
 
@@ -74,7 +74,7 @@ TEST(F09SchemaProviderTest, FtsRoundtripAndTriggers) {
     F09SchemaProvider p;
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
-    ASSERT_TRUE(p.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p.Migrate(db, 0, 2).ok());
 
     ASSERT_TRUE(Exec(db, "INSERT INTO documents(doc_id, source_type, source_path) "
                          "VALUES('doc1','file','/p')"));
@@ -100,7 +100,7 @@ TEST(F09SchemaProviderTest, BlockIdIsRowidAliasNotAutoincrement) {
     F09SchemaProvider p;
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
-    ASSERT_TRUE(p.Migrate(db, 0, 1).ok());
+    ASSERT_TRUE(p.Migrate(db, 0, 2).ok());
     ASSERT_TRUE(Exec(db, "INSERT INTO documents(doc_id, source_type, source_path) "
                          "VALUES('d','f','/p')"));
     // App-provided block_id is honored verbatim (rowid alias semantics).
@@ -116,7 +116,7 @@ TEST(F09SchemaProviderTest, UnexpectedVersionStepIsError) {
     F09SchemaProvider p;
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
-    Status st = p.Migrate(db, 1, 2);  // Phase 2 not implemented yet
+    Status st = p.Migrate(db, 1, 3);  // no step beyond v2 exists
     EXPECT_FALSE(st.ok());
     EXPECT_NE(st.message().find("CX_ERR_SCHEMA_VERSION_MISMATCH"), std::string::npos);
     sqlite3_close(db);
@@ -138,7 +138,7 @@ TEST(F09SchemaProviderTest, FrameworkDdlExecFailureReported) {
     sqlite3* ro = nullptr;
     ASSERT_EQ(sqlite3_open_v2(path.c_str(), &ro, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
     F09SchemaProvider p;
-    Status st = p.Migrate(ro, 0, 1);
+    Status st = p.Migrate(ro, 0, 2);
     EXPECT_FALSE(st.ok());
     EXPECT_NE(st.message().find("CX_ERR_SCHEMA_MIGRATION_FAILED"), std::string::npos);
     sqlite3_close(ro);
@@ -146,13 +146,13 @@ TEST(F09SchemaProviderTest, FrameworkDdlExecFailureReported) {
 }
 
 TEST(F09SchemaProviderTest, FromZeroToUnsupportedTargetIsError) {
-    // from_ver==0 but to_ver!=1 (here 0→2): the init guard's second sub-condition
+    // from_ver==0 but to_ver!=2 (here 0→3): the init guard's second sub-condition
     // is false, so it falls through to the version-mismatch return — covering the
-    // other arm of the `from_ver==0 && to_ver==1` compound condition.
+    // other arm of the `from_ver==0 && to_ver==2` compound condition.
     F09SchemaProvider p;
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
-    Status st = p.Migrate(db, 0, 2);
+    Status st = p.Migrate(db, 0, 3);
     EXPECT_FALSE(st.ok());
     EXPECT_NE(st.message().find("CX_ERR_SCHEMA_VERSION_MISMATCH"), std::string::npos);
     sqlite3_close(db);
@@ -167,7 +167,7 @@ TEST(F09SchemaProviderTest, MigratesViaMigrateUnit) {
     m.Register(&p);
     Status st = m.MigrateUnit(db, "unit-test");
     ASSERT_TRUE(st.ok()) << st.message();
-    EXPECT_EQ(m.CurrentVersion(db, "F09"), 1);
+    EXPECT_EQ(m.CurrentVersion(db, "F09"), 2);
     EXPECT_TRUE(ObjectExists(db, "blocks"));  // framework built through the migrator
     sqlite3_close(db);
 }

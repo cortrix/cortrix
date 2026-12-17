@@ -103,6 +103,7 @@ add_library(cortrix_core STATIC
     src/server/routes/namespace_routes.cpp
     src/store/block_header.cpp
     src/store/f09_schema_provider.cpp
+    src/store/fts5_cjk_tokenizer.cpp
     src/store/f34_schema_provider.cpp
     src/store/group_commit_writer.cpp
     src/store/pending_entry.cpp
