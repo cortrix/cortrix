@@ -70,7 +70,8 @@ public:
     void SetQueueDepth(int depth);
     int QueueDepth() const;
 
-    /// enrich_state rows summed over open namespaces at each full retry sweep.
+    /// cortrix_enricher_pending_chunks / cortrix_enricher_failed_chunks: enrich_state
+    /// rows summed over open namespaces at sweeper startup and each full sweep.
     void SetEnrichStateGauges(int64_t pending, int64_t failed);
 
     // --- cortrix_enricher_batch_size_actual (Histogram, §3.6) — actual per-LLM-call

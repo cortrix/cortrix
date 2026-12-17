@@ -262,6 +262,25 @@ components:
             `parser_detail.errors[]` lists each parser's `parser`, `code`, `message`
             and `structured_data`. Null otherwise.
 
+        enrichment_coverage:
+          type: object
+          nullable: true
+          description: >-
+            Present on GET /documents/tasks/{task_id}/progress. Counts of the document's enrich_state rows by status, read at request time so later backfill repairs show up. Uses the same buckets as counts in the POST /namespaces/{ns}/enrich/backfill response. Null when the task is not completed, has no document id, the document has no enrichment rows (for example no enrichment LLM configured), the namespace is not loaded, the store cannot be opened, the read fails, or an internal error occurs. The last four cases are logged as server warnings.
+          properties:
+            total:
+              type: integer
+              minimum: 0
+            ok:
+              type: integer
+              minimum: 0
+            pending_retry:
+              type: integer
+              minimum: 0
+            failed_permanent:
+              type: integer
+              minimum: 0
+
     UploadDocumentResult:
       type: object
       description: >-

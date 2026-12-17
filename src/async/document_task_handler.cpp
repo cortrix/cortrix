@@ -7,6 +7,7 @@
 #include "cortrix/agent_friendly/error.h"
 #include "cortrix/async/f42_error.h"
 #include "cortrix/async/f42_metrics.h"
+#include "cortrix/logging/logging.h"
 
 namespace cortrix::async {
 
@@ -213,7 +214,13 @@ HttpResult DocumentTaskHandler::GetProgress(const std::string& task_id) {
         enrichment_coverage_resolver_) {
         try {
             coverage = enrichment_coverage_resolver_(task.namespace_id, task.doc_id);
+        } catch (const std::exception& e) {
+            CORTRIX_LOG_WARN("spc", "enrichment coverage resolver threw task={} ns={}: {}",
+                             task_id, task.namespace_id, e.what());
+            coverage = nullptr;
         } catch (...) {
+            CORTRIX_LOG_WARN("spc", "enrichment coverage resolver threw (unknown) task={} ns={}",
+                             task_id, task.namespace_id);
             coverage = nullptr;
         }
     }

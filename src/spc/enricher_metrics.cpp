@@ -191,11 +191,11 @@ std::string EnricherMetrics::RenderOpenMetrics() const {
     os << "cortrix_enricher_queue_depth_current "
        << queue_depth_.load(std::memory_order_relaxed) << "\n";
 
-    os << "# TYPE cortrix_enrich_pending_chunks gauge\n";
-    os << "cortrix_enrich_pending_chunks "
+    os << "# TYPE cortrix_enricher_pending_chunks gauge\n";
+    os << "cortrix_enricher_pending_chunks "
        << enrich_pending_chunks_.load(std::memory_order_relaxed) << "\n";
-    os << "# TYPE cortrix_enrich_failed_chunks gauge\n";
-    os << "cortrix_enrich_failed_chunks "
+    os << "# TYPE cortrix_enricher_failed_chunks gauge\n";
+    os << "cortrix_enricher_failed_chunks "
        << enrich_failed_chunks_.load(std::memory_order_relaxed) << "\n";
 
     os << "# TYPE cortrix_enricher_batch_size_actual histogram\n";

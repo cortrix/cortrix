@@ -25,6 +25,34 @@ int64_t NowUnix() {
 
 }  // namespace
 
+nlohmann::json ResolveDocEnrichmentCoverage(resource::INamespacePool& pool,
+                                           const std::string& namespace_id,
+                                           const std::string& doc_id) {
+    resource::NamespaceFacade facade(pool, namespace_id);
+    auto acquired = facade.Acquire();
+    if (!acquired.ok()) {
+        CORTRIX_LOG_WARN("spc", "enrichment coverage acquire failed ns={} doc={}: {}",
+                         namespace_id, doc_id, acquired.message());
+        return nullptr;
+    }
+    auto* db = facade.store().db_handle();
+    if (!db) {
+        CORTRIX_LOG_WARN("spc", "enrichment coverage store unavailable ns={} doc={}",
+                         namespace_id, doc_id);
+        return nullptr;
+    }
+    auto counts = CountEnrichStatesForDoc(db, doc_id);
+    if (!counts.ok()) {
+        CORTRIX_LOG_WARN("spc", "enrichment coverage count failed ns={} doc={}: {}",
+                         namespace_id, doc_id, counts.status().message());
+        return nullptr;
+    }
+    const auto& c = counts.value();
+    if (c.total == 0) return nullptr;
+    return {{"total", c.total}, {"ok", c.ok},
+            {"pending_retry", c.pending_retry}, {"failed_permanent", c.failed_permanent}};
+}
+
 EnrichRetrySweeper::EnrichRetrySweeper(resource::INamespacePool& pool,
                                        async::TaskScheduler* scheduler,
                                        async::WorkerPool* workers,
@@ -72,6 +100,13 @@ void EnrichRetrySweeper::Stop() {
 }
 
 void EnrichRetrySweeper::RunLoop() {
+    try {
+        RefreshEnrichStateGauges();
+    } catch (const std::exception& e) {
+        CORTRIX_LOG_WARN("spc", "enrich startup count threw, next tick retries: {}", e.what());
+    } catch (...) {
+        CORTRIX_LOG_WARN("spc", "enrich startup count threw (unknown), next tick retries");
+    }
     std::unique_lock<std::mutex> lk(cv_mu_);
     while (!stop_) {
         const int64_t wait_ms = test_interval_ms_ > 0
@@ -89,6 +124,34 @@ void EnrichRetrySweeper::RunLoop() {
         }
         lk.lock();
     }
+}
+
+void EnrichRetrySweeper::RefreshEnrichStateGauges() {
+    std::lock_guard<std::mutex> sweep(sweep_mu_);
+    int64_t pending = 0, failed = 0;
+    for (const auto& ns : pool_.GetExplainState().active_namespaces) {
+        resource::NamespaceFacade facade(pool_, ns);
+        auto acquired = facade.Acquire();
+        if (!acquired.ok()) {
+            CORTRIX_LOG_WARN("spc", "enrich gauge acquire failed ns={}: {}", ns,
+                             acquired.message());
+            continue;
+        }
+        auto* db = facade.store().db_handle();
+        if (!db) {
+            CORTRIX_LOG_WARN("spc", "enrich gauge store unavailable ns={}", ns);
+            continue;
+        }
+        auto counts = CountEnrichStates(db);
+        if (!counts.ok()) {
+            CORTRIX_LOG_WARN("spc", "enrich gauge count failed ns={}: {}", ns,
+                             counts.status().message());
+            continue;
+        }
+        pending += counts.value().pending_retry;
+        failed += counts.value().failed_permanent;
+    }
+    EnricherMetrics::Instance().SetEnrichStateGauges(pending, failed);
 }
 
 int EnrichRetrySweeper::RunSweepNow(const std::string& only_ns) {
@@ -125,7 +188,6 @@ int EnrichRetrySweeper::RunSweepNow(const std::string& only_ns) {
             } else {
                 CORTRIX_LOG_WARN("spc", "enrich sweep count failed ns={}: {}", ns,
                                  counts.status().message());
-                continue;
             }
         }
 

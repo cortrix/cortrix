@@ -1214,15 +1214,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         cortrix::server::BatchTempDir(config.ns.data_dir));
     doc_task_handler.SetEnrichmentCoverageResolver(
         [&ns_pool](const std::string& namespace_id, const std::string& doc_id) -> nlohmann::json {
-            cortrix::resource::NamespaceFacade facade(ns_pool, namespace_id);
-            if (!facade.Acquire().ok()) return nullptr;
-            auto* db = facade.store().db_handle();
-            if (!db) return nullptr;
-            auto counts = cortrix::spc::CountEnrichStatesForDoc(db, doc_id);
-            if (!counts.ok() || counts.value().total == 0) return nullptr;
-            const auto& c = counts.value();
-            return {{"total", c.total}, {"ok", c.ok},
-                    {"pending_retry", c.pending_retry}, {"failed_permanent", c.failed_permanent}};
+            return cortrix::spc::ResolveDocEnrichmentCoverage(ns_pool, namespace_id, doc_id);
         });
     // [F41 · A6] GET /api/v1/documents/discover — doc-summary granularity recall (HNSW
     // over doc_summary blocks + FTS5 fallback). MUST be mounted BEFORE RegisterFlatDocumentRoutes
