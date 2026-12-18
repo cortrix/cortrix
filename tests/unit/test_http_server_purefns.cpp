@@ -74,6 +74,23 @@ TEST(HttpServerPureFnResolve, Sec3MapHit_AuthNotRetryable) {
     EXPECT_EQ(e["retryable"], false);
 }
 
+// The catalog schema codes are permanent whatever coarse StatusCode carries them:
+// a version mismatch rides on kInvalidArgument, a migration failure on kInternal
+// (which would otherwise fall back to transient / retryable).
+TEST(HttpServerPureFnResolve, SchemaVersionMismatch_PermanentNotRetryable) {
+    auto e = ErrBody(Status::InvalidArgument("CX_ERR_SCHEMA_VERSION_MISMATCH: feature 'F09'"));
+    EXPECT_EQ(e["code"], "CX_ERR_SCHEMA_VERSION_MISMATCH");
+    EXPECT_EQ(e["category"], "permanent");
+    EXPECT_EQ(e["retryable"], false);
+}
+
+TEST(HttpServerPureFnResolve, SchemaMigrationFailed_PermanentNotRetryable) {
+    auto e = ErrBody(Status::Internal("CX_ERR_SCHEMA_MIGRATION_FAILED: schema migration failed"));
+    EXPECT_EQ(e["code"], "CX_ERR_SCHEMA_MIGRATION_FAILED");
+    EXPECT_EQ(e["category"], "permanent");
+    EXPECT_EQ(e["retryable"], false);
+}
+
 // --- Rich token NOT in the sec.3 map: code kept, category/retry from StatusCode --
 TEST(HttpServerPureFnResolve, RichTokenMiss_FallsBackToStatusCode) {
     // CX_ERR_WIDGET_X is not in Sdk3Map; carried on a NotFound Status (404) →

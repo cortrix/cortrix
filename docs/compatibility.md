@@ -140,6 +140,15 @@ but the passages stay in the store and the error appears only in the server log.
 applies to the published release candidates as well. Back up the data directory
 before upgrading.
 
+A binary that has the schema check refuses data that is newer than itself. If
+`catalog.db` or `platform.db` records a higher schema version than the binary
+supports, the server does not start and the log names the feature and both versions.
+If one namespace's store does, only that namespace is not loaded; the others are
+served as usual, and the server log and `POST /api/v1/namespaces/{id}/reload` report
+`CX_ERR_SCHEMA_VERSION_MISMATCH` with the feature, the version in the data and the
+highest version the binary supports. Releases published before this check was added
+do not have it and behave as described above.
+
 ## Production Boundary
 
 Before production use, verify at least:

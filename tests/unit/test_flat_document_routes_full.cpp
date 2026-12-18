@@ -31,8 +31,10 @@
 
 #include "httplib.h"
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "cortrix/async/document_task_handler.h"
+#include "cortrix/store/f09_schema_provider.h"
 #include "cortrix/async/task_manager.h"
 #include "cortrix/async/task_scheduler.h"
 #include "cortrix/auth/api_key_auth.h"
@@ -483,6 +485,45 @@ TEST_F(FlatDocRoutesFull, ReloadNamespaceHappyPath) {
     auto j = json::parse(res->body);
     EXPECT_EQ(j["namespace_id"], "default");
     EXPECT_EQ(j["status"], "reloaded");
+}
+
+// A store.db written by a newer binary: the reload is refused with the schema
+// mismatch code and the versions in structured_data, and is not retryable.
+TEST_F(FlatDocRoutesFull, ReloadNamespaceNewerSchemaReturnsStructuredMismatch) {
+    // The harness lays the unit out as <data_root>/<ns>-u/store.db. Mark the
+    // per-Unit framework feature (F09) as six versions ahead of this binary.
+    const int supported = cortrix::store::F09SchemaProvider().CurrentVersion();
+    const int newer = supported + 6;
+    const std::string db_path =
+        (harness_->data_root() / "default-u" / "store.db").string();
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(db_path.c_str(), &db), SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    const std::string sql = "UPDATE schema_version SET version = " +
+                            std::to_string(newer) + " WHERE feature = 'F09'";
+    const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
+    const int changed = sqlite3_changes(db);
+    sqlite3_close(db);
+    ASSERT_EQ(rc, SQLITE_OK);
+    ASSERT_EQ(changed, 1);
+
+    httplib::Client cli("127.0.0.1", port_);
+    auto res = cli.Post("/api/v1/namespaces/default/reload", WriteHeaders(), "", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 422) << res->body;
+    auto e = json::parse(res->body)["error"];
+    EXPECT_EQ(e["code"], "CX_ERR_SCHEMA_VERSION_MISMATCH");
+    EXPECT_EQ(e["category"], "permanent");
+    EXPECT_EQ(e["retryable"], false);
+    const std::string message = e["message"].get<std::string>();
+    EXPECT_EQ(message.rfind("CX_ERR_SCHEMA_VERSION_MISMATCH: ", 0), 0u) << message;
+    const auto& data = e["structured_data"];
+    EXPECT_EQ(data["feature_name"], "F09");
+    EXPECT_EQ(data["expected_version"], supported);
+    EXPECT_EQ(data["current_version"], newer);
+    EXPECT_EQ(data["action_required"],
+              "Use a binary at least as new as the data, or restore the data "
+              "directory from a backup taken before the upgrade.");
 }
 
 TEST_F(FlatDocRoutesFull, ReloadNamespaceNonAdmin403) {

@@ -94,6 +94,12 @@ const std::unordered_map<std::string, std::pair<ErrorCategory, bool>>& Sdk3Map()
         {"CX_ERR_MEM02_EXTRACT_BUDGET_EXCEEDED", {ErrorCategory::kQuota, false}},
         // sec.3.1 Namespace (NotFoundError -> permanent/false)
         {"CX_ERR_NAMESPACE_NOT_FOUND", {ErrorCategory::kPermanent, false}},
+        // Catalog schema codes (catalog error registry: permanent / not retryable).
+        // A binary older than the data, or a failed migration, does not heal on
+        // retry; without these rows the kInternal fallback would report the
+        // migration failure as transient.
+        {"CX_ERR_SCHEMA_VERSION_MISMATCH", {ErrorCategory::kPermanent, false}},
+        {"CX_ERR_SCHEMA_MIGRATION_FAILED", {ErrorCategory::kPermanent, false}},
     };
     return kMap;
 }
