@@ -10,6 +10,7 @@
 #include "cortrix/agent_trace/agent_trace_error.h"
 #include "cortrix/agent_trace/agent_trace_metrics.h"
 #include "cortrix/agent_trace/observability_audit_log.h"
+#include "cortrix/common/utf8_utils.h"
 
 namespace cortrix::agent_trace {
 
@@ -22,7 +23,10 @@ constexpr const char* kSnippetMid = "[...]";
 
 std::string ColText(sqlite3_stmt* stmt, int col) {
     const char* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
-    return t ? t : "";
+    // Read-side healing: a row written before the UTF-8 contract can hold
+    // byte-truncated text; normalize it so a later strict JSON dump cannot
+    // throw type_error.316.
+    return t ? common::SanitizeUtf8(std::string(t)) : std::string();
 }
 
 // Format Unix ms as the ISO-8601 UTC string the interaction_log.created_at column
@@ -65,9 +69,12 @@ bool BlockExists(sqlite3* db, const std::string& block_id, bool* blocks_table_pr
 }  // namespace
 
 std::string InteractionsHandler::TruncateSnippet(const std::string& snippet) {
-    if (snippet.size() <= kSnippetMaxBytes) return snippet;
-    return snippet.substr(0, kSnippetHeadBytes) + kSnippetMid +
-           snippet.substr(snippet.size() - kSnippetTailBytes);
+    // On read, sanitize the stored query snippet for strict JSON serialization
+    // and keep the response value inside the §6/§8.2 budget.
+    // Sanitizing widens an ill-formed byte to a 3-byte U+FFFD, so the budget is
+    // applied to the sanitized text and the "[...]" marker counts against it.
+    return common::Utf8SafeHeadTailBudgeted(snippet, kSnippetHeadBytes, kSnippetMid,
+                                            kSnippetTailBytes, kSnippetMaxBytes);
 }
 
 InteractionsHandler::InteractionsHandler(sqlite3* db) : db_(db) {}
@@ -90,7 +97,12 @@ Result<InteractionSourcesView> InteractionsHandler::GetSources(
         sqlite3_bind_text(stmt, 1, interaction_id.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             found = true;
-            if (sqlite3_column_type(stmt, 0) != SQLITE_NULL) owner_user_id = ColText(stmt, 0);
+            if (sqlite3_column_type(stmt, 0) != SQLITE_NULL) {
+                // Keep the stored bytes for the permission check.
+                const auto* owner = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+                owner_user_id = owner ? std::string(owner, sqlite3_column_bytes(stmt, 0))
+                                      : std::string();
+            }
         }
         sqlite3_finalize(stmt);
     }
@@ -108,7 +120,7 @@ Result<InteractionSourcesView> InteractionsHandler::GetSources(
     if (ctx.is_admin && owner_user_id.has_value() &&
         *owner_user_id != ctx.requester_user_id) {
         // §12 forensics: admin reading another user's interaction sources.
-        ObservabilityAuditLog::Emit(ctx.requester_user_id, *owner_user_id,
+        ObservabilityAuditLog::Emit(ctx.requester_user_id, common::SanitizeUtf8(*owner_user_id),
                                     ObservabilityAuditLog::Endpoint::kInteractionsSources);
     }
 

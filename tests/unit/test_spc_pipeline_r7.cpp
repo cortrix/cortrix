@@ -857,6 +857,40 @@ TEST_F(SPCPipelineR7Test, EnrichState_PersistFailureAfterSuccessfulEnrichIsOwed)
     pipeline_->SetEnricherChain(nullptr);
 }
 
+TEST_F(SPCPipelineR7Test, EnrichState_EmptyChildErrorFallsBackToPersistenceError) {
+    class EnricherWithoutErrorMessage final : public FailingSummaryEnricher {
+    public:
+        cortrix::spc::EnrichResult Enrich(const std::string& text,
+                                          const cortrix::spc::DocumentMetadata& doc,
+                                          const cortrix::spc::ChunkContext& ctx) override {
+            auto result = FailingSummaryEnricher::Enrich(text, doc, ctx);
+            result.error_msg.clear();
+            result.contextualized_status = 2;
+            return result;
+        }
+    } enricher;
+
+    ASSERT_EQ(sqlite3_exec(facade_->store().db_handle(),
+                           "CREATE TRIGGER reject_contextualized_update "
+                           "BEFORE UPDATE OF contextualized_status ON blocks "
+                           "BEGIN SELECT RAISE(ABORT, 'forced contextualized write failure'); END",
+                           nullptr, nullptr, nullptr),
+              SQLITE_OK);
+
+    // The single-enricher path records the empty per-child error as supplied.
+    SPCPipeline pipeline(*factory_, *chunker_, *embedder_, *assembler_, enricher);
+    auto task = MakeTask(txt_path_, "text/plain", CreateDoc());
+    task->processing_level = 2;
+    ASSERT_EQ(pipeline.Process(*task, *facade_), 0) << task->error_message;
+
+    const int rows = CountSql("SELECT COUNT(*) FROM enrich_state");
+    ASSERT_GT(rows, 0);
+    EXPECT_EQ(CountSql("SELECT COUNT(*) FROM enrich_state WHERE status='pending_retry' "
+                       "AND failed_members='f03,f35' AND last_error LIKE "
+                       "'CX_ERR_SPC_PERSIST_FAILED[f35]: %forced contextualized write failure'"),
+              rows);
+}
+
 // F03 slot fails (step status != 0) → pending_retry rows owing exactly f03, with
 // the retry stamp and the error detail.
 TEST_F(SPCPipelineR7Test, EnrichState_F03FailureOwedAsPendingRetry) {

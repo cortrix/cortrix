@@ -13,6 +13,7 @@
 #include "cortrix/agent_trace/mcp_session_handler.h"
 #include "cortrix/catalog/schema_provider.h"
 #include "cortrix/common/i_global_config.h"
+#include "cortrix/common/utf8_utils.h"
 
 // S3 coverage: the MCP session handler (§7.1) — session_id resolution (generated
 // vs validated client id), per-tool_call agent_trace double-write, the Phase-1
@@ -233,6 +234,24 @@ TEST_F(McpSessionHandlerTest, TruncateParamsKeepsHeadAndTail) {
     EXPECT_EQ(out.substr(0, 10), std::string(10, 'x'));  // head preserved
 }
 
+TEST_F(McpSessionHandlerTest, TruncateParamsKeepsTheClosingJsonBytes) {
+    std::string params = R"({"q": ")";
+    for (int i = 0; i < 998; ++i) params += "\xE4\xB8\xAD";
+    params += "\"}";
+    ASSERT_EQ(params.size(), 3003u);
+    EXPECT_EQ(McpSessionHandler::TruncateParams(params),
+              params.substr(0, 1534) + "[...truncated...]" + params.substr(2509));
+}
+
+TEST_F(McpSessionHandlerTest, TruncateResultKeepsTheLastCjkCharacter) {
+    std::string summary;
+    for (int i = 0; i < 199; ++i) summary += "\xE4\xB8\xAD";
+    summary += "\xE6\x96\x87";
+    ASSERT_EQ(summary.size(), 600u);
+    EXPECT_EQ(McpSessionHandler::TruncateResult(summary),
+              summary.substr(0, 399) + "[truncated]" + summary.substr(501));
+}
+
 TEST_F(McpSessionHandlerTest, TruncateResultAndFormatError) {
     EXPECT_EQ(McpSessionHandler::TruncateResult("ok"), "ok");
     std::string big(1000, 'y');
@@ -248,6 +267,54 @@ TEST_F(McpSessionHandlerTest, TruncateResultAndFormatError) {
     // null error_code falls back to CX_ERR_F13_INTERNAL.
     EXPECT_EQ(McpSessionHandler::FormatError(std::nullopt, "boom"),
               "CX_ERR_F13_INTERNAL: boom");
+}
+
+// The §3 budgets are byte budgets on the value that is actually persisted.
+// Sanitizing an ill-formed byte widens it to a 3-byte U+FFFD, so the cap must
+// be applied after sanitizing — otherwise an ill-formed input silently blows
+// past the documented limit.
+
+TEST_F(McpSessionHandlerTest, TruncateResultKeepsMalformedInputInsideTheBudget) {
+    // Short ill-formed input (early-return branch): 512 invalid bytes.
+    const std::string poison(512, static_cast<char>(0x80));
+    const std::string out = McpSessionHandler::TruncateResult(poison);
+    EXPECT_LE(out.size(), 512u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out));
+
+    // Longer ill-formed input (head + marker + tail branch).
+    const std::string poison_long(5000, static_cast<char>(0x80));
+    const std::string out_long = McpSessionHandler::TruncateResult(poison_long);
+    EXPECT_LE(out_long.size(), 512u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out_long));
+}
+
+TEST_F(McpSessionHandlerTest, TruncateParamsKeepsMalformedInputInsideTheBudget) {
+    const std::string poison_short(100, static_cast<char>(0x80));
+    const std::string out_short = McpSessionHandler::TruncateParams(poison_short);
+    EXPECT_LE(out_short.size(), 2048u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out_short));
+
+    const std::string poison_long(5000, static_cast<char>(0x80));
+    const std::string out_long = McpSessionHandler::TruncateParams(poison_long);
+    EXPECT_LE(out_long.size(), 2048u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out_long));
+}
+
+TEST_F(McpSessionHandlerTest, FormatErrorKeepsMalformedInputInsideTheBudget) {
+    const std::string poison(2000, static_cast<char>(0x80));
+    const std::string fe = McpSessionHandler::FormatError(std::string("CX_ERR_X"), poison);
+    EXPECT_LE(fe.size(), 512u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(fe));
+    EXPECT_EQ(fe.substr(0, 9), "CX_ERR_X:");
+}
+
+TEST_F(McpSessionHandlerTest, FormatErrorCapsAnOversizedSanitizedCode) {
+    const std::string code(171, static_cast<char>(0x80));
+    std::string expected;
+    for (int i = 0; i < 170; ++i) expected += "\xEF\xBF\xBD";
+    expected += ": ";
+    EXPECT_EQ(McpSessionHandler::FormatError(code, ""), expected);
+    EXPECT_EQ(McpSessionHandler::FormatError(code, "message"), expected);
 }
 
 }  // namespace

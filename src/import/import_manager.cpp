@@ -4,6 +4,7 @@
 #include <ctime>
 
 #include "cortrix/id/ulid.h"
+#include "cortrix/common/utf8_utils.h"
 #include "cortrix/import/import_error.h"
 #include "cortrix/import/import_metrics.h"
 #include "cortrix/import/import_response.h"
@@ -16,9 +17,9 @@ namespace {
 // "import_<ulid>" task id.
 ImportTaskId NewTaskId() { return "import_" + cortrix::id::GenerateUlid(); }
 
-// A short, stable signature of the D2 query for Block provenance + the D3 overwrite
-// match (§4.3 source_query_signature). table+filter → "table:<keys>"; sql → its hash
-// is overkill for V1 — use a truncated form so the signature stays human-skimmable.
+// A short D2 query signature for Block provenance (§4.3 source_query_signature).
+// D3 overwrite matches the source address prefix. Use table and filter keys or
+// a truncated SQL query to keep the signature readable.
 std::string QuerySignature(const QueryRequest& q) {
     if (q.table) {
         std::string sig = *q.table + ":";
@@ -36,7 +37,15 @@ std::string QuerySignature(const QueryRequest& q) {
     }
     if (q.sql) {
         const std::string& s = *q.sql;
-        return "sql:" + (s.size() > 64 ? s.substr(0, 64) : s);
+        // Error digest flows into strict-dumped task-status bodies; a CJK SQL
+        // string byte-cut at 64 would have poisoned it (type_error.316 class).
+        // Sanitize first, then cap the sanitized text, and count the "sql:"
+        // prefix against the 64-byte budget.
+        constexpr const char* kPrefix = "sql:";
+        constexpr size_t kDigestMaxBytes = 64;
+        const size_t prefix_len = std::string(kPrefix).size();
+        const size_t room = (kDigestMaxBytes > prefix_len) ? kDigestMaxBytes - prefix_len : 0;
+        return std::string(kPrefix) + common::Utf8SafeTruncateSanitized(s, room);
     }
     return "";
 }
