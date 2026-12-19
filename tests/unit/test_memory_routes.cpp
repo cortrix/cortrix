@@ -315,9 +315,62 @@ TEST_F(MemoryRoutesTest, CreateSessionMinimalFields) {
 
     auto resp = json::parse(res->body);
     EXPECT_FALSE(resp["session_id"].get<std::string>().empty());
-    // An admin omitting the owner gets the authenticated principal.
+    // Create stores the same effective user_id that list, detail and delete
+    // resolve when user_id is omitted.
     EXPECT_EQ(resp["user_id"], "test-tenant");
     EXPECT_EQ(resp["title"], "");
+}
+
+TEST_F(MemoryRoutesTest, AdminCreatedSessionWithoutOwnerFoundWithoutUserId) {
+    httplib::Client cli("127.0.0.1", port_);
+    auto created = cli.Post("/api/v1/memory/sessions", AuthHeaders(),
+                            R"({"namespace":"default"})", "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    auto session = json::parse(created->body);
+    EXPECT_EQ(session["user_id"], "test-tenant");
+    const std::string sid = session["session_id"].get<std::string>();
+    ASSERT_FALSE(sid.empty());
+
+    auto listed = cli.Get("/api/v1/memory/sessions?namespace=default", AuthHeaders());
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200) << listed->body;
+    auto sessions = json::parse(listed->body)["sessions"];
+    ASSERT_TRUE(sessions.is_array());
+    bool found = false;
+    for (const auto& item : sessions) {
+        if (item["session_id"] == sid) found = true;
+    }
+    EXPECT_TRUE(found) << listed->body;
+
+    const std::string path = "/api/v1/memory/sessions/" + sid + "?namespace=default";
+    auto detail = cli.Get(path, AuthHeaders());
+    ASSERT_TRUE(detail);
+    EXPECT_EQ(detail->status, 200) << detail->body;
+    if (detail->status == 200) {
+        EXPECT_EQ(json::parse(detail->body)["session"]["user_id"], "test-tenant");
+    }
+
+    // An explicit owner still takes precedence over the admin principal.
+    auto default_list = cli.Get("/api/v1/memory/sessions?namespace=default&user_id=default",
+                                AuthHeaders());
+    ASSERT_TRUE(default_list);
+    ASSERT_EQ(default_list->status, 200) << default_list->body;
+    auto default_sessions = json::parse(default_list->body)["sessions"];
+    ASSERT_TRUE(default_sessions.is_array());
+    for (const auto& item : default_sessions) {
+        EXPECT_NE(item["session_id"], sid);
+    }
+    auto default_detail = cli.Get(path + "&user_id=default", AuthHeaders());
+    ASSERT_TRUE(default_detail);
+    EXPECT_EQ(default_detail->status, 404) << default_detail->body;
+
+    auto deleted = cli.Delete(path, AuthHeaders());
+    ASSERT_TRUE(deleted);
+    EXPECT_EQ(deleted->status, 200) << deleted->body;
+    if (deleted->status == 200) {
+        EXPECT_EQ(json::parse(deleted->body)["deleted"], true);
+    }
 }
 
 TEST_F(MemoryRoutesTest, CreateSessionOwnerRespectsPrincipalAndAdminOverride) {
