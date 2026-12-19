@@ -38,15 +38,17 @@ namespace cortrix {
 
 using json = nlohmann::json;
 
-// MEM05 §8.bis: resolve the requester's user_id from the `user_id` query param,
-// applying the CE no-auth `default` fallback. When the fallback fires it is a
-// cortrix_mem05_default_user_used_total event (ops signal: a node running auth-less
-// on default). Returns the effective user_id used for the isolation check.
-static std::string ResolveRequesterUserId(const httplib::Request& req) {
+// MEM05: resolve user_id from a non-empty query param, otherwise the caller's
+// principal, falling back to "default" only when the principal is empty.
+// Record default use only when the query param is omitted or empty and the
+// effective user_id is "default", matching the search route.
+static std::string ResolveRequesterUserId(const httplib::Request& req, const RequestContext& rc) {
     std::string req_user_id = req.get_param_value("user_id");
     if (req_user_id.empty()) {
-        req_user_id = "default";  // CE no-auth fallback
-        memory::Mem05Metrics::Instance().RecordDefaultUserUsed();
+        req_user_id = rc.auth.user_id.empty() ? "default" : rc.auth.user_id;
+        if (req_user_id == "default") {
+            memory::Mem05Metrics::Instance().RecordDefaultUserUsed();
+        }
     }
     return req_user_id;
 }
@@ -85,9 +87,9 @@ static bool EnforceOwnUserId(const RequestContext& rc, std::string& requested,
     if (requested.empty()) {
         requested = rc.auth.user_id.empty() ? "default" : rc.auth.user_id;
     }
-    // Admins may target any user_id; a principal with no user_id (e.g. the CE
-    // no-auth path where auth.user_id is empty) is not subject to the per-user
-    // mismatch check — P08 per-key isolation still applies upstream.
+    // Admins may target any user_id, including the CE no-auth principal "default",
+    // which is granted admin permissions. An empty principal is only a fallback
+    // that bypasses the mismatch check; per-key isolation still applies upstream.
     const bool owned = rc.auth.is_admin() || rc.auth.user_id.empty() ||
                        requested == rc.auth.user_id;
     RecordIsolationDecision(action, owned);
@@ -672,13 +674,13 @@ void RegisterMemoryRoutes(
         // MEM05: a non-admin session owner is pinned to the authenticated principal
         // — a spoofed body user_id cannot create a session owned by another user
         // (closes the create-session owner-spoof griefing gap). Admin may set any
-        // owner; the CE no-auth path (empty principal) falls back to body then
-        // "default" so a session stays visible to its own creator.
+        // owner explicitly; an omitted owner defaults to the current principal,
+        // or "default" only when the principal is empty.
         session.user_id = body.value("user_id", "");
         if (!rc.auth.is_admin() && !rc.auth.user_id.empty()) {
             session.user_id = rc.auth.user_id;
         } else if (session.user_id.empty()) {
-            session.user_id = "default";
+            session.user_id = rc.auth.user_id.empty() ? "default" : rc.auth.user_id;
         }
         session.title = body.value("title", "");
 
@@ -761,14 +763,15 @@ void RegisterMemoryRoutes(
         // MEM05: list isolation — only return the requester's own sessions.
         // Authenticated non-admin: the principal (rc.auth.user_id) is authoritative,
         // so a spoofed ?user_id= cannot list another user's sessions. Admin / CE
-        // no-auth fall back to the query-param self-identification ("default").
+        // no-auth use a non-empty query param, otherwise the caller's principal,
+        // falling back to "default" only when the principal is empty.
         // The user_id predicate is pushed into the store (SessionList/SessionCount)
         // so LIMIT/OFFSET paginate over the OWNER's sessions — a previous app-layer
         // post-filter on an NS-wide page made total_count (NS-wide) diverge from the
         // filtered rows, yielding has_more=true with 0 returned (infinite paging).
         std::string req_user_id = (!rc.auth.is_admin() && !rc.auth.user_id.empty())
                                       ? rc.auth.user_id
-                                      : ResolveRequesterUserId(req);
+                                      : ResolveRequesterUserId(req, rc);
         // §8.bis: list enforces isolation in SQL (no cross-user leak), so the
         // request itself is one isolation_check_total{result=pass,action=list}.
         memory::Mem05Metrics::Instance().RecordIsolationCheck(
@@ -848,12 +851,12 @@ void RegisterMemoryRoutes(
             WriteJsonError(res, Status::NotFound("Session not found: " + session_id), rc.request_id);
             return;
         }
-        // CE no-auth / admin: the authenticated principal is absent or unrestricted,
-        // so the requester self-identifies via the query param. (For an
+        // CE no-auth / admin: use a non-empty query param, otherwise the caller's
+        // principal, falling back to "default" only when it is empty. (For an
         // authenticated non-admin, EnforceSessionOwner above is the authoritative
         // gate and already passed; the param is not consulted.)
         if (rc.auth.is_admin() || rc.auth.user_id.empty()) {
-            std::string req_user_id = ResolveRequesterUserId(req);
+            std::string req_user_id = ResolveRequesterUserId(req, rc);
             const bool owned = (session.user_id == req_user_id);
             RecordIsolationDecision(memory::Mem05Metrics::Action::kSessionAccess, owned);
             if (!owned) {
@@ -932,10 +935,11 @@ void RegisterMemoryRoutes(
             WriteJsonError(res, Status::NotFound("Session not found: " + session_id), rc.request_id);
             return;
         }
-        // CE no-auth / admin self-identify via the query param (EnforceSessionOwner
-        // is a no-op for them); an authenticated non-admin was already gated above.
+        // CE no-auth / admin use a non-empty query param, otherwise the caller's
+        // principal, falling back to "default" only when it is empty.
+        // EnforceSessionOwner already gated authenticated non-admins above.
         if (rc.auth.is_admin() || rc.auth.user_id.empty()) {
-            std::string req_user_id = ResolveRequesterUserId(req);
+            std::string req_user_id = ResolveRequesterUserId(req, rc);
             const bool owned = (session.user_id == req_user_id);
             RecordIsolationDecision(memory::Mem05Metrics::Action::kDelete, owned);
             if (!owned) {
