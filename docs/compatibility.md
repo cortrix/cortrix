@@ -124,10 +124,26 @@ requests. The rebuilt index stores single characters and character pairs for Chi
 Japanese and Korean text, so it is larger than the one it replaces, by several times
 when most of the text is in these scripts.
 
-A namespace loaded during startup is re-indexed before the server reports ready, so
-the first start after an upgrade can take a while on large stores. Each rebuild
-writes a line to the server log when it starts and another when it ends, with the
-namespace, the number of passages and the time taken.
+A namespace loaded during startup is re-indexed as part of its load, so the first
+start after an upgrade can take a while on large stores. Each rebuild writes a line
+to the server log when it starts and another when it ends, with the namespace, the
+number of passages and the time taken.
+
+At startup each namespace load is bounded by `namespace.load_timeout_ms_per_ns`
+(default 60000 ms), and the rebuild counts toward it. When a rebuild takes longer:
+
+- the server logs `CX_ERR_NS_LOAD_FAILED: load timed out after 60000ms` for that
+  namespace and reports ready without it;
+- a query naming the namespace lists it in `meta.namespaces_failed[]` with
+  `CX_ERR_INDEX_CORRUPT`, although the store is not damaged;
+- the rebuild keeps running in the background and finishes, and the end line still
+  appears in the log, but the namespace is not loaded afterwards on its own.
+
+Once the end line is in the log, load the namespace with
+`POST /api/v1/namespaces/{id}/reload`, or restart the server. With auth enabled, the
+reload call needs an admin key; an ordinary key is refused. To avoid the timeout on a
+large store, raise `namespace.load_timeout_ms_per_ns` for the first start after the
+upgrade; a value of 0 or less waits for each load without a limit.
 
 The upgrade is one-way. An earlier release still starts, loads an upgraded store and
 answers queries, and reports nothing when it does, but its keyword route then finds
