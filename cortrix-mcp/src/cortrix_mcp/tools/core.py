@@ -265,7 +265,7 @@ def register(mcp) -> None:
             request(
                 "POST",
                 "/memory/sessions",
-                json_body={"session_id": session_id, "namespace": ns, "user_id": "default"},
+                json_body={"session_id": session_id, "namespace": ns},
                 timeout=10.0,
             )
             return request("POST", path, json_body=body, timeout=10.0)
@@ -273,15 +273,20 @@ def register(mcp) -> None:
     @mcp.tool()
     def cortrix_list_interactions(
         namespace: str,
-        user_id: str,
+        user_id: Optional[str] = None,  # noqa: UP045
         filter: Optional[dict] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict:
-        """List interactions for a user_id (GET /interactions).
+        """List interactions (GET /interactions).
 
         Backed by the live GET /interactions route (observability_routes.cpp); per-NS
         storage, so the namespace selects the store (sent as namespace_id).
+        A non-admin only sees their own interactions. An admin who omits user_id
+        sees the interactions of all users in the namespace; on a server without
+        authentication the caller is an admin named ``default``, so omitting
+        user_id lists everyone. To see only your own, pass your user_id
+        (``default`` without authentication).
 
         ``filter`` is a convenience sub-object whose whitelisted keys (session_id /
         namespace_id / from_ts / to_ts / sort_order) are flattened onto the HTTP query
@@ -290,10 +295,11 @@ def register(mcp) -> None:
         """
         params: dict = {
             "namespace_id": namespace,
-            "user_id": user_id,
             "limit": limit,
             "offset": offset,
         }
+        if user_id is not None:
+            params["user_id"] = user_id
         if filter:
             key_map = {
                 "session_id": "session_id",

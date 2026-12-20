@@ -19,8 +19,9 @@ namespace {
 // (validation + server-generated trace_id fallback, topic 4), overlay the
 // authenticated user_id (§5.1 — the context's identity source for both the F13
 // ops-view and the F18a user-view tracks), and install the result on the
-// thread-local. `user_id` is empty on the auth-disabled dev path (the emitter then
-// defaults to "anonymous", unchanged). Invalid headers are dropped + surfaced via
+// thread-local. The auth-disabled path passes the CE single-user identity "default";
+// the emitter's "anonymous" fallback applies only without request context.
+// Invalid headers are dropped + surfaced via
 // X-Cortrix-Header-Warning (never reject the request). Pure-ADD: failure here
 // cannot affect auth — it runs only after the auth decision and touches nothing but
 // the thread-local context + a response warning header.
@@ -60,10 +61,10 @@ httplib::Server::Handler WithAuth(ApiKeyAuth& auth, int required_permission, Htt
             rctx.request_id = GenerateRequestId();
             rctx.start_time = std::chrono::steady_clock::now();
 
-            // If auth is disabled, behave like NoAuth (grant full permissions)
+            // Auth-disabled CE requests use one identity with full permissions.
             if (!auth.enabled()) {
                 rctx.auth.tenant_id = "default_tenant";
-                rctx.auth.user_id = "anonymous";
+                rctx.auth.user_id = "default";
                 rctx.auth.permissions = kPermRead | kPermWrite | kPermAdmin;
                 // [F13 S2] Dev/no-auth: still install the obs context from headers (no
                 // real authenticated user_id, so use the CE no-auth identity).

@@ -16,7 +16,8 @@ from cortrix_mcp import __version__
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
-BASELINE_MANIFEST_SHA256 = "76c21e8565668e884935ee1d9db751f1687d8344ceac456fdb1815543159c5fc"
+# list_interactions permits an omitted user_id and describes the server's scope.
+BASELINE_MANIFEST_SHA256 = "c0a00172c18f606a6bd9f2c6fcc40ff713e2fdf7b969bc69857830f778d6dcc7"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:
@@ -69,6 +70,9 @@ def test_real_stdio_dual_era_surface_and_admin_denial(mode, expected_protocol):
             assert client.server_info.version == __version__
             assert len(listed.tools) == 32
             assert _manifest_hash(listed.tools) == BASELINE_MANIFEST_SHA256
+            interactions = next(t for t in listed.tools if t.name == "cortrix_list_interactions")
+            assert interactions.input_schema["required"] == ["namespace"]
+            assert interactions.input_schema["properties"]["user_id"]["default"] is None
             assert denied.is_error is True
             assert denied.structured_content["code"] == "CX_ERR_MCP_ADMIN_REQUIRED"
             assert denied.structured_content["category"] == "auth"
