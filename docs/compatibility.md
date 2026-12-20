@@ -149,6 +149,12 @@ served as usual, and the server log and `POST /api/v1/namespaces/{id}/reload` re
 highest version the binary supports. Releases published before this check was added
 do not have it and behave as described above.
 
+With auth enabled, a memory session that an admin key created without a `user_id` on
+an earlier release is stored under the user `default`. This release resolves an
+omitted `user_id` to the calling key's principal instead, so pass `user_id=default` to
+list, read or delete such a session. With auth disabled the caller is `default`, and
+nothing changes.
+
 ## Production Boundary
 
 Before production use, verify at least:
