@@ -106,8 +106,9 @@ def test_search_filters_keyword_is_deprecated_but_still_sends_filter(
     api_base: str, client: Cortrix
 ) -> None:
     route = respx.post(api_base + "/query").mock(return_value=httpx.Response(200, json=_OK))
-    with pytest.warns(DeprecationWarning, match="filters"):
+    with pytest.warns(DeprecationWarning, match="filters") as record:
         client.search("ns1", "q", filters={"tags": ["x"]})
+    assert record[0].filename == __file__
     body = json.loads(route.calls.last.request.content)
     assert body["filter"] == {"tags": ["x"]}
     assert "filters" not in body
@@ -124,8 +125,9 @@ def test_search_filter_and_filters_together_raise(api_base: str, client: Cortrix
 @respx.mock
 def test_query_resource_filters_keyword_is_deprecated(api_base: str, client: Cortrix) -> None:
     route = respx.post(api_base + "/query").mock(return_value=httpx.Response(200, json=_OK))
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(DeprecationWarning) as record:
         client.query.run("ns1", "q", filters={"tags": ["x"]})
+    assert record[0].filename == __file__
     assert json.loads(route.calls.last.request.content)["filter"] == {"tags": ["x"]}
 
 
@@ -136,8 +138,9 @@ async def test_async_search_filter_and_deprecated_filters(
     route = respx.post(api_base + "/query").mock(return_value=httpx.Response(200, json=_OK))
     await aclient.search("ns1", "q", filter={"tags": ["x"]})
     assert json.loads(route.calls.last.request.content)["filter"] == {"tags": ["x"]}
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(DeprecationWarning) as record:
         await aclient.search("ns1", "q", filters={"tags": ["y"]})
+    assert record[0].filename == __file__
     assert json.loads(route.calls.last.request.content)["filter"] == {"tags": ["y"]}
     with pytest.raises(TypeError):
         await aclient.search("ns1", "q", filter={"a": 1}, filters={"b": 2})
