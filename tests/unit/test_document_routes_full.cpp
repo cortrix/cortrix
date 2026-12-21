@@ -18,6 +18,8 @@
 // UploadHandler + real PermissionService authz seam + in-process httplib server).
 // Suite/fixture names are module-prefixed (DocRoutesFull) for global gtest
 // uniqueness. Deterministic: 127.0.0.1 only, no LLM/network/model.
+#include "cortrix/spc/parser_factory.h"
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -229,6 +231,30 @@ TEST_F(DocRoutesFull, UploadUnsupportedMediaType415) {
     auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 415) << res->body;
+    const auto error = json::parse(res->body).at("error");
+    EXPECT_EQ(error.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(error.at("category"), "permanent");
+    EXPECT_EQ(error.at("retryable"), false);
+    const auto& data = error.at("structured_data");
+    EXPECT_EQ(data.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(data.at("extension"), "unknownext");
+    EXPECT_EQ(data.at("supported_formats"),
+              json(cortrix::spc::DocumentParserFactory::SupportedExtensions()));
+    const auto& formats = data.at("supported_formats");
+    EXPECT_NE(std::find(formats.begin(), formats.end(), "markdown"), formats.end());
+}
+
+TEST_F(DocRoutesFull, UploadUnsupportedMediaTypeWithoutExtensionReportsEmptyExtension) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems items = {
+        {"file", "binary blob", "noext", "application/x-not-supported"},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 415) << res->body;
+    const auto error = json::parse(res->body).at("error");
+    EXPECT_EQ(error.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(error.at("structured_data").at("extension"), "");
 }
 
 TEST_F(DocRoutesFull, UploadQueueFull503) {

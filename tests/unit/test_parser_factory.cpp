@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <cstdio>
@@ -100,7 +101,19 @@ TEST(ParserFactoryTest, Factory_UnsupportedFormat) {
     EXPECT_EQ(doc.status, ParserErrorCode::kUnsupportedFormat);
     EXPECT_EQ(doc.structured_data["extension"], "exe");
     EXPECT_TRUE(doc.structured_data["supported_formats"].is_array());
+    EXPECT_EQ(doc.structured_data["supported_formats"],
+              nlohmann::json(DocumentParserFactory::SupportedExtensions()));
     EXPECT_EQ(fx.primary->call_count(), 0);
+}
+
+TEST(ParserFactoryTest, Factory_SupportedExtensionsListMarkdownAndAreAllAccepted) {
+    const auto& formats = DocumentParserFactory::SupportedExtensions();
+    EXPECT_NE(std::find(formats.begin(), formats.end(), "markdown"), formats.end());
+    EXPECT_EQ(std::find(formats.begin(), formats.end(), "csv"), formats.end());
+    EXPECT_EQ(std::find(formats.begin(), formats.end(), "json"), formats.end());
+    for (const std::string& ext : formats) {
+        EXPECT_FALSE(DocumentParserFactory::ExtensionToMimeType(ext).empty()) << ext;
+    }
 }
 
 // --- routing / success ---

@@ -122,6 +122,12 @@ components:
           retry_after_ms: 1000
           typical_cause: "the processing queue is full; the document is saved"
           suggested_action: "retry the same upload after retry_after_ms"
+        CX_ERR_UNSUPPORTED_FORMAT:
+          retryable: false
+          category: permanent
+          retry_after_ms: null
+          typical_cause: "the uploaded file's type is not one Cortrix parses (HTTP 415); structured_data carries extension and supported_formats"
+          suggested_action: "Convert the file to one of structured_data.supported_formats and upload it again; the same file fails again unchanged"
         CX_ERR_AUTH_INVALID_API_KEY:
           retryable: false
           category: auth

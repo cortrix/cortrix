@@ -8,6 +8,7 @@
 #include "cortrix/deploy/disk_monitor.h"     // [D3.5 gap②] disk pressure gate
 #include "cortrix/agent_friendly/error.h"    // CX_ERR_DISK_FULL body serialization
 #include "cortrix/common/json_depth.h"       // metadata depth guard (DoS: deep-JSON dump)
+#include "cortrix/spc/parser_factory.h"      // supported extension list for 415 bodies
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -170,6 +171,24 @@ void RegisterDocumentRoutes(httplib::Server& server,
                         return;
                     }
                     int http_code = MapStatusToHttp(s);
+                    if (http_code == 415) {
+                        // The same file fails the same way on every retry, so the error is
+                        // permanent; say which extension was rejected and what is accepted.
+                        const std::string ext =
+                            spc::DocumentParserFactory::ExtractExtension(upload_req.filename);
+                        agent_friendly::AgentFriendlyError err;
+                        err.code = "CX_ERR_UNSUPPORTED_FORMAT";
+                        err.message = s.message();
+                        err.retryable = false;
+                        err.category = agent_friendly::ErrorCategory::kPermanent;
+                        err.structured_data = nlohmann::json{
+                            {"code", err.code},
+                            {"extension", ext},
+                            {"supported_formats",
+                             spc::DocumentParserFactory::SupportedExtensions()}};
+                        WriteAgentFriendlyError(res, 415, err, rctx.request_id);
+                        return;
+                    }
                     // Use standard error envelope per API_GATEWAY_DESIGN.md 2.5.1
                     // WriteJsonError includes timestamp per spec
                     WriteJsonError(res, s, rctx.request_id);

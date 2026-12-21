@@ -75,6 +75,13 @@ std::string DocumentParserFactory::ExtensionToMimeType(const std::string& ext) {
     return "";
 }
 
+const std::vector<std::string>& DocumentParserFactory::SupportedExtensions() {
+    static const std::vector<std::string> kFormats{
+        "pdf", "docx", "pptx", "xlsx", "html", "md", "markdown", "txt",
+        "png", "jpg", "tiff"};
+    return kFormats;
+}
+
 void DocumentParserFactory::SetPrimaryParser(std::unique_ptr<IDocumentParser> parser) {
     primary_ = std::move(parser);
 }
@@ -177,9 +184,7 @@ ParsedDoc DocumentParserFactory::ParseDocument(const std::string& filepath,
                          "Unsupported file format: ." + ext,
                          {{"extension", ext},
                           {"supported_formats",
-                           nlohmann::json::array({"pdf", "docx", "pptx", "xlsx",
-                                                  "html", "md", "txt", "png",
-                                                  "jpg", "tiff"})}});
+                           SupportedExtensions()}});
     }
 
     // --- 2. parser selection (§4.1 step 2) ---
