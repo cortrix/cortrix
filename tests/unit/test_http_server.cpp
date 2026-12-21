@@ -11,9 +11,12 @@
 #include "cortrix/auth/auth_middleware.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "cortrix/catalog/catalog_db.h"
+#include "cortrix/catalog/default_ns_router.h"
 #include "cortrix/catalog/i_ns_router.h"      // INSRouter + NSMetadata/UnitDescriptor/BatchResult (detail test)
 #include "cortrix/common/version.h"
 #include "cortrix/observability/operation_logger.h"
+#include "namespace_authz_test_helper.h"
 
 #include <memory>
 #include <mutex>
@@ -583,6 +586,92 @@ TEST_F(HttpServerTest, DeleteNonexistentNamespace) {
     auto res = cli.Delete("/api/v1/namespaces/ghost");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 404);
+}
+
+class CatalogNamespaceHttpListener {
+public:
+    explicit CatalogNamespaceHttpListener(httplib::Server& server)
+        : server_(server), port_(server_.bind_to_any_port("127.0.0.1")) {
+        if (port_ > 0) {
+            thread_ = std::thread([this] { server_.listen_after_bind(); });
+            server_.wait_until_ready();
+        }
+    }
+
+    ~CatalogNamespaceHttpListener() {
+        if (thread_.joinable()) {
+            server_.stop();
+            thread_.join();
+        }
+    }
+
+    int port() const { return port_; }
+
+private:
+    httplib::Server& server_;
+    const int port_;
+    std::thread thread_;
+};
+
+TEST(CatalogNamespaceHttpTest, GetCatalogNamespaceReturnsNotFoundAfterDelete) {
+    catalog::CatalogDb catalog_db;
+    ASSERT_TRUE(catalog_db.Open(":memory:").ok());
+    catalog::DefaultINSRouter router(catalog_db.db());
+    CortrixConfig config;
+    config.auth.enabled = false;
+    ApiKeyAuth auth;
+    NamespaceManager ns_mgr(config.ns.data_dir);
+    CortrixHttpServer server(config, auth, ns_mgr);
+    server.SetNamespaceRouter(&router);
+    server.RegisterRoutes();
+
+    CatalogNamespaceHttpListener listener(server.server());
+    ASSERT_GT(listener.port(), 0);
+    httplib::Client client("127.0.0.1", listener.port());
+    constexpr auto path = "/api/v1/namespaces/deleted-ns";
+    auto created = client.Post("/api/v1/namespaces", R"({"name":"deleted-ns"})", "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    auto deleted = client.Delete(path);
+    ASSERT_TRUE(deleted);
+    ASSERT_EQ(deleted->status, 204) << deleted->body;
+    auto found = client.Get(path);
+    ASSERT_TRUE(found);
+    ASSERT_EQ(found->status, 404) << found->body;
+    EXPECT_EQ(json::parse(found->body)["error"]["code"], "CX_ERR_NS_NOT_FOUND");
+}
+
+TEST(CatalogNamespaceHttpTest, AuthEnabledGetRejectsASoftDeletedNamespace) {
+    constexpr auto ns = "deleted-ns";
+    constexpr auto key = "catalog-read-key";
+    ApiKeyConfig key_config;
+    key_config.key_hash = ApiKeyAuth::HashKey(key);
+    key_config.tenant_id = "owner-tenant";
+    key_config.permissions = kPermRead;
+    ApiKeyAuth auth;
+    auth.LoadKeys({key_config});
+    test::NamespaceAuthzHarness authz(auth, nullptr, key_config.tenant_id, {ns});
+    catalog::DefaultINSRouter router(authz.catalog_db());
+    CortrixConfig config;
+    config.auth.enabled = true;
+    NamespaceManager ns_mgr(config.ns.data_dir);
+    CortrixHttpServer server(config, auth, ns_mgr);
+    server.SetNamespaceRouter(&router);
+    server.RegisterRoutes();
+    const httplib::Headers headers = {{"Authorization", std::string("Bearer ") + key}};
+    constexpr auto path = "/api/v1/namespaces/deleted-ns";
+
+    CatalogNamespaceHttpListener listener(server.server());
+    ASSERT_GT(listener.port(), 0);
+    httplib::Client client("127.0.0.1", listener.port());
+    auto live = client.Get(path, headers);
+    ASSERT_TRUE(live);
+    ASSERT_EQ(live->status, 200) << live->body;
+    ASSERT_TRUE(router.DeleteNamespace(ns).ok());
+    auto found = client.Get(path, headers);
+    ASSERT_TRUE(found);
+    ASSERT_EQ(found->status, 403) << found->body;
+    EXPECT_EQ(json::parse(found->body)["error"]["code"], "CX_ERR_NS_UNAUTHORIZED");
 }
 
 TEST_F(HttpServerTest, DeleteDefaultNamespaceReturns400) {

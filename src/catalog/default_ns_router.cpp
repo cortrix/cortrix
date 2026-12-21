@@ -74,7 +74,7 @@ Result<NSMetadata> DefaultINSRouter::ReadNamespaceLocked(
         "reranker_config, enricher_config, parser_config, memory_config, "
         "watcher_config, cleaning_config, rag_fusion_config, crag_config, "
         "complexity_config, sparse_config, doc_summary_config "
-        "FROM namespaces WHERE ns_id = ?";
+        "FROM namespaces WHERE ns_id = ? AND status != 'deleted'";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return CatalogStatus(CatalogErrorCode::kInternalError,

@@ -438,8 +438,7 @@ void LiveSingleUnitExecutor::FillAcquireFailure(const std::string& namespace_id,
         out.error_code = info.cx_code;
         out.error_category = agent_friendly::ToString(info.category);
         out.retryable = info.retryable;
-        // The required "namespace" key is added when the row is serialized, as for
-        // every other per-namespace row.
+        // Serialization adds "ns_id" and "namespace" from the requested name.
         out.structured_data = nlohmann::json::object();
         return;
     }

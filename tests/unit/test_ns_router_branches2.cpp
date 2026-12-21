@@ -306,9 +306,9 @@ TEST_F(NsRouterBranch2Test, DeleteNamespaceWithPoolPresent) {
     pool_.set_admit_result(Status::Ok());
     ASSERT_TRUE(router.CreateNamespace(MakeNs("ns-d")).ok());
     ASSERT_TRUE(router.DeleteNamespace("ns-d").ok());
+    EXPECT_EQ(CountWhere("namespaces", "ns_id='ns-d' AND status='deleted'"), 1);
     auto got = router.GetNamespace("ns-d");
-    ASSERT_TRUE(got.ok());
-    EXPECT_EQ(got.value().status, "deleted");
+    EXPECT_TRUE(HasCxCode(got.status(), "CX_ERR_NS_NOT_FOUND")) << got.status().message();
 }
 
 }  // namespace

@@ -270,9 +270,19 @@ TEST_P(NsRouterOpsMatrixDelete, SoftDeleteFlipsStatusAndSecondDeleteIsNotFound) 
     const std::string ns = GetParam();
     ASSERT_TRUE(router_->CreateNamespace(MakeNs(ns)).ok());
     ASSERT_TRUE(router_->DeleteNamespace(ns).ok());
+    sqlite3_stmt* row = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(catalog_.db(),
+                               "SELECT status FROM namespaces WHERE ns_id = ?", -1, &row, nullptr),
+              SQLITE_OK);
+    sqlite3_bind_text(row, 1, ns.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(row) == SQLITE_ROW) {
+        EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(row, 0)), "deleted");
+    } else {
+        ADD_FAILURE() << "The catalog row should survive soft deletion";
+    }
+    sqlite3_finalize(row);
     auto got = router_->GetNamespace(ns);
-    ASSERT_TRUE(got.ok());
-    EXPECT_EQ(got.value().status, "deleted");
+    EXPECT_TRUE(HasCxCode(got.status(), "CX_ERR_NS_NOT_FOUND")) << got.status().message();
     Status second = router_->DeleteNamespace(ns);
     EXPECT_TRUE(HasCxCode(second, "CX_ERR_NS_NOT_FOUND")) << second.message();
 }

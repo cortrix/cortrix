@@ -58,8 +58,9 @@ const std::vector<std::string>& RequiredStructuredDataKeys(CrossNsErrorCode code
     static const std::vector<std::string> kEmpty{};
     static const std::vector<std::string> kUnauthorized{"unauthorized_namespaces"};
     static const std::vector<std::string> kTooMany{"requested_count", "max_namespaces"};
-    static const std::vector<std::string> kNsId{"namespace"};
-    static const std::vector<std::string> kIndexCorrupt{"namespace", "index_state"};
+    static const std::vector<std::string> kNsTimeout{"namespace"};
+    static const std::vector<std::string> kNsNotFound{"ns_id", "namespace"};
+    static const std::vector<std::string> kIndexCorrupt{"ns_id", "namespace", "index_state"};
 
     switch (code) {
         // 401 unauthenticated: body is contextual (no required structured data).
@@ -70,12 +71,12 @@ const std::vector<std::string>& RequiredStructuredDataKeys(CrossNsErrorCode code
         // 400: Agent slices to the cap + parallel re-queries (§3.2).
         case CrossNsErrorCode::kTooManyNamespaces:      return kTooMany;
         // per-NS failures (live in meta.namespaces_failed[]):
-        case CrossNsErrorCode::kNsTimeout:              return kNsId;
+        case CrossNsErrorCode::kNsTimeout:              return kNsTimeout;
         case CrossNsErrorCode::kIndexCorrupt:           return kIndexCorrupt;
         // overall scatter timeout: partial results returned; body is contextual.
         case CrossNsErrorCode::kScatterTimeout:         return kEmpty;
         // per-NS row, auth disabled: the Agent fixes the name or creates the NS.
-        case CrossNsErrorCode::kNsNotFound:             return kNsId;
+        case CrossNsErrorCode::kNsNotFound:             return kNsNotFound;
     }
     return kEmpty;  // unreachable for a valid enum
 }

@@ -1535,7 +1535,8 @@ TEST(QueryWiringMissingNamespaceTest, AuthDisabledReportsAMissingNamespaceAsNotF
     EXPECT_EQ(f["category"], "permanent");
     EXPECT_FALSE(f["retryable"].get<bool>());
     EXPECT_TRUE(f["retry_after_ms"].is_null());
-    EXPECT_EQ(f["structured_data"], (json{{"namespace", MissingNamespaceRoute::kNeverCreated}}));
+    EXPECT_EQ(f["structured_data"], (json{{"ns_id", MissingNamespaceRoute::kNeverCreated},
+                                         {"namespace", MissingNamespaceRoute::kNeverCreated}}));
 }
 
 // Missing, deleted and present-but-unloaded side by side, at every granularity.
@@ -1567,7 +1568,8 @@ TEST(QueryWiringMissingNamespaceTest, AuthDisabledTellsMissingFromUnloaded) {
             EXPECT_EQ(f["error_code"], "CX_ERR_NS_NOT_FOUND") << missing;
             EXPECT_EQ(f["category"], "permanent") << missing;
             EXPECT_FALSE(f["retryable"].get<bool>()) << missing;
-            EXPECT_EQ(f["structured_data"], (json{{"namespace", missing}})) << missing;
+            EXPECT_EQ(f["structured_data"], (json{{"ns_id", missing}, {"namespace", missing}}))
+                << missing;
         }
     }
 }
@@ -1613,6 +1615,17 @@ TEST(QueryWiringMissingNamespaceTest, AuthEnabledStillRejectsAMissingNamespace) 
               json::array({MissingNamespaceRoute::kNeverCreated}))
         << res->body;
     EXPECT_EQ(res->body.find("CX_ERR_NS_NOT_FOUND"), std::string::npos) << res->body;
+}
+
+TEST(QueryWiringMissingNamespaceTest, AuthEnabledRejectsASoftDeletedNamespace) {
+    MissingNamespaceRoute route(/*auth_enabled=*/true);
+    auto res = route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kDeleted});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 403) << res->body;
+    const json j = json::parse(res->body);
+    EXPECT_EQ(j["error"]["code"], "CX_ERR_NS_UNAUTHORIZED");
+    EXPECT_EQ(j["error"]["structured_data"]["unauthorized_namespaces"],
+              json::array({MissingNamespaceRoute::kDeleted}));
 }
 
 // With auth enabled the existence check is not installed, so a readable namespace
