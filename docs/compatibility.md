@@ -140,10 +140,12 @@ At startup each namespace load is bounded by `namespace.load_timeout_ms_per_ns`
   appears in the log, but the namespace is not loaded afterwards on its own.
 
 Once the end line is in the log, load the namespace with
-`POST /api/v1/namespaces/{id}/reload`, or restart the server. With auth enabled, the
-reload call needs an admin key; an ordinary key is refused. To avoid the timeout on a
-large store, raise `namespace.load_timeout_ms_per_ns` for the first start after the
-upgrade; a value of 0 or less waits for each load without a limit.
+`POST /api/v1/namespaces/{id}/reload`, or restart the server. A reload sent before
+then waits for the background rebuild to finish and then loads the namespace, and
+stopping the server while the rebuild runs also waits for it to finish. With auth
+enabled, the reload call needs an admin key; an ordinary key is refused. To avoid
+the timeout on a large store, raise `namespace.load_timeout_ms_per_ns` for the first
+start after the upgrade; a value of 0 or less waits for each load without a limit.
 
 The upgrade is one-way. An earlier release still starts, loads an upgraded store and
 answers queries, and reports nothing when it does, but its keyword route then finds

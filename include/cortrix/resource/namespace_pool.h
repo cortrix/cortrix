@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -243,6 +244,10 @@ public:
                          cortrix::catalog::IUnitRouter* unit_router,
                          F05Config config);
 
+    /// Waits for every startup load that timed out and is still running in the
+    /// background: those loads use this pool's members and dependencies.
+    ~DefaultNamespacePool() override;
+
     Status AdmitCreate(const std::string& namespace_id,
                        size_t estimated_size_bytes) override;
     Result<NamespaceResourceBundle*> Acquire(const std::string& namespace_id) override;
@@ -284,9 +289,27 @@ private:
     // timeout is reported as CX_ERR_NS_LOAD_FAILED without force-killing the
     // future (avoids partial-state corruption — the orphaned task finishes in the
     // background; this NS is simply not admitted and can be ReloadNamespace'd).
+    // The orphaned task is counted in background_loads_ until it has finished and
+    // its discarded result has been released.
     Result<NamespaceResourceBundle> LoadOneNamespace(
         const std::string& ns_id,
         std::optional<cortrix::catalog::SchemaVersionMismatchInfo>* mismatch = nullptr);
+
+    // Block until no timed-out startup load of `namespace_id` is still running.
+    // Two loads of one namespace at once contend for its store.db (the second one
+    // fails with "database is locked"), so ReloadNamespace waits here first.
+    void WaitForBackgroundLoad(const std::string& namespace_id);
+
+    // Startup loads that timed out and are still running. Shared with the detached
+    // waiter of each such load, so the waiter never touches the pool itself: it
+    // waits for the load, releases the discarded result, then decrements by_ns.
+    struct BackgroundLoads {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::unordered_map<std::string, int> by_ns;  // namespace -> loads running
+    };
+    std::shared_ptr<BackgroundLoads> background_loads_ =
+        std::make_shared<BackgroundLoads>();
 
     // Record why `namespace_id` failed to load and emit F05_POOL_NS_LOAD_FAILED.
     // Takes pool_mutex_ exclusively; returns the stored record.
