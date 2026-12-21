@@ -230,7 +230,8 @@ registers only the 16 tools that search, list or report status (`cortrix_query`,
 change namespaces, watchers, interactions, tasks, memory or database imports, are not
 advertised to the client at all, so the agent cannot call them by mistake and the
 server instructions say so. Leave it unset for a session that is meant to upload or to
-manage memory.
+manage memory. Every tool also carries MCP tool annotations (read-only, destructive or
+additive), so clients can decide which calls need confirmation.
 
 ```json
 {
@@ -325,7 +326,7 @@ unchanged.
 
 ## Compatibility Notes
 
-- Python dependency: `mcp>=2.0.0,<3.0.0`.
+- Python dependency: `mcp>=2.3.0,<3.0.0`.
 - Modern protocol: `2026-07-28` via `server/discover`.
 - Legacy protocol: `2025-11-25` via the initialize handshake.
 - Transport: local stdio. Cortrix does not currently expose a remote or

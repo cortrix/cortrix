@@ -38,6 +38,35 @@ READ_ONLY_TOOLS = frozenset({
 })
 
 
+# Tools that delete, overwrite, supersede or cancel existing state. MCP clients use the
+# readOnlyHint and destructiveHint annotations to decide which calls need the user's
+# confirmation, so each tool is classified here: read-only, destructive, or additive
+# (adds new state only). A tool counts as destructive when anything the call starts can
+# remove or invalidate existing state: adding a watcher runs an initial scan that deletes
+# documents whose files are gone, and logging an interaction can queue memory extraction,
+# which may invalidate a contradicted older memory.
+DESTRUCTIVE_TOOLS = frozenset({
+    "cortrix_memory_invalidate", "cortrix_memory_revoke_fact", "cortrix_memory_edit",
+    "cortrix_cancel_task", "cortrix_upload", "cortrix_async_upload", "cortrix_batch_submit",
+    "cortrix_admin_db_import_run", "cortrix_memory_opt_out", "cortrix_memory_extract",
+    "cortrix_memory_extract_trigger", "cortrix_add_watcher", "cortrix_log_interaction",
+})
+
+# Write tools that only add new state. Every registered tool must be in exactly one set.
+ADDITIVE_TOOLS = frozenset({
+    "cortrix_create_namespace", "cortrix_memory_create", "cortrix_admin_db_credential_register",
+})
+
+
+def _annotations_for(tool_name: str) -> ToolAnnotations:
+    """Return the MCP annotations for a tool; an unclassified tool is treated as destructive."""
+    if tool_name in READ_ONLY_TOOLS:
+        return ToolAnnotations(read_only_hint=True)
+    if tool_name in ADDITIVE_TOOLS:
+        return ToolAnnotations(read_only_hint=False, destructive_hint=False)
+    return ToolAnnotations(read_only_hint=False, destructive_hint=True)
+
+
 class CortrixMCPServer(MCPServer):
     """MCPServer that preserves the Cortrix model-visible error contract.
 
@@ -64,22 +93,28 @@ class CortrixMCPServer(MCPServer):
         """Register a tool and translate internal failures at the tool boundary.
 
         In read-only mode a tool outside ``READ_ONLY_TOOLS`` is returned unregistered.
+        When the caller passes no annotations, they come from the tool's classification.
         """
-        register = super().tool(
-            name=name,
-            title=title,
-            description=description,
-            annotations=annotations,
-            icons=icons,
-            meta=meta,
-            # Preserve the v1 success wire shape: JSON text content without a
-            # newly inferred outputSchema or structuredContent field.
-            structured_output=False if structured_output is None else structured_output,
-        )
 
         def decorator(function: Callable[..., Any]) -> Callable[..., Any]:
-            if self.read_only and (name or function.__name__) not in READ_ONLY_TOOLS:
+            tool_name = name or function.__name__
+            if self.read_only and tool_name not in READ_ONLY_TOOLS:
                 return function
+            register = super(CortrixMCPServer, self).tool(
+                name=name,
+                title=title,
+                # Python 3.13+ strips docstring indentation at compile time and older
+                # versions do not; cleandoc makes the description identical on all of them.
+                description=description
+                if description is not None
+                else (inspect.cleandoc(function.__doc__) if function.__doc__ else None),
+                annotations=annotations if annotations is not None else _annotations_for(tool_name),
+                icons=icons,
+                meta=meta,
+                # Preserve the v1 success wire shape: JSON text content without a
+                # newly inferred outputSchema or structuredContent field.
+                structured_output=False if structured_output is None else structured_output,
+            )
             if inspect.iscoroutinefunction(function):
 
                 @wraps(function)

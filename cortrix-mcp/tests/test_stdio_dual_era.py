@@ -13,11 +13,13 @@ import pytest
 from mcp import Client, MCPError, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from cortrix_mcp import __version__
+from cortrix_mcp.mcp_server import ADDITIVE_TOOLS, DESTRUCTIVE_TOOLS, READ_ONLY_TOOLS
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
 # list_interactions permits an omitted user_id and describes the server's scope.
-BASELINE_MANIFEST_SHA256 = "c0a00172c18f606a6bd9f2c6fcc40ff713e2fdf7b969bc69857830f778d6dcc7"
+# Schema titles are excluded; see _without_titles.
+BASELINE_MANIFEST_SHA256 = "35ddf339838824587fda9ddc76559a26cc2fae1e4063b64035482ad4c298c1f2"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:
@@ -34,12 +36,63 @@ def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioSer
     )
 
 
+# Schema keywords whose values are maps from names to subschemas.
+_SUBSCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+# Schema keywords whose values are data, not subschemas.
+_DATA_KEYWORDS = frozenset({"default", "const", "enum", "examples"})
+
+
+def _without_titles(schema):
+    """Drop the `title` keyword from a JSON Schema, at every level.
+
+    SDK releases differ on whether generated input schemas carry titles:
+    mcp 2.3.0 adds one per argument and per model, mcp 2.4.0 adds none.
+    Titles are labels only, so the baseline leaves them out. A property
+    that is itself named `title` is kept.
+    """
+    if isinstance(schema, list):
+        return [_without_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned = {}
+    for key, value in schema.items():
+        if key == "title":
+            continue
+        if key in _DATA_KEYWORDS:
+            cleaned[key] = value
+        elif key in _SUBSCHEMA_MAPS and isinstance(value, dict):
+            cleaned[key] = {name: _without_titles(sub) for name, sub in value.items()}
+        else:
+            cleaned[key] = _without_titles(value)
+    return cleaned
+
+
+def test_without_titles_keeps_properties_and_data_named_title():
+    schema = {
+        "title": "exampleArguments",
+        "type": "object",
+        "properties": {
+            "title": {"title": "Title", "type": "string", "default": {"title": "kept"}},
+            "mode": {"title": "Mode", "enum": [{"title": "a"}], "anyOf": [{"title": "A"}]},
+        },
+        "$defs": {"Item": {"title": "Item", "type": "object"}},
+    }
+    assert _without_titles(schema) == {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "default": {"title": "kept"}},
+            "mode": {"enum": [{"title": "a"}], "anyOf": [{}]},
+        },
+        "$defs": {"Item": {"type": "object"}},
+    }
+
+
 def _manifest_hash(tools: list[types.Tool]) -> str:
     manifest = [
         {
             "name": tool.name,
             "description": tool.description,
-            "inputSchema": tool.input_schema,
+            "inputSchema": _without_titles(tool.input_schema),
         }
         for tool in sorted(tools, key=lambda item: item.name)
     ]
@@ -76,6 +129,38 @@ def test_real_stdio_dual_era_surface_and_admin_denial(mode, expected_protocol):
             assert denied.is_error is True
             assert denied.structured_content["code"] == "CX_ERR_MCP_ADMIN_REQUIRED"
             assert denied.structured_content["category"] == "auth"
+
+    anyio.run(exercise)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_real_stdio_tool_annotations(mode):
+    async def exercise() -> None:
+        async with Client(stdio_client(_parameters()), mode=mode) as client:
+            tools = (await client.list_tools()).tools
+            assert len(tools) == 32
+            assert all(tool.annotations is not None for tool in tools)
+            by_name = {tool.name: tool.annotations for tool in tools}
+            assert {n for n, a in by_name.items() if a.read_only_hint is True} == set(READ_ONLY_TOOLS)
+            assert {n for n, a in by_name.items() if a.destructive_hint is True} == set(DESTRUCTIVE_TOOLS)
+            assert {
+                n for n, a in by_name.items() if a.read_only_hint is False and a.destructive_hint is False
+            } == set(ADDITIVE_TOOLS)
+
+    anyio.run(exercise)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_real_stdio_advertises_no_list_changed_notifications(mode):
+    async def exercise() -> None:
+        async with Client(stdio_client(_parameters()), mode=mode) as client:
+            capabilities = client.server_capabilities
+            assert capabilities.tools is not None
+            assert capabilities.tools.list_changed is False
+            for capability in (capabilities.prompts, capabilities.resources):
+                assert capability is None or capability.list_changed is False
+            if capabilities.resources is not None:
+                assert capabilities.resources.subscribe is False
 
     anyio.run(exercise)
 

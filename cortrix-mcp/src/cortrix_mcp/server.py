@@ -98,7 +98,15 @@ def build_instructions(namespace: str, read_only: bool = False) -> str:
 
 INSTRUCTIONS = build_instructions(CORTRIX_NAMESPACE, CORTRIX_MCP_READ_ONLY)
 
-mcp = CortrixMCPServer("cortrix", version=__version__, instructions=INSTRUCTIONS, read_only=CORTRIX_MCP_READ_ONLY)
+# The tool list is fixed at startup, so the server does not serve subscriptions/listen and
+# advertises no list-changed notifications.
+mcp = CortrixMCPServer(
+    "cortrix",
+    version=__version__,
+    instructions=INSTRUCTIONS,
+    read_only=CORTRIX_MCP_READ_ONLY,
+    subscriptions=False,
+)
 
 # Register all tools at import time so test suites and the stdio runner share one server.
 register_all(mcp)
