@@ -9,6 +9,7 @@
 #include "cortrix/agent_trace/interaction_sources_schema.h"
 #include "cortrix/agent_trace/interactions_handler.h"
 #include "cortrix/catalog/schema_provider.h"
+#include "cortrix/common/utf8_utils.h"
 
 // S5 coverage: GET /interactions/{id}/sources business logic (§8.2) — permission
 // (own vs admin vs UNAUTHORIZED), INTERACTION_NOT_FOUND, deleted-source counting
@@ -118,6 +119,22 @@ TEST_F(InteractionsHandlerTest, NonAdminCrossUserIsUnauthorized) {
     EXPECT_NE(r.status().message().find("CX_ERR_F13_UNAUTHORIZED"), std::string::npos);
 }
 
+TEST_F(InteractionsHandlerTest, OwnershipUsesTheStoredBytes) {
+    Exec(db_, "UPDATE interaction_log SET user_id = CAST(X'80' AS TEXT) WHERE id = 'int-1';");
+
+    auto owner = handler_->GetSources("int-1", RequesterContext{std::string(1, '\x80'), false});
+    EXPECT_TRUE(owner.ok());
+
+    auto other = handler_->GetSources("int-1", RequesterContext{"\xEF\xBF\xBD", false});
+    EXPECT_EQ(other.status().code(), StatusCode::kPermissionDenied);
+
+    testing::internal::CaptureStderr();
+    auto admin = handler_->GetSources("int-1", RequesterContext{"root", true});
+    const auto audit = testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(admin.ok());
+    EXPECT_NE(audit.find("\"target_user_id\":\"\xEF\xBF\xBD\""), std::string::npos);
+}
+
 TEST_F(InteractionsHandlerTest, MissingInteractionIsNotFound) {
     RequesterContext ctx{"alice", false};
     auto r = handler_->GetSources("does-not-exist", ctx);
@@ -145,6 +162,34 @@ TEST_F(InteractionsHandlerTest, TruncateSnippetKeepsHeadAndTail) {
     EXPECT_NE(out.find("[...]"), std::string::npos);
     EXPECT_EQ(out.substr(0, 5), std::string(5, 'a'));
     EXPECT_LE(out.size(), 400u + 5u + 100u);
+}
+
+TEST_F(InteractionsHandlerTest, TruncateSnippetKeepsTheEndAfterCjkText) {
+    std::string snippet;
+    for (int i = 0; i < 301; ++i) snippet += "\xE4\xB8\xAD";
+    ASSERT_EQ(snippet.size(), 903u);
+    snippet += "END";
+    EXPECT_EQ(InteractionsHandler::TruncateSnippet(snippet),
+              snippet.substr(0, 399) + "[...]" + snippet.substr(813));
+}
+
+// The §6/§8.2 snippet budget is a byte budget on the value that is persisted.
+// Sanitizing an ill-formed byte widens it to a 3-byte U+FFFD, so the cap must
+// be applied after sanitizing — otherwise an ill-formed input silently blows
+// past the documented limit.
+
+TEST_F(InteractionsHandlerTest, TruncateSnippetKeepsMalformedInputInsideTheBudget) {
+    // Short ill-formed input (early-return branch).
+    const std::string poison_short(400, static_cast<char>(0x80));
+    const std::string out_short = InteractionsHandler::TruncateSnippet(poison_short);
+    EXPECT_LE(out_short.size(), 500u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out_short));
+
+    // Longer ill-formed input (head + marker + tail branch).
+    const std::string poison_long(900, static_cast<char>(0x80));
+    const std::string out_long = InteractionsHandler::TruncateSnippet(poison_long);
+    EXPECT_LE(out_long.size(), 500u);
+    EXPECT_TRUE(common::IsWellFormedUtf8(out_long));
 }
 
 // A NULL interaction_log.user_id is treated as owned-by-nobody: a non-admin

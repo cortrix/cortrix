@@ -9,6 +9,7 @@
 
 #include "cortrix/common/json_contract.h"
 #include "cortrix/common/i_global_config.h"
+#include "cortrix/common/utf8_utils.h"
 #include "cortrix/doc_summary/doc_summary_error.h"
 #include "cortrix/doc_summary/doc_summary_metrics.h"
 #include "cortrix/logging/logging.h"
@@ -73,8 +74,16 @@ json ParseJsonObjectWithLlmStringEscapeRepair(const std::string& value) {
 }
 
 std::string TruncateForDiagnostics(const std::string& value, size_t max_bytes) {
-    if (value.size() <= max_bytes) return value;
-    return value.substr(0, max_bytes) + "...[truncated]";
+    // These previews land in a strict-dumped diagnostics json; LLM/provider raw
+    // output can carry ill-formed bytes and the byte cut could split a sequence.
+    // Sanitize first (one ill-formed byte widens to a 3-byte U+FFFD), then cap
+    // the SANITIZED text so the preview including its "...[truncated]" marker
+    // stays inside max_bytes.
+    constexpr const char* kMarker = "...[truncated]";
+    const std::string sanitized = common::SanitizeUtf8(value);
+    if (sanitized.size() <= max_bytes) return sanitized;
+    const std::string marker = common::Utf8SafeTruncate(kMarker, max_bytes);
+    return common::Utf8SafeTruncate(sanitized, max_bytes - marker.size()) + marker;
 }
 
 json BuildLlmInvalidOutputDiagnostics(const llm::ChatCompletionResponse& resp,
