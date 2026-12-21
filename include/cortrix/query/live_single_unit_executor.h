@@ -176,9 +176,11 @@ private:
     /// F41 doc-discovery core (doc_summary HNSW + doc-level FTS5 fallback + doc_id
     /// RRF), surfaced as doc-level RankedChunks (child_id = doc_id). No rerank (doc
     /// summaries / doc pseudos are not chunk passages). A NS with no doc candidates
-    /// returns an empty success result (not an error).
+    /// returns an empty success result (not an error). `exact_summary_rank` is passed to
+    /// the core (DocDiscoveryCoreOptions); the hybrid path clears it.
     retrieval::NamespaceQueryResult ExecuteDocRetrieval(
-        const QueryContext& ctx, const std::string& namespace_id);
+        const QueryContext& ctx, const std::string& namespace_id,
+        bool exact_summary_rank = true);
 
     /// granularity=auto/both (§8.1 hybrid branch): run the chunk path AND the doc path,
     /// then fuse the two ranked lists with doc_id-keyed RRF before top_k. If a doc has

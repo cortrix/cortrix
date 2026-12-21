@@ -966,7 +966,7 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteChunkRetrieval(
 }
 
 NamespaceQueryResult LiveSingleUnitExecutor::ExecuteDocRetrieval(
-    const QueryContext& ctx, const std::string& namespace_id) {
+    const QueryContext& ctx, const std::string& namespace_id, bool exact_summary_rank) {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
 
@@ -1000,6 +1000,7 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteDocRetrieval(
         const bool filtered = ctx.filter_spec.active();
         core_opts.top_k = filtered ? std::min(top_k * 4, 100) : top_k;
         core_opts.fts5_fallback_enabled = doc_fts5_fallback_enabled_;
+        core_opts.exact_summary_rank = exact_summary_rank;
         if (past_deadline()) return MakeNamespaceTimeoutRow(namespace_id, t0);
         cortrix::doc_summary::DocDiscoveryCoreResult core =
             cortrix::doc_summary::RunDocDiscoveryCore(
@@ -1097,7 +1098,12 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteHybridRetrieval(
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     NamespaceQueryResult chunk_part = ExecuteChunkRetrieval(ctx, namespace_id, oversample);
-    NamespaceQueryResult doc_part = ExecuteDocRetrieval(ctx, namespace_id);
+    // The doc branch keeps the over-fetch from the shared index here. Ranking the
+    // summaries exactly (as granularity=doc does) would put a summary candidate in the
+    // fused list for nearly every document, which changes what a default query returns
+    // and how large its response is; that is a separate change.
+    NamespaceQueryResult doc_part =
+        ExecuteDocRetrieval(ctx, namespace_id, /*exact_summary_rank=*/false);
     auto elapsed_ms = [&]() {
         return static_cast<int>(
             std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0)

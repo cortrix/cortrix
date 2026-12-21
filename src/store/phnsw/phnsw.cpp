@@ -477,6 +477,60 @@ std::vector<std::pair<uint64_t, float>> PHnsw::SearchLocked(const float* query, 
     return out;
 }
 
+std::vector<std::pair<uint64_t, float>> PHnsw::SearchAmong(
+    const float* query, const std::vector<uint64_t>& block_ids, int top_k,
+    const observability::TraceContext* /*ctx*/) {
+    std::vector<std::pair<uint64_t, float>> out;
+    if (query == nullptr || top_k <= 0 || block_ids.empty()) {
+        return out;
+    }
+    // Read lock only: the scan reads vectors and the label table, never the graph links
+    // beyond the delete flag, so it runs beside other searches and blocks only writers.
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    if (!index_) {
+        return out;
+    }
+    try {
+        // Resolve the ids first. hnswlib guards label_lookup_ with this mutex; it is
+        // held only for the lookups, not for the distance work, so concurrent scans do
+        // not queue behind each other. Every graph mutation runs under the exclusive
+        // mutex_, so the resolved slots and their vectors stay valid while we hold the
+        // read lock.
+        std::vector<std::pair<hnswlib::tableint, uint64_t>> slots;  // {internal id, block_id}
+        slots.reserve(block_ids.size());
+        {
+            std::unique_lock<std::mutex> label_lock(index_->label_lookup_lock);
+            for (const uint64_t block_id : block_ids) {
+                auto it = index_->label_lookup_.find(static_cast<hnswlib::labeltype>(block_id));
+                if (it == index_->label_lookup_.end() || index_->isMarkedDeleted(it->second)) {
+                    continue;
+                }
+                slots.emplace_back(it->second, block_id);
+            }
+        }
+        const auto dist_func = index_->fstdistfunc_;
+        void* const dist_param = index_->dist_func_param_;
+        std::vector<std::pair<float, uint64_t>> scored;  // {distance, block_id}
+        scored.reserve(slots.size());
+        for (const auto& [slot, block_id] : slots) {
+            scored.emplace_back(
+                dist_func(query, index_->getDataByInternalId(slot), dist_param), block_id);
+        }
+        const std::size_t k = std::min(static_cast<std::size_t>(top_k), scored.size());
+        // Distance, then block_id, so equal distances rank the same way on every call.
+        std::partial_sort(scored.begin(), scored.begin() + static_cast<std::ptrdiff_t>(k),
+                          scored.end());
+        out.reserve(k);
+        for (std::size_t i = 0; i < k; ++i) {
+            out.emplace_back(scored[i].second, scored[i].first);
+        }
+    } catch (const std::exception& e) {
+        CORTRIX_LOG_ERROR("phnsw", "SearchAmong failed: {}", e.what());
+        out.clear();
+    }
+    return out;
+}
+
 // --- IIndex membership / persistence / lifecycle --------------------------
 
 bool PHnsw::Exists(uint64_t block_id) {

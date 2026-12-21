@@ -84,6 +84,13 @@ public:
         const float* query, int top_k, int ef_search = -1,
         const observability::TraceContext* ctx = nullptr) override;
 
+    /// Exact nearest neighbours among `block_ids` (IIndex::SearchAmong): reads each
+    /// candidate's stored vector under the read lock and ranks them by squared L2,
+    /// without walking the graph. Unknown and marked-deleted ids are skipped.
+    std::vector<std::pair<uint64_t, float>> SearchAmong(
+        const float* query, const std::vector<uint64_t>& block_ids, int top_k,
+        const observability::TraceContext* ctx = nullptr) override;
+
     // --- IIndex membership / persistence / lifecycle ---
     bool Exists(uint64_t block_id) override;
     Status Snapshot() override;

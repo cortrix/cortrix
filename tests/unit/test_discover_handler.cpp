@@ -14,8 +14,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -27,6 +31,7 @@
 #include "cortrix/doc_summary/doc_summary_metrics.h"
 #include "cortrix/server/request_context.h"
 #include "cortrix/spc/onnx_embedder.h"
+#include "cortrix/store/phnsw.h"
 
 #include "fake_doc_discovery_deps.h"
 
@@ -557,6 +562,197 @@ TEST_F(RecallTest, MatchScoreFormulaFromDistance) {
     auto out = RecallDocSummaryHnsw(index_, store_, *embedder_, "q", 10);
     ASSERT_EQ(out.size(), 1u);
     EXPECT_FLOAT_EQ(out[0].match_score, 0.5f);
+}
+
+
+// ===========================================================================
+// Section D - exact ranking of document summaries in a mostly-body-text index
+// ===========================================================================
+
+// The base-class SearchAmong (what a test double with no vector access uses) keeps the
+// hits of Search that are in the wanted set, closest first, capped at top_k.
+TEST(SearchAmongDefaultTest, FiltersSearchHitsToTheWantedIds) {
+    FakeDiscoveryIndex index;
+    index.set_search_result({{1, 0.1f}, {2, 0.2f}, {3, 0.3f}, {4, 0.4f}});
+    const float q[1] = {0.0f};
+    auto got = index.cortrix::store::IIndex::SearchAmong(q, {2, 4, 9}, 5);
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].first, 2u);
+    EXPECT_EQ(got[1].first, 4u);
+    got = index.cortrix::store::IIndex::SearchAmong(q, {1, 2, 3, 4}, 2);
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[1].first, 2u);
+    EXPECT_TRUE(index.cortrix::store::IIndex::SearchAmong(q, {}, 5).empty());
+    EXPECT_TRUE(index.cortrix::store::IIndex::SearchAmong(q, {1}, 0).empty());
+}
+
+// The index holds 1000 body-text vectors that all lie closer to the query than any of
+// the 5 document-summary vectors do, as when a question matches the body text of a
+// library better than it matches any one summary. The nearest 12 blocks of the whole
+// index (3 * 4, what an over-fetch asks for) are then all body text, so ranking the
+// summaries through the shared graph finds none of them.
+class ExactSummaryRecallTest : public ::testing::Test {
+protected:
+    static constexpr int kDim = 128;
+    static constexpr int kBodyBlocks = 1000;
+    static constexpr int kDocs = 5;
+    static constexpr const char* kQuery = "which document covers this";
+
+    void SetUp() override {
+        root_ = std::filesystem::temp_directory_path() /
+                ("discover_exact_" + std::to_string(reinterpret_cast<uintptr_t>(this)));
+        harness_ = std::make_unique<DiscoveryPoolHarness>(root_ / "pool");
+        ASSERT_TRUE(harness_->Admit("ns1").ok());
+        embedder_ = MakeOkEmbedder(kDim);
+        store::PhnswConfig cfg;
+        cfg.dim = kDim;
+        cfg.max_elements = 4000;
+        index_ = std::make_unique<store::PHnsw>((root_ / "index").string(), cfg);
+
+        EmbeddingResult q;
+        ASSERT_TRUE(embedder_->Embed(kQuery, &q).ok());
+        query_ = q.vector;
+
+        std::mt19937 rng(20261216);
+        std::normal_distribution<float> noise(0.0f, 1.0f);
+        auto around_query = [&](float scale) {
+            std::vector<float> v = query_;
+            std::vector<float> dir(kDim);
+            float norm = 0.0f;
+            for (float& x : dir) { x = noise(rng); norm += x * x; }
+            norm = std::sqrt(norm);
+            for (int j = 0; j < kDim; ++j) v[j] += scale * dir[j] / norm;
+            return v;
+        };
+
+        // Body blocks (no store row needed): at distance ~0.01 from the query.
+        std::vector<std::vector<float>> bodies;
+        for (int i = 0; i < kBodyBlocks; ++i) bodies.push_back(around_query(0.01f));
+        std::vector<std::pair<const float*, uint64_t>> points;
+        for (int i = 0; i < kBodyBlocks; ++i) {
+            points.emplace_back(bodies[i].data(), 100000u + static_cast<uint64_t>(i));
+        }
+        ASSERT_TRUE(index_->AddPoints(points).ok());
+
+        // Summary blocks, doc0 nearest ... doc4 farthest (0.1 .. 0.5 from the query).
+        for (int d = 0; d < kDocs; ++d) {
+            const std::string doc = "doc" + std::to_string(d);
+            const uint64_t id = harness_->SeedDocSummaryBlock(
+                "ns1", doc, "summary of " + doc, Meta());
+            block_of_doc_[doc] = id;
+            summary_vec_[doc] = around_query(0.1f * static_cast<float>(d + 1));
+            ASSERT_TRUE(index_->AddPoint(summary_vec_[doc].data(), id).ok());
+        }
+    }
+    void TearDown() override {
+        index_.reset();
+        harness_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(root_, ec);
+    }
+
+    // Documents ordered by squared L2 distance of their summary vector to the query.
+    std::vector<std::string> NearestDocs(const std::vector<std::string>& skip = {}) {
+        std::vector<std::pair<float, std::string>> ranked;
+        for (const auto& [doc, vec] : summary_vec_) {
+            if (std::find(skip.begin(), skip.end(), doc) != skip.end()) continue;
+            float dist = 0.0f;
+            for (int j = 0; j < kDim; ++j) {
+                const float diff = query_[j] - vec[j];
+                dist += diff * diff;
+            }
+            ranked.emplace_back(dist, doc);
+        }
+        std::sort(ranked.begin(), ranked.end());
+        std::vector<std::string> out;
+        for (auto& r : ranked) out.push_back(r.second);
+        return out;
+    }
+
+    std::filesystem::path root_;
+    std::unique_ptr<DiscoveryPoolHarness> harness_;
+    std::unique_ptr<OnnxEmbedder> embedder_;
+    std::unique_ptr<store::PHnsw> index_;
+    std::vector<float> query_;
+    std::map<std::string, uint64_t> block_of_doc_;
+    std::map<std::string, std::vector<float>> summary_vec_;
+};
+
+TEST_F(ExactSummaryRecallTest, ReturnsTopKSummariesWhenTheyAreAFractionOfTheIndex) {
+    const std::string query = kQuery;
+    harness_->WithStore("ns1", [&](CortrixStore& store) {
+        auto out = RecallDocSummaryHnsw(*index_, store, *embedder_, query, 3);
+        const auto expected = NearestDocs();
+        ASSERT_EQ(out.size(), 3u);
+        for (std::size_t i = 0; i < 3; ++i) EXPECT_EQ(out[i].doc_id, expected[i]) << i;
+        EXPECT_EQ(out[0].doc_id, "doc0");
+        // Asking for more than there are documents returns every document.
+        auto all = RecallDocSummaryHnsw(*index_, store, *embedder_, query, 50);
+        EXPECT_EQ(all.size(), static_cast<std::size_t>(kDocs));
+    });
+}
+
+TEST_F(ExactSummaryRecallTest, HiddenDocumentsAreSkippedAndDoNotTakeASlot) {
+    const std::string query = kQuery;
+    harness_->WithStore("ns1", [&](CortrixStore& store) {
+        ASSERT_EQ(store.doc_update_status("doc0", DocStatus::kDeleted, ""), 0);
+        ASSERT_EQ(store.doc_update_status("doc2", DocStatus::kDeleted, ""), 0);
+        auto out = RecallDocSummaryHnsw(*index_, store, *embedder_, query, 3);
+        const auto expected = NearestDocs({"doc0", "doc2"});
+        ASSERT_EQ(out.size(), 3u);  // the hidden pair did not use up two of the three
+        for (std::size_t i = 0; i < 3; ++i) EXPECT_EQ(out[i].doc_id, expected[i]) << i;
+    });
+}
+
+// With `exact` off (what granularity=auto/both asks for) the recall keeps the previous
+// over-fetch from the shared index: the nearest 12 blocks are all body text, so no
+// summary comes back. The core option carries the same switch.
+TEST_F(ExactSummaryRecallTest, OverFetchModeKeepsThePreviousCandidates) {
+    const std::string query = kQuery;
+    harness_->WithStore("ns1", [&](CortrixStore& store) {
+        EXPECT_TRUE(RecallDocSummaryHnsw(*index_, store, *embedder_, query, 3,
+                                         /*exact=*/false)
+                        .empty());
+
+        DocDiscoveryCoreOptions opts;
+        opts.top_k = 3;
+        opts.fts5_fallback_enabled = false;
+        auto exact = RunDocDiscoveryCore(*index_, store, *embedder_, query, opts);
+        EXPECT_EQ(exact.summary_hit_count, 3);
+        ASSERT_EQ(exact.hits.size(), 3u);
+        EXPECT_EQ(exact.hits[0].doc_id, "doc0");
+
+        opts.exact_summary_rank = false;
+        auto over_fetch = RunDocDiscoveryCore(*index_, store, *embedder_, query, opts);
+        EXPECT_EQ(over_fetch.summary_hit_count, 0);
+        EXPECT_TRUE(over_fetch.hits.empty());
+    });
+}
+
+TEST_F(ExactSummaryRecallTest, LoadDocSummaryBlockIdsListsSummariesOfVisibleDocuments) {
+    harness_->WithStore("ns1", [&](CortrixStore& store) {
+        // A body block of a document is not a summary and must not be listed.
+        CortrixBlock body;
+        body.block_id = 777;
+        body.doc_id = "doc0";
+        body.block_type = 1;  // kBlockFile
+        body.content_text = "body";
+        body.data = {0x01};
+        ASSERT_EQ(store.block_insert(body), 0);
+        ASSERT_EQ(store.doc_update_status("doc2", DocStatus::kDeleted, ""), 0);
+
+        auto ids = LoadDocSummaryBlockIds(store.db_handle());
+        ASSERT_TRUE(ids.ok());
+        std::vector<uint64_t> got = ids.value();
+        std::sort(got.begin(), got.end());
+        std::vector<uint64_t> want;
+        for (int d = 0; d < kDocs; ++d) {
+            if (d != 2) want.push_back(block_of_doc_["doc" + std::to_string(d)]);
+        }
+        std::sort(want.begin(), want.end());
+        EXPECT_EQ(got, want);
+        EXPECT_TRUE(LoadDocSummaryBlockIds(nullptr).value().empty());
+    });
 }
 
 }  // namespace

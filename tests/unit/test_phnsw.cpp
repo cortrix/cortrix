@@ -11,7 +11,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -351,6 +357,169 @@ TEST_F(PHnswTest, RecoverAfterWritesIsConsistent) {
     EXPECT_TRUE(index.Exists(60));
     EXPECT_TRUE(index.Exists(70));
     EXPECT_EQ(index.GetStats().vector_count, 2u);
+}
+
+
+// --- SearchAmong: exact nearest neighbours among a candidate subset --------
+
+class PHnswSearchAmongTest : public ::testing::Test {
+protected:
+    static constexpr int kDim = 24;
+    static constexpr int kCount = 300;
+
+    void SetUp() override {
+        unit_dir_ = (fs::temp_directory_path() /
+                     ("cortrix_phnsw_among_" + std::to_string(reinterpret_cast<uintptr_t>(this))))
+                        .string();
+        fs::remove_all(unit_dir_);
+        config_.dim = kDim;
+        config_.max_elements = 2000;
+        index_ = std::make_unique<PHnsw>(unit_dir_, config_);
+        std::mt19937 rng(20261216);
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        vectors_.assign(kCount, std::vector<float>(kDim));
+        for (int i = 0; i < kCount; ++i) {
+            for (float& x : vectors_[i]) x = dist(rng);
+            ASSERT_TRUE(index_->AddPoint(vectors_[i].data(), IdOf(i)).ok());
+        }
+        query_.resize(kDim);
+        for (float& x : query_) x = dist(rng);
+    }
+    void TearDown() override {
+        index_.reset();
+        fs::remove_all(unit_dir_);
+    }
+
+    static uint64_t IdOf(int i) { return 5000u + static_cast<uint64_t>(i); }
+
+    // Squared L2 by brute force over `ids`, closest first (ties by id).
+    std::vector<std::pair<uint64_t, float>> BruteForce(const std::vector<uint64_t>& ids,
+                                                       int top_k) const {
+        std::vector<std::pair<float, uint64_t>> all;
+        for (uint64_t id : ids) {
+            const auto& v = vectors_[id - 5000u];
+            float d = 0.0f;
+            for (int j = 0; j < kDim; ++j) {
+                const float diff = query_[j] - v[j];
+                d += diff * diff;
+            }
+            all.emplace_back(d, id);
+        }
+        std::sort(all.begin(), all.end());
+        std::vector<std::pair<uint64_t, float>> out;
+        for (int i = 0; i < top_k && i < static_cast<int>(all.size()); ++i) {
+            out.emplace_back(all[i].second, all[i].first);
+        }
+        return out;
+    }
+
+    std::string unit_dir_;
+    PhnswConfig config_;
+    std::unique_ptr<PHnsw> index_;
+    std::vector<std::vector<float>> vectors_;
+    std::vector<float> query_;
+};
+
+TEST_F(PHnswSearchAmongTest, MatchesBruteForceOverTheSubset) {
+    std::vector<uint64_t> subset;
+    for (int i = 0; i < kCount; i += 7) subset.push_back(IdOf(i));
+    const auto expected = BruteForce(subset, 10);
+    const auto got = index_->SearchAmong(query_.data(), subset, 10);
+    ASSERT_EQ(got.size(), expected.size());
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        EXPECT_EQ(got[i].first, expected[i].first) << "rank " << i;
+        EXPECT_NEAR(got[i].second, expected[i].second, 1e-4f) << "rank " << i;
+    }
+}
+
+TEST_F(PHnswSearchAmongTest, DistancesMatchSearchDistances) {
+    // Same distance function as Search: the nearest hit of a full-set Search is the
+    // nearest of SearchAmong over every id, with the same value.
+    std::vector<uint64_t> all;
+    for (int i = 0; i < kCount; ++i) all.push_back(IdOf(i));
+    const auto among = index_->SearchAmong(query_.data(), all, 1);
+    const auto graph = index_->Search(query_.data(), 1);
+    ASSERT_EQ(among.size(), 1u);
+    ASSERT_EQ(graph.size(), 1u);
+    EXPECT_EQ(among[0].first, graph[0].first);
+    EXPECT_FLOAT_EQ(among[0].second, graph[0].second);
+}
+
+TEST_F(PHnswSearchAmongTest, SkipsUnknownAndDeletedIds) {
+    std::vector<uint64_t> subset = {IdOf(3), IdOf(10), IdOf(11), IdOf(40), 999999u, 42u};
+    ASSERT_TRUE(index_->MarkDelete(IdOf(10)).ok());
+    ASSERT_TRUE(index_->MarkDelete(IdOf(40)).ok());
+    const auto got = index_->SearchAmong(query_.data(), subset, 10);
+    const auto expected = BruteForce({IdOf(3), IdOf(11)}, 10);
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].first, expected[0].first);
+    EXPECT_EQ(got[1].first, expected[1].first);
+}
+
+TEST_F(PHnswSearchAmongTest, TopKLargerThanCandidatesReturnsAllCandidates) {
+    const std::vector<uint64_t> subset = {IdOf(1), IdOf(2), IdOf(3), IdOf(4)};
+    const auto got = index_->SearchAmong(query_.data(), subset, 100);
+    ASSERT_EQ(got.size(), 4u);
+    const auto expected = BruteForce(subset, 100);
+    for (std::size_t i = 0; i < got.size(); ++i) EXPECT_EQ(got[i].first, expected[i].first);
+}
+
+TEST_F(PHnswSearchAmongTest, DegenerateArgumentsReturnEmpty) {
+    const std::vector<uint64_t> subset = {IdOf(1), IdOf(2)};
+    EXPECT_TRUE(index_->SearchAmong(query_.data(), {}, 5).empty());
+    EXPECT_TRUE(index_->SearchAmong(query_.data(), subset, 0).empty());
+    EXPECT_TRUE(index_->SearchAmong(query_.data(), subset, -1).empty());
+    EXPECT_TRUE(index_->SearchAmong(nullptr, subset, 5).empty());
+}
+
+// A timing probe for the doc-summary route, not a correctness test: it is skipped
+// unless CORTRIX_RUN_TIMING_TESTS is set, so it never runs in CI.
+TEST(PHnswSearchAmongTiming, ScanCostByCandidateCount) {
+    if (std::getenv("CORTRIX_RUN_TIMING_TESTS") == nullptr) {
+        GTEST_SKIP() << "set CORTRIX_RUN_TIMING_TESTS=1 to run";
+    }
+    constexpr int kDim = 1024;
+    constexpr int kTotal = 60000;
+    const std::string dir = (fs::temp_directory_path() / "cortrix_phnsw_among_timing").string();
+    fs::remove_all(dir);
+    PhnswConfig cfg;
+    cfg.dim = kDim;
+    cfg.max_elements = kTotal + 10;
+    cfg.M = 8;  // a cheap graph: only the build time depends on it, SearchAmong ignores it
+    cfg.ef_construction = 16;
+    {
+        PHnsw index(dir, cfg);
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        constexpr int kBatch = 1000;
+        for (int base = 0; base < kTotal; base += kBatch) {
+            std::vector<std::vector<float>> vecs(kBatch, std::vector<float>(kDim));
+            std::vector<std::pair<const float*, uint64_t>> batch;
+            for (int i = 0; i < kBatch; ++i) {
+                for (float& x : vecs[i]) x = dist(rng);
+                batch.emplace_back(vecs[i].data(), static_cast<uint64_t>(base + i) + 1);
+            }
+            ASSERT_TRUE(index.AddPoints(batch).ok());
+        }
+        std::vector<float> q(kDim);
+        for (float& x : q) x = dist(rng);
+        for (int n : {1000, 10000, 60000}) {
+            std::vector<uint64_t> ids;
+            for (int i = 0; i < n; ++i) ids.push_back(static_cast<uint64_t>(i) + 1);
+            std::vector<double> ms;
+            for (int rep = 0; rep < 21; ++rep) {
+                const auto t0 = std::chrono::steady_clock::now();
+                auto r = index.SearchAmong(q.data(), ids, 10);
+                const auto t1 = std::chrono::steady_clock::now();
+                ASSERT_EQ(r.size(), 10u);
+                ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            }
+            std::sort(ms.begin(), ms.end());
+            std::printf("SearchAmong candidates=%d dim=%d top_k=10 median=%.3f ms\n", n, kDim,
+                        ms[ms.size() / 2]);
+        }
+    }
+    fs::remove_all(dir);
 }
 
 }  // namespace
