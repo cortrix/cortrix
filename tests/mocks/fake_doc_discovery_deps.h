@@ -96,6 +96,14 @@ public:
         if (search_throws_) throw std::runtime_error("forced hnsw search fault");
         return LimitedHits(k);
     }
+    // --- IIndex candidate-restricted search: throws like Search; otherwise the base
+    // class default (over-fetch from Search, keep the wanted ids) ---
+    std::vector<std::pair<uint64_t, float>> SearchAmong(
+        const float* q, const std::vector<uint64_t>& block_ids, int k,
+        const cortrix::observability::TraceContext* ctx) override {
+        if (search_throws_) throw std::runtime_error("forced hnsw search fault");
+        return cortrix::store::IIndex::SearchAmong(q, block_ids, k, ctx);
+    }
     // --- IVectorStore search (different arity) ---
     std::vector<std::pair<uint64_t, float>> Search(
         const float*, int k,

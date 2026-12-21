@@ -1,15 +1,20 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "cortrix/common/result.h"
 #include "cortrix/doc_summary/doc_summary_types.h"  // DocDiscoveryHit
 
 // httplib + RequestContext are only needed by the thin HTTP wrapper; forward-declare
 // to keep the pure ExecuteDocDiscovery / RecallDocSummaryHnsw core free of the server
 // build (the route registration itself lives in bootstrap, not here).
 namespace httplib { struct Request; struct Response; }
+
+// Opaque SQLite handle (forward-declared C type) — see CortrixStore::db_handle().
+struct sqlite3;
 
 namespace cortrix {
 class OnnxEmbedder;
@@ -28,22 +33,36 @@ namespace cortrix::doc_summary {
 // generator header; discover_handler.cpp includes it for the member access.
 struct DocSummaryConfig;
 
-/// doc-summary HNSW recall (F41 §6.1 Step 1 / §8.2 main path). Embeds `query`, runs
-/// a single ANN search over the per-NS P-HNSW index (the SAME mixed pool the chunk
-/// path uses — doc_summary blocks were AddPoints'd by F41AsyncWorker), then resolves
-/// each hit from `store` and keeps ONLY block_type==kBlockDocSummary(17) rows whose
-/// metadata_json.status == "generated" (a failed/pending doc has no such block, so it
+/// block_ids of the document-summary blocks (block_type == kBlockDocSummary) in the
+/// per-NS store behind `db`, one per document, in no particular order. A summary of a
+/// hidden document (store::HiddenDocPredicate: soft-deleted, or a version of a file
+/// that another version should answer for) is left out by the query itself. A null
+/// `db` returns an empty list; a prepare or step failure returns an error.
+Result<std::vector<uint64_t>> LoadDocSummaryBlockIds(sqlite3* db);
+
+/// doc-summary recall, the main path of document discovery. Embeds `query`, then ranks
+/// the document-summary blocks EXACTLY among themselves: their ids come from `store`
+/// (LoadDocSummaryBlockIds, hidden documents excluded) and `index.SearchAmong` returns
+/// the `top_k` nearest of them, so a library of any size and any share of summaries
+/// yields min(top_k, documents) hits. (The summaries share the P-HNSW with the chunk
+/// path — F41AsyncWorker AddPoints'd them — but are not searched through its graph.)
+/// Each hit is resolved from `store` and kept only if it is a block_type==kBlockDocSummary(17)
+/// row whose metadata_json.status == "generated" (a failed/pending doc has no such block, so it
 /// is naturally absent → the §7.1 FTS5 fallback covers it). The 4 structured fields
 /// (summary_text=content_text + keywords/topics/one_liner from metadata_json) fill the
 /// DocDiscoveryHit; via_path = "llm_summary". `score` is the HNSW L2→similarity score
 /// (1/(1+distance)), used only for ordering (RRF rank). Results are sorted DESC and
 /// truncated to `top_k`. A NS with no doc_summary blocks returns an empty list (not an
-/// error). This is the shared core consumed BOTH by ExecuteDocDiscovery (the endpoint)
-/// and by LiveSingleUnitExecutor's granularity=doc/both path (one recall implementation).
+/// error). With `exact` false, or a store with no SQL handle (test fakes), it instead
+/// over-fetches the nearest `top_k * 4` blocks from `index.Search` and keeps the
+/// summaries among them. This is the shared core consumed BOTH by ExecuteDocDiscovery
+/// (the endpoint) and by LiveSingleUnitExecutor's granularity=doc/auto/both paths (one
+/// recall implementation).
 std::vector<DocDiscoveryHit> RecallDocSummaryHnsw(store::IIndex& index,
                                                   cortrix::CortrixStore& store,
                                                   cortrix::OnnxEmbedder& embedder,
-                                                  const std::string& query, int top_k);
+                                                  const std::string& query, int top_k,
+                                                  bool exact = true);
 
 /// Shared doc-discovery core used by BOTH the HTTP discover endpoint and query
 /// granularity=doc/both. It runs:
@@ -56,6 +75,11 @@ std::vector<DocDiscoveryHit> RecallDocSummaryHnsw(store::IIndex& index,
 struct DocDiscoveryCoreOptions {
     int top_k = 10;
     bool fts5_fallback_enabled = true;
+    /// Rank the document summaries exactly among themselves (RecallDocSummaryHnsw
+    /// `exact`). The discover endpoint and granularity=doc set it; granularity=auto/both
+    /// clear it, so the summary candidates that a default query fuses with its chunk
+    /// results stay what they were (the previous over-fetch from the shared index).
+    bool exact_summary_rank = true;
 };
 
 struct DocDiscoveryCoreResult {

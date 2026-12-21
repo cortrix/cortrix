@@ -1,5 +1,7 @@
 #include "cortrix/doc_summary/discover_handler.h"
 
+#include <sqlite3.h>
+
 #include <algorithm>
 
 #include "cortrix/common/block_types.h"          // kBlockDocSummary
@@ -44,10 +46,38 @@ nlohmann::json HitToJson(const DocDiscoveryHit& h) {
 
 }  // namespace
 
+Result<std::vector<uint64_t>> LoadDocSummaryBlockIds(sqlite3* db) {
+    std::vector<uint64_t> ids;
+    if (db == nullptr) return ids;
+    // block_type is indexed (idx_block_type), so this reads only the summary rows: one
+    // per document. The documents join drops the summaries of hidden documents at the
+    // source, with the same condition every other retrieval route uses.
+    const std::string sql =
+        "SELECT b.block_id FROM blocks b JOIN documents d ON d.doc_id = b.doc_id "
+        "WHERE b.block_type = ? AND NOT " + store::HiddenDocPredicate("d");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        return Status::Internal(std::string("LoadDocSummaryBlockIds prepare: ") +
+                                sqlite3_errmsg(db));
+    }
+    sqlite3_bind_int(stmt, 1, static_cast<int>(kBlockDocSummary));
+    int rc = SQLITE_ROW;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        ids.push_back(static_cast<uint64_t>(sqlite3_column_int64(stmt, 0)));
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return Status::Internal(std::string("LoadDocSummaryBlockIds step: ") +
+                                sqlite3_errmsg(db));
+    }
+    return ids;
+}
+
 std::vector<DocDiscoveryHit> RecallDocSummaryHnsw(store::IIndex& index,
                                                   cortrix::CortrixStore& store,
                                                   cortrix::OnnxEmbedder& embedder,
-                                                  const std::string& query, int top_k) {
+                                                  const std::string& query, int top_k,
+                                                  bool exact) {
     std::vector<DocDiscoveryHit> out;
     if (top_k <= 0) return out;
 
@@ -56,11 +86,32 @@ std::vector<DocDiscoveryHit> RecallDocSummaryHnsw(store::IIndex& index,
     EmbeddingResult emb;
     if (!embedder.Embed(query, &emb).ok() || emb.vector.empty()) return out;
 
-    // One ANN search over the SAME mixed P-HNSW pool the chunk path uses. doc_summary
-    // blocks were AddPoints'd by F41AsyncWorker; we over-fetch (×4) because the pool is
-    // shared with chunk/hype blocks and we filter to block_type==17 below.
-    const int search_k = top_k * 4;
-    auto raw = index.Search(emb.vector.data(), search_k);
+    // Rank the document summaries exactly, among themselves. The summaries share the
+    // P-HNSW graph with the body-text and question blocks, and there is one per
+    // document, so they are a small fraction of it. Asking the shared graph for the
+    // nearest blocks and keeping the summaries among them returns few or none of them,
+    // and a filtered graph search has to visit most of the graph to find enough, so its
+    // cost grows with the size of the library. Instead the summary block ids come from
+    // the store (hidden documents already excluded) and the index scores just those
+    // vectors: exact, and the cost grows only with the number of documents.
+    std::vector<std::pair<uint64_t, float>> raw;
+    bool ranked_among = false;
+    if (exact && store.db_handle() != nullptr) {
+        auto ids = LoadDocSummaryBlockIds(store.db_handle());
+        if (ids.ok()) {
+            raw = index.SearchAmong(emb.vector.data(), ids.value(), top_k);
+            ranked_among = true;
+        } else {
+            CORTRIX_LOG_WARN("doc_summary", "summary block listing failed: {}",
+                             ids.status().message());
+        }
+    }
+    if (!ranked_among) {
+        // Over-fetch mode (granularity=auto/both), a store with no SQL handle (the
+        // lightweight test fakes) or a failed listing: over-fetch from the shared index
+        // and filter by block type.
+        raw = index.Search(emb.vector.data(), top_k * 4);
+    }
 
     for (const auto& [block_id, distance] : raw) {
         CortrixBlock block;
@@ -139,7 +190,8 @@ DocDiscoveryCoreResult RunDocDiscoveryCore(store::IIndex& index,
     std::vector<DocDiscoveryHit> llm_hits;
     result.hnsw_ran = true;
     try {
-        llm_hits = RecallDocSummaryHnsw(index, store, embedder, query, k);
+        llm_hits = RecallDocSummaryHnsw(index, store, embedder, query, k,
+                                        options.exact_summary_rank);
         result.summary_hit_count = static_cast<int>(llm_hits.size());
     } catch (const std::exception& e) {
         result.hnsw_failed = true;
