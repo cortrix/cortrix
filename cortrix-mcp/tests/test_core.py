@@ -46,7 +46,7 @@ SUCCESS_CASES = [
     ("cortrix_log_interaction", {"session_id": "s1", "query_text": "q", "response_text": "r"}, {"status": "ok"}),
     ("cortrix_list_interactions", {"namespace": "default", "user_id": "u1"}, {"interactions": [{"id": "i1"}], "total": 1}),
     ("cortrix_document_status", {"doc_id": "d1", "namespace": "ns"}, {"id": "d1", "status": "ready"}),
-    ("cortrix_add_watcher", {"data_dir": "__DIR__"}, {"id": "w1", "status": "active"}),
+    ("cortrix_add_watcher", {"data_dir": "/data/server-documents"}, {"id": "w1", "status": "active"}),
     ("cortrix_list_watchers", {}, {"watchers": [{"id": "w1"}]}),
     # --- extended 4 ---
     ("cortrix_cross_ns_query", {"query": "x", "namespaces": ["a", "b"]}, {"data": [], "meta": {"namespaces_failed": []}}),
@@ -76,10 +76,7 @@ SUCCESS_CASES = [
 
 
 @pytest.mark.parametrize("name,kwargs,body", SUCCESS_CASES, ids=[c[0] for c in SUCCESS_CASES])
-def test_tool_success_envelope(name, kwargs, body, mock_request, tmp_path):
-    # cortrix_add_watcher does a real os.path.isdir pre-check; give it a real dir.
-    if kwargs.get("data_dir") == "__DIR__":
-        kwargs = {**kwargs, "data_dir": str(tmp_path)}
+def test_tool_success_envelope(name, kwargs, body, mock_request):
     mock_request.set(json_body=body)
     out = get_tool_fn(name)()  if not kwargs else get_tool_fn(name)(**kwargs)
     assert_envelope(out)
@@ -198,13 +195,25 @@ def test_memory_extract_formats_messages_as_content(mock_request):
     assert "messages" not in body
 
 
-def test_add_watcher_posts_watch_with_target_namespaces(mock_request, tmp_path):
-    mock_request.set(json_body={"id": "w"})
-    get_tool_fn("cortrix_add_watcher")(data_dir=str(tmp_path), namespace="ns")
+@pytest.mark.parametrize("directory_name", ["server-only", "项目资料 2026"])
+@pytest.mark.parametrize("recursive", [True, False])
+def test_add_watcher_forwards_server_only_directory(
+    mock_request, tmp_path, recursive, directory_name,
+):
+    server_path = str(tmp_path / directory_name)
+    assert not (tmp_path / directory_name).exists()
+    mock_request.set(json_body={"id": "w", "status": "active"})
+    out = get_tool_fn("cortrix_add_watcher")(
+        data_dir=server_path, namespace="ns", recursive=recursive,
+    )
+    assert assert_envelope(out) == {"id": "w", "status": "active"}
+    mock_request.client.request.assert_called_once()
     args, kwargs = mock_request.last_call
+    assert args[0] == "POST"
     assert args[1].endswith("/api/v1/watch")
-    assert kwargs["json"]["path"] == str(tmp_path)
-    assert kwargs["json"]["target_namespaces"] == ["ns"]
+    assert kwargs["json"] == {
+        "path": server_path, "target_namespaces": ["ns"], "recursive": recursive,
+    }
 
 
 def test_query_explain_sets_explain_param(mock_request):
@@ -303,11 +312,29 @@ def test_business_5xx_passes_through(mock_request):
     assert result.structured_content["retryable"] is True
 
 
-def test_add_watcher_missing_dir_is_schema_validation_fail(mock_request):
-    result = call_tool_result("cortrix_add_watcher", data_dir="/no/such/dir")
+@pytest.mark.parametrize("exists_locally", [True, False])
+def test_add_watcher_preserves_server_not_found(mock_request, tmp_path, exists_locally):
+    directory = tmp_path / "watch-directory"
+    if exists_locally:
+        directory.mkdir()
+    path = str(directory)
+    error = {
+        "code": "NOT_FOUND", "message": f"directory not found: {path}",
+        "retryable": False, "category": "permanent", "retry_after_ms": 0,
+        "structured_data": {"path": path},
+    }
+    response = make_response(status_code=404, json_body={"error": error})
+    response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "404", request=MagicMock(), response=response,
+    )
+    mock_request.client.request.return_value = response
+    result = call_tool_result("cortrix_add_watcher", data_dir=path, namespace="ns")
+    mock_request.client.request.assert_called_once()
     assert result.is_error is True
-    assert result.structured_content["code"] == "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL"
-    assert result.structured_content["category"] == "permanent"
+    for key in ("code", "retryable", "category", "retry_after_ms"):
+        assert result.structured_content[key] == error[key]
+    assert error["message"] in result.content[0].text
+    assert result.structured_content["structured_data"]["path"] == path
 
 
 # ---------------------------------------------------------------------------
