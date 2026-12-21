@@ -287,6 +287,39 @@ DefaultNamespacePool::DefaultNamespacePool(
       unit_router_(unit_router),
       config_(std::move(config)) {}
 
+DefaultNamespacePool::~DefaultNamespacePool() {
+    // A timed-out startup load still runs LoadOneNamespaceInner on this pool and
+    // its borrowed dependencies, so it must finish before any of them go away.
+    // Shutdown therefore waits for it (the load cannot be interrupted safely).
+    size_t running = 0;
+    {
+        std::lock_guard<std::mutex> lock(background_loads_->mu);
+        for (const auto& [ns_id, count] : background_loads_->by_ns) {
+            (void)ns_id;
+            running += static_cast<size_t>(count);
+        }
+    }
+    if (running > 0) {
+        LogEvent(obs::LogLevel::kWarn, "F05_POOL_SHUTDOWN_WAITING_FOR_BACKGROUND_LOADS",
+                 {{"background_loads", running}});
+    }
+    std::unique_lock<std::mutex> lock(background_loads_->mu);
+    background_loads_->cv.wait(lock, [this] { return background_loads_->by_ns.empty(); });
+}
+
+void DefaultNamespacePool::WaitForBackgroundLoad(const std::string& namespace_id) {
+    std::unique_lock<std::mutex> lock(background_loads_->mu);
+    auto still_running = [this, &namespace_id] {
+        return background_loads_->by_ns.count(namespace_id) != 0;
+    };
+    if (!still_running()) return;
+    lock.unlock();
+    LogEvent(obs::LogLevel::kInfo, "F05_POOL_RELOAD_WAITING_FOR_BACKGROUND_LOAD",
+             {{"namespace", namespace_id}});
+    lock.lock();
+    background_loads_->cv.wait(lock, [&still_running] { return !still_running(); });
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 size_t DefaultNamespacePool::CurrentMemoryUsedLocked() const {
@@ -630,11 +663,25 @@ Result<NamespaceResourceBundle> DefaultNamespacePool::LoadOneNamespace(
         std::future_status::timeout) {
         // The std::future dtor will block on the orphaned task, which would
         // re-introduce the stall we are guarding against. Move it onto a detached
-        // waiter so this call returns immediately; the task owns only its own
-        // resources and releases them when it finishes.
-        std::thread([f = std::make_shared<std::future<Result<NamespaceResourceBundle>>>(
-                         std::move(fut))]() mutable { f->wait(); })
-            .detach();
+        // waiter so this call returns immediately. The load is counted in
+        // background_loads_ until it has finished and its discarded result (open
+        // stores, index) has been released: ReloadNamespace waits on that count so
+        // two loads of one namespace never run at once, and the destructor waits
+        // on it because the task still uses this pool.
+        {
+            std::lock_guard<std::mutex> lock(background_loads_->mu);
+            ++background_loads_->by_ns[ns_id];
+        }
+        std::thread([loads = background_loads_, ns_id,
+                     f = std::make_shared<std::future<Result<NamespaceResourceBundle>>>(
+                         std::move(fut))]() mutable {
+            f->wait();
+            f.reset();  // release the discarded result before anyone is woken
+            std::lock_guard<std::mutex> lock(loads->mu);
+            auto it = loads->by_ns.find(ns_id);
+            if (it != loads->by_ns.end() && --it->second == 0) loads->by_ns.erase(it);
+            loads->cv.notify_all();
+        }).detach();
         return PoolStatus(PoolErrorCode::kNsLoadFailed,
                           "load timed out after " +
                               std::to_string(config_.load_timeout_ms_per_ns) + "ms");
@@ -937,7 +984,10 @@ Status DefaultNamespacePool::ReloadNamespace(const std::string& namespace_id) {
     // NS the bounded startup load could not finish in time (a large NS); reusing the
     // same per-NS timeout here would make recovery impossible for exactly those NSs.
     // This is a deliberate, admin/on-demand call (not the concurrent startup sweep),
-    // so blocking until the load completes is correct.
+    // so blocking until the load completes is correct. If the startup load of this
+    // namespace timed out and is still running in the background, wait for it to
+    // finish first: a second load would contend with it for the same store.db.
+    WaitForBackgroundLoad(namespace_id);
     std::optional<cortrix::catalog::SchemaVersionMismatchInfo> mismatch;
     auto loaded = LoadOneNamespaceInner(namespace_id, &mismatch);
     if (!loaded.ok()) {

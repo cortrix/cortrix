@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -771,6 +772,130 @@ TEST_F(NamespacePoolTest, ReloadRecoversStartupTimedOutNsIgnoringTimeout) {
     EXPECT_TRUE(pool.Acquire("big-slow-1").ok());
     // And it's scrubbed from the startup-failed explain list.
     EXPECT_TRUE(pool.GetExplainState().startup_failed_namespaces.empty());
+}
+
+// ── UT10c — ReloadNamespace waits for the timed-out startup load of the same NS ──
+// A startup load that times out keeps running in the background. A reload started
+// meanwhile used to run a second load of the same namespace at once, which contends
+// for its store.db ("database is locked"). The reload now waits until the background
+// load has finished and released its discarded result, then loads.
+TEST_F(NamespacePoolTest, ReloadWaitsForTimedOutStartupLoad) {
+    config_.startup_load_workers = 4;
+    config_.load_timeout_ms_per_ns = 150;
+    std::vector<std::string> ids = {"bg-reload-1"};
+    MakeUnitDir("bg-reload-1-u");
+    StubListNamespaces(ids);
+
+    // The first Open (the startup load) blocks on a gate and returns an index that
+    // signals its destruction; every later Open records whether that index was
+    // already destroyed when it started.
+    auto entered = std::make_shared<std::promise<void>>();
+    std::future<void> entered_future = entered->get_future();
+    auto release = std::make_shared<std::promise<void>>();
+    std::shared_future<void> release_future = release->get_future().share();
+    auto destroyed = std::make_shared<std::promise<void>>();
+    std::shared_future<void> destroyed_future = destroyed->get_future().share();
+    auto opens = std::make_shared<std::atomic<int>>(0);
+    auto later_open_saw_release = std::make_shared<std::atomic<bool>>(false);
+
+    using ::testing::Invoke;
+    ON_CALL(ns_router_, GetActiveUnit(_))
+        .WillByDefault(Invoke([this](const std::string& ns) {
+            return Result<cortrix::catalog::UnitDescriptor>(Unit(ns + "-u"));
+        }));
+    ON_CALL(index_factory_, Open(_))
+        .WillByDefault(Invoke([entered, release_future, destroyed, destroyed_future,
+                               opens, later_open_saw_release](const std::string&) {
+            if (opens->fetch_add(1) == 0) {
+                entered->set_value();
+                release_future.wait();
+                return Result<std::unique_ptr<IIndex>>(
+                    std::make_unique<DestructionSignalingIndex>(destroyed));
+            }
+            later_open_saw_release->store(
+                destroyed_future.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready);
+            return Result<std::unique_ptr<IIndex>>(std::make_unique<FakeIndex>(0));
+        }));
+    DefaultNamespacePool pool(&index_factory_, MakeRealCoordFactory(), &ns_router_,
+                              &unit_router_, config_);
+
+    auto rep = pool.StartupLoadAll();  // returns after the 150 ms timeout
+    ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(5)),
+              std::future_status::ready);
+    ASSERT_TRUE(rep.ok());
+    EXPECT_EQ(rep.value().failed, 1u);
+
+    auto reload_future = std::async(std::launch::async, [&pool] {
+        return pool.ReloadNamespace("bg-reload-1");
+    });
+    // While the background load is held, the reload must neither finish nor start
+    // its own load.
+    EXPECT_EQ(reload_future.wait_for(std::chrono::milliseconds(300)),
+              std::future_status::timeout);
+    EXPECT_EQ(opens->load(), 1);
+
+    release->set_value();
+    ASSERT_EQ(reload_future.wait_for(std::chrono::seconds(10)),
+              std::future_status::ready);
+    Status reload = reload_future.get();
+    ASSERT_TRUE(reload.ok()) << reload.message();
+    EXPECT_EQ(opens->load(), 2);
+    EXPECT_TRUE(later_open_saw_release->load());
+    EXPECT_TRUE(pool.Acquire("bg-reload-1").ok());
+    pool.Release("bg-reload-1");
+}
+
+// ── UT10d — the pool destructor waits for a timed-out startup load ───────────
+// The background load still uses the pool and its dependencies, so destroying the
+// pool (server shutdown) while it runs used to free them under it. The destructor
+// now returns only after the load has finished and released its result.
+TEST_F(NamespacePoolTest, DestructorWaitsForTimedOutStartupLoad) {
+    config_.startup_load_workers = 4;
+    config_.load_timeout_ms_per_ns = 150;
+    std::vector<std::string> ids = {"bg-shutdown-1"};
+    MakeUnitDir("bg-shutdown-1-u");
+    StubListNamespaces(ids);
+
+    auto entered = std::make_shared<std::promise<void>>();
+    std::future<void> entered_future = entered->get_future();
+    auto release = std::make_shared<std::promise<void>>();
+    std::shared_future<void> release_future = release->get_future().share();
+    auto destroyed = std::make_shared<std::promise<void>>();
+    std::future<void> destroyed_future = destroyed->get_future();
+
+    using ::testing::Invoke;
+    ON_CALL(ns_router_, GetActiveUnit(_))
+        .WillByDefault(Invoke([this](const std::string& ns) {
+            return Result<cortrix::catalog::UnitDescriptor>(Unit(ns + "-u"));
+        }));
+    ON_CALL(index_factory_, Open(_))
+        .WillByDefault(Invoke([entered, release_future, destroyed](const std::string&) {
+            entered->set_value();
+            release_future.wait();
+            return Result<std::unique_ptr<IIndex>>(
+                std::make_unique<DestructionSignalingIndex>(destroyed));
+        }));
+    auto pool = std::make_unique<DefaultNamespacePool>(
+        &index_factory_, MakeRealCoordFactory(), &ns_router_, &unit_router_, config_);
+
+    auto rep = pool->StartupLoadAll();
+    ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(5)),
+              std::future_status::ready);
+    ASSERT_TRUE(rep.ok());
+    EXPECT_EQ(rep.value().failed, 1u);
+
+    auto destroy_future = std::async(std::launch::async, [&pool] { pool.reset(); });
+    const bool destructor_waited =
+        destroy_future.wait_for(std::chrono::milliseconds(300)) ==
+        std::future_status::timeout;
+    release->set_value();
+    ASSERT_EQ(destroy_future.wait_for(std::chrono::seconds(10)),
+              std::future_status::ready);
+    EXPECT_TRUE(destructor_waited);
+    // The discarded result was released before the destructor returned.
+    EXPECT_EQ(destroyed_future.wait_for(std::chrono::seconds(0)),
+              std::future_status::ready);
 }
 
 // ── UT11 — a failing NS load does not block the others ───────────────────────
