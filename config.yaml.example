@@ -125,7 +125,10 @@ retrieval:
 
 # -----------------------------------------------------------------------------
 # spc — Semantic Processing Chain (SPC), the document processing pipeline
-# Supports: PDF, DOCX, TXT, MD, CSV, JSON, images (OCR)
+# Supported upload formats: pdf, docx, pptx, xlsx, html, md/markdown, txt, and
+# images (png, jpg, tiff; OCR). CSV and JSON are not supported.
+# Only txt and md/markdown parse without the parser stack; the other formats need it
+# (see deploy/QUICKSTART.md, "CORTRIX_PROFILE=full").
 # -----------------------------------------------------------------------------
 spc:
   worker_count: 2            # Parallel processing thread count (recommended 2~4)
