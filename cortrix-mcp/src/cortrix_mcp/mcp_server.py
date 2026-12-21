@@ -41,18 +41,20 @@ READ_ONLY_TOOLS = frozenset({
 # Tools that delete, overwrite, supersede or cancel existing state. MCP clients use the
 # readOnlyHint and destructiveHint annotations to decide which calls need the user's
 # confirmation, so each tool is classified here: read-only, destructive, or additive
-# (adds new state only).
+# (adds new state only). A tool counts as destructive when anything the call starts can
+# remove or invalidate existing state: adding a watcher runs an initial scan that deletes
+# documents whose files are gone, and logging an interaction can queue memory extraction,
+# which may invalidate a contradicted older memory.
 DESTRUCTIVE_TOOLS = frozenset({
     "cortrix_memory_invalidate", "cortrix_memory_revoke_fact", "cortrix_memory_edit",
     "cortrix_cancel_task", "cortrix_upload", "cortrix_async_upload", "cortrix_batch_submit",
     "cortrix_admin_db_import_run", "cortrix_memory_opt_out", "cortrix_memory_extract",
-    "cortrix_memory_extract_trigger",
+    "cortrix_memory_extract_trigger", "cortrix_add_watcher", "cortrix_log_interaction",
 })
 
 # Write tools that only add new state. Every registered tool must be in exactly one set.
 ADDITIVE_TOOLS = frozenset({
-    "cortrix_create_namespace", "cortrix_add_watcher", "cortrix_log_interaction",
-    "cortrix_memory_create", "cortrix_admin_db_credential_register",
+    "cortrix_create_namespace", "cortrix_memory_create", "cortrix_admin_db_credential_register",
 })
 
 
