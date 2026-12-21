@@ -18,7 +18,8 @@ from cortrix_mcp.mcp_server import ADDITIVE_TOOLS, DESTRUCTIVE_TOOLS, READ_ONLY_
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
 # list_interactions permits an omitted user_id and describes the server's scope.
-BASELINE_MANIFEST_SHA256 = "72c30a26e4ad994405fe94ecfbe6ade973e94cdb09262664f1c94cf25484daeb"
+# Schema titles are excluded; see _without_titles.
+BASELINE_MANIFEST_SHA256 = "35ddf339838824587fda9ddc76559a26cc2fae1e4063b64035482ad4c298c1f2"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:
@@ -35,12 +36,63 @@ def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioSer
     )
 
 
+# Schema keywords whose values are maps from names to subschemas.
+_SUBSCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+# Schema keywords whose values are data, not subschemas.
+_DATA_KEYWORDS = frozenset({"default", "const", "enum", "examples"})
+
+
+def _without_titles(schema):
+    """Drop the `title` keyword from a JSON Schema, at every level.
+
+    SDK releases differ on whether generated input schemas carry titles:
+    mcp 2.3.0 adds one per argument and per model, mcp 2.4.0 adds none.
+    Titles are labels only, so the baseline leaves them out. A property
+    that is itself named `title` is kept.
+    """
+    if isinstance(schema, list):
+        return [_without_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned = {}
+    for key, value in schema.items():
+        if key == "title":
+            continue
+        if key in _DATA_KEYWORDS:
+            cleaned[key] = value
+        elif key in _SUBSCHEMA_MAPS and isinstance(value, dict):
+            cleaned[key] = {name: _without_titles(sub) for name, sub in value.items()}
+        else:
+            cleaned[key] = _without_titles(value)
+    return cleaned
+
+
+def test_without_titles_keeps_properties_and_data_named_title():
+    schema = {
+        "title": "exampleArguments",
+        "type": "object",
+        "properties": {
+            "title": {"title": "Title", "type": "string", "default": {"title": "kept"}},
+            "mode": {"title": "Mode", "enum": [{"title": "a"}], "anyOf": [{"title": "A"}]},
+        },
+        "$defs": {"Item": {"title": "Item", "type": "object"}},
+    }
+    assert _without_titles(schema) == {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "default": {"title": "kept"}},
+            "mode": {"enum": [{"title": "a"}], "anyOf": [{}]},
+        },
+        "$defs": {"Item": {"type": "object"}},
+    }
+
+
 def _manifest_hash(tools: list[types.Tool]) -> str:
     manifest = [
         {
             "name": tool.name,
             "description": tool.description,
-            "inputSchema": tool.input_schema,
+            "inputSchema": _without_titles(tool.input_schema),
         }
         for tool in sorted(tools, key=lambda item: item.name)
     ]
