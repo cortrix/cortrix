@@ -86,12 +86,15 @@ public:
     /// @return the number of uploads submitted, or -1 when the pending rows cannot be read
     int RequeuePendingUploads(CortrixStore& store, const std::string& namespace_name);
 
+    /// The media type an upload is checked against: the declared one, or the one inferred
+    /// from the file name when none (or application/octet-stream) was declared.
+    static std::string ResolveMimeType(const std::string& provided_mime,
+                                        const std::string& filename);
+
 private:
     static std::string ComputeContentHash(const void* data, size_t len);
     Status ValidateFileSize(size_t file_size) const;
     static Status ValidateMimeType(const std::string& mime_type);
-    static std::string ResolveMimeType(const std::string& provided_mime,
-                                        const std::string& filename);
     SPCPriority DeterminePriority(size_t file_size) const;
 
     std::shared_ptr<SPCTask> CreateSpcTask(

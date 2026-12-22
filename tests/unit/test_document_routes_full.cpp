@@ -18,6 +18,8 @@
 // UploadHandler + real PermissionService authz seam + in-process httplib server).
 // Suite/fixture names are module-prefixed (DocRoutesFull) for global gtest
 // uniqueness. Deterministic: 127.0.0.1 only, no LLM/network/model.
+#include "cortrix/spc/parser_factory.h"
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -229,6 +231,53 @@ TEST_F(DocRoutesFull, UploadUnsupportedMediaType415) {
     auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 415) << res->body;
+    const auto error = json::parse(res->body).at("error");
+    EXPECT_EQ(error.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(error.at("category"), "permanent");
+    EXPECT_EQ(error.at("retryable"), false);
+    const auto& data = error.at("structured_data");
+    EXPECT_EQ(data.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(data.at("extension"), "unknownext");
+    EXPECT_EQ(data.at("content_type"), "application/x-not-supported");
+    EXPECT_EQ(data.at("supported_formats"),
+              json(cortrix::spc::DocumentParserFactory::SupportedExtensions()));
+    const auto& formats = data.at("supported_formats");
+    EXPECT_NE(std::find(formats.begin(), formats.end(), "markdown"), formats.end());
+}
+
+TEST_F(DocRoutesFull, UploadUnsupportedMediaTypeWithoutExtensionReportsEmptyExtension) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems items = {
+        {"file", "binary blob", "noext", "application/x-not-supported"},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 415) << res->body;
+    const auto error = json::parse(res->body).at("error");
+    EXPECT_EQ(error.at("code"), "CX_ERR_UNSUPPORTED_FORMAT");
+    EXPECT_EQ(error.at("structured_data").at("extension"), "");
+}
+
+// The declared Content-Type is what gets checked, so a supported extension can still be
+// rejected. The body has to show that, and the suggested retry has to work.
+TEST_F(DocRoutesFull, UploadUnsupportedDeclaredTypeReportsContentType) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems declared = {
+        {"file", "# Title\n\ntext\n", "note.md", "text/x-markdown"},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), declared);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 415) << res->body;
+    const auto data = json::parse(res->body).at("error").at("structured_data");
+    EXPECT_EQ(data.at("extension"), "md");
+    EXPECT_EQ(data.at("content_type"), "text/x-markdown");
+
+    httplib::MultipartFormDataItems generic = {
+        {"file", "# Title\n\ntext\n", "note.md", "application/octet-stream"},
+    };
+    auto retry = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), generic);
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(retry->status, 201) << retry->body;
 }
 
 TEST_F(DocRoutesFull, UploadQueueFull503) {

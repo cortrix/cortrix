@@ -78,6 +78,10 @@ public:
     /// Get the lowercase extension (without the dot) from a file path; no extension returns "".
     static std::string ExtractExtension(const std::string& filepath);
 
+    /// The extensions this factory accepts (lowercase, no dot), in the order reported in
+    /// CX_ERR_UNSUPPORTED_FORMAT structured_data.supported_formats.
+    static const std::vector<std::string>& SupportedExtensions();
+
 private:
     /// Routing: select the primary parser by extension. The current primary parser (Docling) covers all
     /// supported formats except pure images; pure images (png/jpg/tiff) go straight to OCR. Returns nullptr when no parser can handle it.
