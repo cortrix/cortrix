@@ -115,6 +115,14 @@ components:
               retry_after_ms:
                 type: integer
                 nullable: true
+              message: { type: string }
+              structured_data:
+                type: object
+                additionalProperties: true
+                description: >-
+                  Machine-readable details of the failure. In a query response it always
+                  carries `ns_id` and `namespace`, both the name given in the request;
+                  other keys depend on `error_code`.
         coverage_ratio:
           type: number
           format: float
@@ -135,5 +143,6 @@ components:
             retryable: true
             category: timeout
             retry_after_ms: 1000
+            structured_data: { ns_id: "support_docs", namespace: "support_docs" }
         coverage_ratio: 0.5
         warnings: []

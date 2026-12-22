@@ -601,8 +601,9 @@ components:
                 type: object
                 additionalProperties: true
                 description: >-
-                  Machine-readable details of the failure. Always carries `namespace`;
-                  other keys depend on `error_code`.
+                  Machine-readable details of the failure. Always carries `ns_id` and
+                  `namespace`, both the name given in the request; other keys depend on
+                  `error_code`.
         coverage_ratio:
           type: number
           format: float
