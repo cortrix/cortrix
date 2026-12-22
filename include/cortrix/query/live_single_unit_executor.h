@@ -161,12 +161,12 @@ public:
     /// runs on executor worker threads, so it must be safe to call concurrently.
     void set_namespace_exists_check(std::function<bool(const std::string&)> check);
 
-private:
-    /// The per-namespace row for a failed pool Acquire(). The one place both the
-    /// chunk and the doc path build it, so the two cannot disagree.
+    /// The per-namespace row for a failed pool Acquire(). The one place the
+    /// chunk, doc and chat paths build it, so they cannot disagree.
     void FillAcquireFailure(const std::string& namespace_id,
                             retrieval::NamespaceQueryResult& out) const;
 
+private:
     /// The existing chunk-level per-NS pipeline (Vector+BM25[+sparse] → multi-path RRF →
     /// rerank → top_k). The granularity=chunk path calls it as the explicit baseline.
     retrieval::NamespaceQueryResult ExecuteChunkRetrieval(

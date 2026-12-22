@@ -60,6 +60,11 @@ public:
                   reranker::IReranker* reranker,
                   PermissionService* perm);
 
+    /// Resolve readable namespaces within the effective per-query limit.
+    /// Throws CrossNsException when authorization or the limit check fails.
+    std::vector<std::string> ResolveNamespaces(const std::vector<std::string>& requested,
+                                               const AuthContext& auth) const;
+
     /// Top-level cross-NS query entry (§2.2 V6 D-33: 4-param signature aligned with
     /// ARCH §2.2 SoT). Throws CrossNsException for hard failures (auth / too-many /
     /// unauthorized); returns a partial CrossNsResponse (with .error set) for

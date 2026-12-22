@@ -63,17 +63,17 @@ QueryContext ScatterGather::MakeContext(const QueryRequest& request,
     return ctx;
 }
 
+std::vector<std::string> ScatterGather::ResolveNamespaces(
+    const std::vector<std::string>& requested, const AuthContext& auth) const {
+    const int effective_cap = EffectiveMaxNamespaces(max_namespaces_, auth);
+    return AuthorizeNamespaces(requested, auth, perm_, effective_cap);
+}
+
 CrossNsResponse ScatterGather::Execute(const QueryRequest& request,
                                        const AuthContext& auth,
                                        const QueryContext* qctx,
                                        const TraceContext* trace_ctx) {
-    // 1. Authorization (§4.2 5 steps). The effective per-query cap is min(global GUC
-    //    cap, AuthContext plan cap) — S4.3 P01-3 plan coordination (topic 1.5). Throws
-    //    CrossNsException on auth / too-many / unauthorized — the handler serializes
-    //    GetError() to the §2.6 body.
-    const int effective_cap = EffectiveMaxNamespaces(max_namespaces_, auth);
-    std::vector<std::string> authorized =
-        AuthorizeNamespaces(request.namespaces, auth, perm_, effective_cap);
+    std::vector<std::string> authorized = ResolveNamespaces(request.namespaces, auth);
 
     // Shared per-request context: caller-supplied (F37/F02) or built here.
     QueryContext built;
@@ -234,15 +234,7 @@ CrossNsResponse ScatterGather::GatherAndRerank(std::vector<NamespaceQueryResult>
                 items.push_back(retrieval::ToResultItem(rc, r.namespace_id, hash));
             }
         } else {
-            NamespaceFailure f;
-            f.namespace_id = r.namespace_id;
-            f.error_code = r.error_code;
-            f.retryable = r.retryable;
-            f.category = r.error_category;
-            if (r.retryable && r.retry_after_ms > 0) f.retry_after_ms = r.retry_after_ms;
-            f.message = r.error_code;
-            f.structured_data = std::move(r.structured_data);  // GEN-Agent #5 (e.g. index_state)
-            meta.namespaces_failed.push_back(std::move(f));
+            meta.namespaces_failed.push_back(ToNamespaceFailure(r));
         }
     }
 
