@@ -40,7 +40,9 @@ public:
     bool AllowRequest();
 
     /// Record a successful rerank: half_open → closed (resets failures); closed
-    /// resets the consecutive-failure counter.
+    /// resets the consecutive-failure counter. Ignored while open: a request
+    /// admitted before the trip may still finish, and only a success after the
+    /// cooldown may close the breaker.
     void RecordSuccess();
 
     /// Record a failed rerank: in closed, increments the counter and trips to

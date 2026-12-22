@@ -61,6 +61,35 @@ TEST(CircuitBreakerTest, OpenTransitionsToHalfOpenAfterCooldown) {
     EXPECT_EQ(cb.State(), CircuitBreakerState::kHalfOpen);
 }
 
+// A request admitted before the trip can still succeed after it. That late success
+// must not end the cooldown.
+TEST(CircuitBreakerTest, LateSuccessWhileOpenKeepsCooldown) {
+    FakeClock clk;
+    clk.now_ms = 1'000;
+    CircuitBreaker cb(3, /*cooldown_sec=*/30, clk.fn());
+    int transitions = 0;
+    cb.OnStateChange([&](CircuitBreakerState) { ++transitions; });
+    for (int i = 0; i < 3; ++i) cb.RecordFailure();
+    ASSERT_EQ(cb.State(), CircuitBreakerState::kOpen);
+    ASSERT_EQ(transitions, 1);
+
+    clk.Advance(300);
+    cb.RecordSuccess();
+    EXPECT_EQ(cb.State(), CircuitBreakerState::kOpen);
+    EXPECT_FALSE(cb.AllowRequest());
+    EXPECT_EQ(cb.OpenSinceMs(), 1'000);  // cooldown still counts from the trip
+    EXPECT_EQ(transitions, 1);
+
+    // The normal recovery path still works: cooldown, probe, success, closed.
+    clk.Advance(29'700);
+    EXPECT_TRUE(cb.AllowRequest());
+    ASSERT_EQ(cb.State(), CircuitBreakerState::kHalfOpen);
+    cb.RecordSuccess();
+    EXPECT_EQ(cb.State(), CircuitBreakerState::kClosed);
+    EXPECT_EQ(cb.failure_count(), 0);
+    EXPECT_EQ(transitions, 3);
+}
+
 TEST(CircuitBreakerTest, HalfOpenSuccessClosesBreaker) {
     FakeClock clk;
     CircuitBreaker cb(3, 30, clk.fn());

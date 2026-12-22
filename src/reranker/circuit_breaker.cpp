@@ -42,13 +42,20 @@ bool CircuitBreaker::AllowRequest() {
 }
 
 void CircuitBreaker::RecordSuccess() {
-    // A success closes the breaker (from half_open probe) and clears failures.
-    CircuitBreakerState prev =
-        state_.exchange(CircuitBreakerState::kClosed, std::memory_order_acq_rel);
+    // While open, a success comes from a request admitted before the trip. It says
+    // nothing about recovery, so it must not cut the cooldown short.
+    CircuitBreakerState s = state_.load(std::memory_order_acquire);
+    if (s == CircuitBreakerState::kOpen) return;
+
     failure_count_.store(0, std::memory_order_relaxed);
-    open_since_ms_.store(-1, std::memory_order_relaxed);
-    if (prev != CircuitBreakerState::kClosed && on_change_) {
-        on_change_(CircuitBreakerState::kClosed);
+    if (s != CircuitBreakerState::kHalfOpen) return;
+
+    // CAS: a concurrent failure may have re-opened the breaker since the load.
+    // open_since_ms_ is left as is: OpenSinceMs() reports -1 while closed, and
+    // clearing it here could erase the timestamp of a concurrent new trip.
+    if (state_.compare_exchange_strong(s, CircuitBreakerState::kClosed,
+                                       std::memory_order_acq_rel)) {
+        if (on_change_) on_change_(CircuitBreakerState::kClosed);
     }
 }
 
