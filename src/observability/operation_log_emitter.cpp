@@ -68,8 +68,8 @@ OperationLogEntry MakeEngineEntry(EmitSite site,
     if (octx.session_id.has_value() && !octx.session_id->empty()) {
         e.session_id = octx.session_id;
     }
-    // user_id: from the authenticated principal the entry point installed; §9.2
-    // default "anonymous" when the context carries none (dev / no-auth path).
+    // Use the request principal when available. Work without a request context
+    // falls back to "anonymous".
     e.user_id = (octx.user_id.has_value() && !octx.user_id->empty())
                     ? *octx.user_id
                     : "anonymous";

@@ -662,7 +662,7 @@ void CortrixHttpServer::EmitNsLog(const std::string& action, const std::string& 
     if (!op_logger_) return;  // observability strictly additive (C4)
     // §9.1 NamespaceManager → resource_type "namespace"; resource_id = the NS name
     // (the namespace_id in this single-SoT model). user_id / trace_id / session_id
-    // come from the thread-local ObservabilityContext (request thread, WithAuth).
+    // come from the ObservabilityContext installed by WithAuth or WithDefaultUser.
     auto entry = observability::MakeEngineEntry(observability::EmitSite::kNamespaceManager, action,
                                                 /*namespace_id=*/name,
                                                 /*resource_id=*/name, action + ": " + name);
@@ -743,7 +743,7 @@ void CortrixHttpServer::RegisterSystemRoutes() {
     if (config_.auth.enabled) {
         svr_.Get("/api/v1/system/namespaces/:ns/stats", WithAuth(auth_, kPermRead, write_ns_stats));
     } else {
-        svr_.Get("/api/v1/system/namespaces/:ns/stats", NoAuth(write_ns_stats));
+        svr_.Get("/api/v1/system/namespaces/:ns/stats", WithDefaultUser(write_ns_stats));
     }
 
     // GET /api/v1/system/features
@@ -973,8 +973,9 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                      }));
     } else {
         svr_.Post(
-            "/api/v1/namespaces", NoAuth([this](const httplib::Request& req, httplib::Response& res,
-                                                const RequestContext& rctx) {
+            "/api/v1/namespaces",
+            WithDefaultUser([this](const httplib::Request& req, httplib::Response& res,
+                                   const RequestContext& rctx) {
                 nlohmann::json body;
                 try {
                     body = nlohmann::json::parse(req.body);
@@ -1061,8 +1062,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                           }));
     } else {
         svr_.Get("/api/v1/namespaces",
-                 NoAuth([this](const httplib::Request&, httplib::Response& res,
-                               const RequestContext& rctx) {
+                 WithDefaultUser([this](const httplib::Request&, httplib::Response& res,
+                                        const RequestContext& rctx) {
                      nlohmann::json resp = BuildNamespaceListJson({}, /*filter=*/false);
                      WriteJsonResponse(res, 200, resp, rctx.request_id);
                  }));
@@ -1087,8 +1088,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                           }));
     } else {
         svr_.Get("/api/v1/namespaces/:name",
-                 NoAuth([this](const httplib::Request& req, httplib::Response& res,
-                               const RequestContext& rctx) {
+                 WithDefaultUser([this](const httplib::Request& req, httplib::Response& res,
+                                        const RequestContext& rctx) {
                      std::string name = req.path_params.at("name");
 
                      nlohmann::json resp;
@@ -1122,8 +1123,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                              }));
     } else {
         svr_.Delete("/api/v1/namespaces/:name",
-                    NoAuth([this](const httplib::Request& req, httplib::Response& res,
-                                  const RequestContext& rctx) {
+                    WithDefaultUser([this](const httplib::Request& req, httplib::Response& res,
+                                           const RequestContext& rctx) {
                         std::string name = req.path_params.at("name");
 
                         Status s = DeleteNamespaceUnified(name);

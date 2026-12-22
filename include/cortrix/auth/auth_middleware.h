@@ -28,7 +28,10 @@ httplib::Server::Handler WithAuth(
     std::string denied_hint
 );
 
-/// No-auth handler wrapper (for /health etc.)
+/// Run a route as the CE single user when auth is disabled.
+httplib::Server::Handler WithDefaultUser(HttpHandler handler);
+
+/// Wrap public routes such as /health. Do not use for routes that act on behalf of the caller.
 httplib::Server::Handler NoAuth(HttpHandler handler);
 
 }  // namespace cortrix
