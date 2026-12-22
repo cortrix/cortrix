@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -88,6 +89,13 @@ public:
     }
     bool has_thread_pool() const { return thread_pool_ != nullptr; }
 
+    /// How many passages one ScoreBatch keeps in flight when `active_batches` calls
+    /// share `workers` workers. A lone query gets two per worker (one running, one
+    /// queued, so no worker idles between tasks); concurrent queries split that; once
+    /// there are as many queries as workers each gets one, so a query with short
+    /// passages does not wait behind another query's long ones.
+    static size_t InFlightLimit(int workers, int active_batches);
+
 protected:
     /// Single-pair inference invoked by ScoreBatch's per-task body. The real ONNX
     /// path (later Wave) runs Score() here and MAY throw (Ort::Exception / OOM);
@@ -107,6 +115,7 @@ private:
     std::shared_ptr<HfTokenizer> tokenizer_;     // shared via TokenizerRegistry
     std::unique_ptr<RerankerThreadPool<RerankTaskResult>> thread_pool_;  // S2.1 (built in Init)
     std::unique_ptr<CircuitBreaker> circuit_breaker_;     // S2.4 (built in Init)
+    std::atomic<int> active_batches_{0};  // ScoreBatch calls using the pool right now
     bool stub_mode_ = true;
     std::string active_ep_ = "stub";
     bool ready_ = false;

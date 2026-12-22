@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <utility>
 
@@ -386,6 +387,11 @@ float OnnxReranker::Score(const char* query, const char* passage) {
     return StubScore(query, passage);
 }
 
+size_t OnnxReranker::InFlightLimit(int workers, int active_batches) {
+    if (active_batches >= workers) return 1;
+    return static_cast<size_t>(2 * workers / std::max(1, active_batches));
+}
+
 std::vector<float> OnnxReranker::ScoreBatch(const char* query,
                                             const std::vector<const char*>& passages) {
     const std::string q = query ? query : "";
@@ -417,10 +423,57 @@ std::vector<float> OnnxReranker::ScoreBatch(const char* query,
 
     std::vector<float> scores(n, 0.0f);
 
-    // §4.2 inner loop: per passage apply the §3.3 three-segment policy, then run
-    // the guarded inference task on the pool. A NORMAL/TRUNCATED passage is a real
+    // Accounting for one finished task, always called in passage order:
+    // the breaker counts CONSECUTIVE failures, so the order the workers happen to
+    // finish in must not matter. A failure advances the trip counter, a success
+    // resets it / closes a half-open probe.
+    auto settle = [&](size_t i, const RerankTaskResult& r, bool completed) {
+        bool failed = false;
+        if (!completed) {
+            // Per-task timeout → score=0 + timeout metric. The abandoned task's
+            // result stays inside its dropped future.
+            RerankerMetrics::Instance().RecordFailedTask(
+                RerankerMetrics::FailedTaskReason::kTimeout);
+            failed = true;
+        } else {
+            scores[i] = r.score;
+            if (r.failed) {
+                RerankerMetrics::Instance().RecordFailedTask(r.reason);
+                failed = true;
+            }
+        }
+        if (circuit_breaker_) {
+            if (failed) {
+                circuit_breaker_->RecordFailure();
+            } else {
+                circuit_breaker_->RecordSuccess();
+            }
+        }
+    };
+
+    // Passages are scored in parallel on the pool, one pair per inference. The number
+    // in flight follows how many queries share the pool (see InFlightLimit).
+    struct InFlight {
+        size_t index;
+        RerankerThreadPool<RerankTaskResult>::TrackedTask task;
+    };
+    std::deque<InFlight> in_flight;
+    struct ActiveBatch {
+        std::atomic<int>& count;
+        explicit ActiveBatch(std::atomic<int>& c) : count(c) { count.fetch_add(1); }
+        ~ActiveBatch() { count.fetch_sub(1); }
+    } active_batch{active_batches_};
+    auto settle_oldest = [&] {
+        InFlight oldest = std::move(in_flight.front());
+        in_flight.pop_front();
+        std::pair<RerankTaskResult, bool> r = thread_pool_->Await(std::move(oldest.task));
+        settle(oldest.index, r.first, r.second);
+    };
+
+    // Per passage: apply the three-segment length policy, then run the guarded
+    // inference task on the pool. A NORMAL/TRUNCATED passage is a real
     // inference (counts toward the breaker); an EXTREMELY_LONG passage is forced
-    // to 0 as a data-quality fallback (does NOT count as a task failure, §5.1).
+    // to 0 as a data-quality fallback (does NOT count as a task failure).
     for (size_t i = 0; i < n; ++i) {
         const std::string passage = passages[i] ? passages[i] : "";
         PreprocessedPassage pre =
@@ -430,21 +483,12 @@ std::vector<float> OnnxReranker::ScoreBatch(const char* query,
             continue;
         }
 
-        // Guarded task: never throws out of the worker. On an ONNX exception /
-        // OOM it returns failed=true + reason + score=0 (S3.4). The outcome is
-        // returned BY VALUE (RerankTaskResult) — never written back through a
-        // captured reference. This is the R02-C2 fix: a task that times out keeps
-        // running on its worker, so writing into the per-iteration stack locals
-        // (the old `&task_failed` / `&reason` capture) was a use-after-free once
-        // the iteration's stack slot was destroyed / reused, plus a data race
-        // across the 4 workers. Returning by value confines the outcome to this
-        // task's own future, which the caller discards on timeout.
-        // Capture BOTH query and passage BY VALUE. A timed-out task keeps running
-        // on its worker after ScoreBatch returns and `q` (a ScoreBatch stack local)
-        // is destroyed, so a `&q` capture would be a use-after-free on the abandoned
-        // task — the read-side companion to the R02-C2 by-value fix above.
-        const std::string passage_text = pre.text;
-        auto task = [this, q, passage_text]() -> RerankTaskResult {
+        // Guarded task: never throws out of the worker. On an ONNX exception / OOM it
+        // returns failed=true + reason + score=0. Everything it needs is
+        // captured BY VALUE and its outcome is returned by value: a timed-out task
+        // keeps running on its worker after ScoreBatch has returned, so touching this
+        // frame from the task would be a use-after-free.
+        auto task = [this, q, passage_text = std::move(pre.text)]() -> RerankTaskResult {
             try {
                 return {this->ScoreForTask(q.c_str(), passage_text.c_str()),
                         false, {}};
@@ -453,52 +497,22 @@ std::vector<float> OnnxReranker::ScoreBatch(const char* query,
             } catch (...) {
                 // ONNX exception / any internal error → score=0 (candidate ranked
                 // last). The rich identity is observed via the metric, not thrown
-                // to the query user (§5.1).
+                // to the query user.
                 return {0.0f, true, RerankerMetrics::FailedTaskReason::kOnnxException};
             }
         };
 
-        bool failed = false;
-        if (thread_pool_) {
-            // Refresh the gauge with the live depth around each submit (D35-MET-04).
-            RerankerMetrics::Instance().SetQueueDepth(thread_pool_->QueueDepth());
-            std::pair<RerankTaskResult, bool> r = thread_pool_->SubmitWaitFor(task);
-            if (!r.second) {
-                // §1.2 / §5.1: per-task timeout → score=0 + timeout metric +
-                // counts toward the breaker. The abandoned task's RerankTaskResult
-                // (whatever it eventually returns) stays inside the dropped future.
-                scores[i] = 0.0f;
-                RerankerMetrics::Instance().RecordFailedTask(
-                    RerankerMetrics::FailedTaskReason::kTimeout);
-                failed = true;
-            } else {
-                scores[i] = r.first.score;
-                if (r.first.failed) {
-                    RerankerMetrics::Instance().RecordFailedTask(r.first.reason);
-                    failed = true;
-                }
-            }
-        } else {
-            // No pool (defensive): run inline with the same guard.
-            RerankTaskResult r = task();
-            scores[i] = r.score;
-            if (r.failed) {
-                RerankerMetrics::Instance().RecordFailedTask(r.reason);
-                failed = true;
-            }
+        if (!thread_pool_) {
+            settle(i, task(), true);  // no pool (defensive): run inline, same guard
+            continue;
         }
-
-        // §1.3 / §3.4 breaker accounting, in passage order (models "consecutive
-        // task failures"): a failure advances the trip counter, a success resets
-        // it / closes a half-open probe.
-        if (circuit_breaker_) {
-            if (failed) {
-                circuit_breaker_->RecordFailure();
-            } else {
-                circuit_breaker_->RecordSuccess();
-            }
-        }
+        const size_t limit = InFlightLimit(thread_pool_->num_workers(), active_batches_.load());
+        while (in_flight.size() >= limit) settle_oldest();
+        in_flight.push_back({i, thread_pool_->SubmitTracked(std::move(task))});
+        // Refresh the gauge with the live depth around each submit.
+        RerankerMetrics::Instance().SetQueueDepth(thread_pool_->QueueDepth());
     }
+    while (!in_flight.empty()) settle_oldest();
     return scores;
 }
 

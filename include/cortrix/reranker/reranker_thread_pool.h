@@ -4,8 +4,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -101,6 +103,53 @@ public:
         return {R{}, false};
     }
 
+    /// A submitted task plus the moment a worker picked it up, for callers that keep
+    /// several tasks in flight. Obtain it from SubmitTracked(), settle it with Await().
+    struct TrackedTask {
+        std::future<R> future;
+        std::shared_ptr<std::atomic<std::int64_t>> started_ns;  ///< 0 = still queued
+    };
+
+    /// Submit() that also records when the task starts running. BLOCKS while the
+    /// queue is full, like Submit().
+    TrackedTask SubmitTracked(std::function<R()> task) {
+        auto started_ns = std::make_shared<std::atomic<std::int64_t>>(0);
+        std::future<R> fut = Submit([started_ns, task = std::move(task)]() -> R {
+            started_ns->store(NowNs(), std::memory_order_release);
+            return task();
+        });
+        return {std::move(fut), std::move(started_ns)};
+    }
+
+    /// Wait for a tracked task. task_timeout_ms bounds the time the task RUNS, not
+    /// the time it spends queued behind other tasks: with several tasks in flight, a
+    /// budget that included the queue would fail healthy tasks whenever the pool is
+    /// busy. A queued task is given up only when the pool completes nothing at all
+    /// for task_timeout_ms (every worker is stuck). Returns {value, true}, or
+    /// {R{}, false} with the future abandoned as in SubmitWaitFor().
+    std::pair<R, bool> Await(TrackedTask task) {
+        using Clock = std::chrono::steady_clock;
+        const auto budget = std::chrono::milliseconds(task_timeout_ms_);
+        std::uint64_t seen = completed_.load(std::memory_order_acquire);
+        auto stall_deadline = Clock::now() + budget;
+        for (;;) {
+            const std::int64_t started = task.started_ns->load(std::memory_order_acquire);
+            const auto deadline =
+                started != 0 ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+                                   std::chrono::nanoseconds(started))) + budget
+                             : stall_deadline;
+            if (task.future.wait_until(deadline) == std::future_status::ready) {
+                return {task.future.get(), true};
+            }
+            if (started != 0) return {R{}, false};
+            if (task.started_ns->load(std::memory_order_acquire) != 0) continue;
+            const std::uint64_t done = completed_.load(std::memory_order_acquire);
+            if (done == seen) return {R{}, false};
+            seen = done;
+            stall_deadline = Clock::now() + budget;
+        }
+    }
+
     int num_workers() const { return static_cast<int>(workers_.size()); }
     int task_timeout_ms() const { return task_timeout_ms_; }
     std::size_t queue_capacity() const { return queue_capacity_; }
@@ -128,6 +177,12 @@ public:
     }
 
 private:
+    static std::int64_t NowNs() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
     void WorkerLoop() {
         for (;;) {
             std::packaged_task<R()> task;
@@ -142,11 +197,13 @@ private:
             // because Submit re-checks capacity under the lock).
             not_full_.notify_one();
             task();  // runs the packaged_task, fulfilling its future
+            completed_.fetch_add(1, std::memory_order_release);
         }
     }
 
     const std::size_t queue_capacity_;
     int task_timeout_ms_;
+    std::atomic<std::uint64_t> completed_{0};  // tasks finished; Await() reads it for progress
 
     mutable std::mutex mu_;
     std::condition_variable not_full_;
