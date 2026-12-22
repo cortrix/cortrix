@@ -29,7 +29,6 @@ route table in src/server, not just api/paths/*.yaml):
 
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 from .. import lookup
@@ -340,15 +339,7 @@ def register(mcp) -> None:
         New/modified files fan out to all namespaces subscribed to the directory.
         """
         ns = namespace or CORTRIX_NAMESPACE
-        if not os.path.isdir(data_dir):
-            # Local pre-check mirrors MVP; reported as a schema-validation failure.
-            from ..errors import tool_error
-
-            raise tool_error(
-                "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL",
-                message=f"Directory not found: {data_dir}",
-                structured_data={"field": "data_dir", "value": data_dir},
-            )
+        # Watch paths belong to the backend filesystem, which may be remote or in Docker.
         body = {"path": data_dir, "target_namespaces": [ns], "recursive": recursive}
         return request("POST", "/watch", json_body=body, timeout=10.0)
 

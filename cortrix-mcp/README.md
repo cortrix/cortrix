@@ -253,6 +253,12 @@ additive), so clients can decide which calls need confirmation.
 `cortrix_log_interaction` · `cortrix_list_interactions` · `cortrix_document_status` ·
 `cortrix_add_watcher` · `cortrix_list_watchers`
 
+`cortrix_add_watcher.data_dir` is an absolute directory path on the Cortrix
+**server**, not on the machine running the MCP client or `cortrix-mcp`.
+For a server in Docker, use the path inside the container (for example,
+`/data/documents` for a directory mounted there). The server validates the
+path; if it does not exist there, its not-found error is returned to the caller.
+
 ### Lookup (1)
 
 `cortrix_find_documents`: find indexed documents by path, many at once (exact `filename`
