@@ -142,7 +142,7 @@ See [Agent access](https://cortrix.ai/docs/integrations/overview/) for selection
 
 ## Core Concepts
 
-- **Namespace**: a logical collection boundary for documents, blocks, memory, and queries.
+- **Namespace**: a logical collection for documents, blocks, memory, and queries. It does not provide an isolation boundary between users or tenants. See [Auth and security boundaries](docs/compatibility.md#auth-and-security-boundaries).
 - **Document**: uploaded source material that can be parsed and indexed.
 - **Block**: a searchable unit derived from a document or memory record.
 - **Query**: a retrieval request over one or more namespaces.

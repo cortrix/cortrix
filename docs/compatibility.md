@@ -49,6 +49,28 @@ API key permissions are `Off by default`: the server checks them only with `auth
 
 This server authenticates with API keys and does not serve email and password login. With `auth.enabled: false`, as set in `config.yaml.example` and `deploy/cortrix.yaml` (the built-in default without a config file is `true`; it is accepted only on a loopback `server.host` or an explicit container-internal bind published only to loopback), requests need no key. With auth enabled, the first key comes from an `auth.api_keys` entry in the config (see `config.yaml.example`; `permissions: 7` includes ADMIN), or from the one-time setup URL the server prints on first start. That URL is valid for 60 seconds, works once, and accepts loopback clients only by default; opening it shows an admin API key. Create further keys with `POST /api/v1/auth/api-keys` using the admin key from the setup URL. Requests without an admin key are rejected. Every key created this way has full permissions, ADMIN included; the request takes no permission parameter. A read-only (`permissions: 1`) or read-write (`permissions: 3`) key can only be configured as an `auth.api_keys` entry.
 
+### Namespaces, API keys, and isolation today
+
+A namespace is a logical collection for documents, blocks, memory, and queries. It does not provide an isolation boundary between users or tenants.
+
+With `auth.enabled: true`, an authenticated endpoint returns HTTP 401 if the API key is missing, invalid, or expired. For a valid key, the server checks the READ, WRITE, or ADMIN permission the endpoint requires. See [Namespace not found vs. not authorized](#namespace-not-found-vs-not-authorized) for how `POST /api/v1/query` and the single-namespace routes listed there handle namespaces the key cannot read.
+
+With auth off, every request runs as the same caller, `default`, with admin permissions in `default_tenant`. The namespace authorization rule does not apply, and a cross-namespace query reports namespaces it could not query in `meta.namespaces_failed`.
+
+Tenants, members, namespace ACLs, and tenant isolation are `In development`. Until they are supported, do not rely on namespaces or API keys on a shared server to separate parties that do not trust each other. Run a separate Cortrix instance for each party, with its own data directory and credentials.
+
+### Query scope and memory search scope
+
+| Scope | `POST /api/v1/query` | `POST /api/v1/memory/search` |
+|---|---|---|
+| Namespaces | Requires a non-empty `namespaces` array of non-empty strings. The singular `namespace` field is rejected. | Requires one non-empty `namespace` string and a non-empty `query` string. |
+| Wildcard | `["*"]` is the only wildcard form. It expands to every loaded namespace the key can read, or every loaded namespace with auth off. | No wildcard. |
+| User | Document results are not filtered by user. | Results are filtered to one `user_id`. |
+
+The OpenAPI spec lists `user_id` as required for memory search. The server currently accepts requests that omit it and uses the calling identity (`default` with auth off). Clients should send `user_id` explicitly. A key without ADMIN permission that names another user receives an empty result. A key with ADMIN permission can name another user.
+
+See the **Explicit memory write, list, edit, and delete** row in the [Current Status Matrix](#current-status-matrix) for what each endpoint returns.
+
 ### Namespace not found vs. not authorized
 
 With API-key authentication enabled, a request naming a namespace the key cannot read, including a namespace that does not exist, returns HTTP 403 with `error.code` set to `CX_ERR_NS_UNAUTHORIZED` and `error.category` set to `auth`. This is intentional: the response does not reveal which namespaces exist.
