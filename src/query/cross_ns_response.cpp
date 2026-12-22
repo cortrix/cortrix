@@ -38,8 +38,21 @@ nlohmann::json ResultItemToJson(const retrieval::ResultItem& it) {
     return j;
 }
 
-// One meta.namespaces_failed[] entry (§2.5 + GEN-Agent 4 fields).
-nlohmann::json FailureToJson(const NamespaceFailure& f) {
+}  // namespace
+
+NamespaceFailure ToNamespaceFailure(const retrieval::NamespaceQueryResult& result) {
+    NamespaceFailure f;
+    f.namespace_id = result.namespace_id;
+    f.error_code = result.error_code;
+    f.retryable = result.retryable;
+    f.category = result.error_category;
+    if (result.retryable && result.retry_after_ms > 0) f.retry_after_ms = result.retry_after_ms;
+    f.message = result.error_code;
+    f.structured_data = result.structured_data;  // GEN-Agent #5 (e.g. index_state)
+    return f;
+}
+
+nlohmann::json NamespaceFailureToJson(const NamespaceFailure& f) {
     nlohmann::json j;
     j["namespace"] = f.namespace_id;
     j["error_code"] = f.error_code;
@@ -62,6 +75,8 @@ nlohmann::json FailureToJson(const NamespaceFailure& f) {
     j["structured_data"] = std::move(sd);
     return j;
 }
+
+namespace {
 
 // One meta.deduplicated_chunks[] entry (§2.5 / §3.3 B-simplified).
 nlohmann::json DedupToJson(const DeduplicatedChunkInfo& d) {
@@ -184,7 +199,7 @@ nlohmann::json CrossNsMeta::ToJson() const {
     j["namespaces_succeeded"] = namespaces_succeeded;
 
     nlohmann::json failed = nlohmann::json::array();
-    for (const auto& f : namespaces_failed) failed.push_back(FailureToJson(f));
+    for (const auto& f : namespaces_failed) failed.push_back(NamespaceFailureToJson(f));
     j["namespaces_failed"] = std::move(failed);
 
     j["coverage_ratio"] = coverage_ratio;

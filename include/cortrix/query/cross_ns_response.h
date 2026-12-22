@@ -110,6 +110,12 @@ struct CrossNsMeta {
     nlohmann::json ToJson() const;
 };
 
+/// The meta.namespaces_failed[] entry for a namespace whose result carries an error code.
+NamespaceFailure ToNamespaceFailure(const retrieval::NamespaceQueryResult& result);
+
+/// Serialize one meta.namespaces_failed[] entry (§2.5 + GEN-Agent 4 fields).
+nlohmann::json NamespaceFailureToJson(const NamespaceFailure& f);
+
 /// Serialize explain.document_coverage[]. Lives next to the response types because
 /// the route (not the response body) is what attaches it: it is a B-class diagnostic
 /// under AGENT_FRIENDLY principle 2, so it belongs under `explain`, while `meta` stays

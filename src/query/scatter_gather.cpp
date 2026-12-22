@@ -234,15 +234,7 @@ CrossNsResponse ScatterGather::GatherAndRerank(std::vector<NamespaceQueryResult>
                 items.push_back(retrieval::ToResultItem(rc, r.namespace_id, hash));
             }
         } else {
-            NamespaceFailure f;
-            f.namespace_id = r.namespace_id;
-            f.error_code = r.error_code;
-            f.retryable = r.retryable;
-            f.category = r.error_category;
-            if (r.retryable && r.retry_after_ms > 0) f.retry_after_ms = r.retry_after_ms;
-            f.message = r.error_code;
-            f.structured_data = std::move(r.structured_data);  // GEN-Agent #5 (e.g. index_state)
-            meta.namespaces_failed.push_back(std::move(f));
+            meta.namespaces_failed.push_back(ToNamespaceFailure(r));
         }
     }
 

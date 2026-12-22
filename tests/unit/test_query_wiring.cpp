@@ -834,6 +834,7 @@ TEST_F(QueryWiringHttpCoverage, RequestMatrixExercisesProductionClosure) {
     ASSERT_EQ(chat_json["results"].size(), 2u);
     EXPECT_EQ(chat_json["meta"]["via_path"], "chat_memory_only");
     EXPECT_EQ(chat_json["results"][0]["content"], "query wiring fact 3");
+    EXPECT_EQ(chat_json["meta"]["namespaces_failed"].size(), 1u) << chat_response->body;
 
     json rich = BaseBody();
     rich["query"] = "compare semantic memory and agent context in detail";
@@ -1509,6 +1510,15 @@ public:
                  "A fact in another tenant's namespace.");
     }
 
+    // The namespace stays loaded, but reading its user facts fails.
+    void BreakFactStore(const char* ns) {
+        harness_->WithStore(ns, [](cortrix::CortrixStore& store) {
+            ASSERT_EQ(sqlite3_exec(store.db_handle(), "ALTER TABLE blocks RENAME TO blocks_gone",
+                                   nullptr, nullptr, nullptr),
+                      SQLITE_OK);
+        });
+    }
+
 private:
     void SeedFact(const char* ns, const char* id, const char* user, const char* content) {
         harness_->WithStore(ns, [&](cortrix::CortrixStore& store) {
@@ -1706,19 +1716,38 @@ void ExpectChatCallerFact(const httplib::Result& res) {
     ASSERT_EQ(res->status, 200) << res->body;
     const json j = json::parse(res->body);
     EXPECT_EQ(j["meta"]["via_path"], "chat_memory_only");
-    EXPECT_EQ(j["meta"]["namespaces_failed"], json::array());
     EXPECT_EQ(j["meta"]["namespaces_succeeded"],
               json::array({MissingNamespaceRoute::kLoaded}));
     ASSERT_EQ(j["results"].size(), 1u) << res->body;
     EXPECT_EQ(j["results"][0]["content"], MissingNamespaceRoute::kCallerFact);
 }
 
-TEST(QueryWiringMissingNamespaceTest, ChatAuthEnabledReturnsCallerFactsAndSkipsUnloadedNamespace) {
+// A chat query and a retrieval query over the same names list the same failed rows.
+void ExpectChatFailedRowsMatchRetrieval(MissingNamespaceRoute& route,
+                                        const std::vector<std::string>& names,
+                                        const httplib::Result& chat) {
+    auto retrieval = route.Query(names);
+    ASSERT_TRUE(retrieval);
+    ASSERT_EQ(retrieval->status, 200) << retrieval->body;
+    EXPECT_EQ(json::parse(chat->body)["meta"]["namespaces_failed"],
+              json::parse(retrieval->body)["meta"]["namespaces_failed"]);
+}
+
+TEST(QueryWiringMissingNamespaceTest, ChatAuthEnabledReturnsCallerFactsAndListsUnloadedNamespace) {
     MissingNamespaceRoute route(/*auth_enabled=*/true);
     ASSERT_NO_FATAL_FAILURE(route.SeedChatFacts());
-    ExpectChatCallerFact(
-        route.Query({MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kUnloaded},
-                    "auto", "chat"));
+    const std::vector<std::string> names{MissingNamespaceRoute::kLoaded,
+                                         MissingNamespaceRoute::kUnloaded};
+    auto res = route.Query(names, "auto", "chat");
+    ASSERT_NO_FATAL_FAILURE(ExpectChatCallerFact(res));
+    const json j = json::parse(res->body);
+    EXPECT_FLOAT_EQ(j["meta"]["coverage_ratio"].get<float>(), 0.5f);
+    ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 1u) << res->body;
+    const json f = FailedEntry(j, MissingNamespaceRoute::kUnloaded);
+    ASSERT_TRUE(f.is_object()) << res->body;
+    EXPECT_EQ(f["error_code"], "CX_ERR_INDEX_CORRUPT");
+    EXPECT_EQ(f["structured_data"]["index_state"], "unavailable");
+    ExpectChatFailedRowsMatchRetrieval(route, names, res);
 }
 
 TEST(QueryWiringMissingNamespaceTest, ChatAuthEnabledWildcardQueriesOnlyReadableActiveNamespaces) {
@@ -1728,14 +1757,37 @@ TEST(QueryWiringMissingNamespaceTest, ChatAuthEnabledWildcardQueriesOnlyReadable
     ASSERT_NO_FATAL_FAILURE(ExpectChatCallerFact(res));
     const json j = json::parse(res->body);
     EXPECT_EQ(j["meta"]["namespaces_queried"], json::array({MissingNamespaceRoute::kLoaded}));
+    EXPECT_EQ(j["meta"]["namespaces_failed"], json::array());
 }
 
-TEST(QueryWiringMissingNamespaceTest, ChatAuthDisabledStillSkipsMissingNamespace) {
+TEST(QueryWiringMissingNamespaceTest, ChatAuthDisabledListsMissingNamespace) {
     MissingNamespaceRoute route(/*auth_enabled=*/false);
     ASSERT_NO_FATAL_FAILURE(route.SeedChatFacts());
-    ExpectChatCallerFact(
-        route.Query({MissingNamespaceRoute::kNeverCreated, MissingNamespaceRoute::kLoaded},
-                    "auto", "chat"));
+    const std::vector<std::string> names{MissingNamespaceRoute::kNeverCreated,
+                                         MissingNamespaceRoute::kLoaded};
+    auto res = route.Query(names, "auto", "chat");
+    ASSERT_NO_FATAL_FAILURE(ExpectChatCallerFact(res));
+    const json j = json::parse(res->body);
+    ASSERT_EQ(j["meta"]["namespaces_failed"].size(), 1u) << res->body;
+    const json f = FailedEntry(j, MissingNamespaceRoute::kNeverCreated);
+    ASSERT_TRUE(f.is_object()) << res->body;
+    EXPECT_EQ(f["error_code"], "CX_ERR_NS_NOT_FOUND");
+    ExpectChatFailedRowsMatchRetrieval(route, names, res);
+}
+
+TEST(QueryWiringMissingNamespaceTest, ChatListsANamespaceWhoseFactsCannotBeRead) {
+    MissingNamespaceRoute route(/*auth_enabled=*/false);
+    ASSERT_NO_FATAL_FAILURE(route.SeedChatFacts());
+    ASSERT_NO_FATAL_FAILURE(route.BreakFactStore(MissingNamespaceRoute::kOtherTenantNamespace));
+    auto res = route.Query(
+        {MissingNamespaceRoute::kLoaded, MissingNamespaceRoute::kOtherTenantNamespace}, "auto",
+        "chat");
+    ASSERT_NO_FATAL_FAILURE(ExpectChatCallerFact(res));
+    const json j = json::parse(res->body);
+    const json f = FailedEntry(j, MissingNamespaceRoute::kOtherTenantNamespace);
+    ASSERT_TRUE(f.is_object()) << res->body;
+    EXPECT_EQ(f["error_code"], "CX_ERR_INDEX_CORRUPT");
+    EXPECT_EQ(f["structured_data"]["index_state"], "query_failed");
 }
 
 TEST(QueryWiringMissingNamespaceTest, ChatAuthDisabledWildcardReturnsFacts) {
