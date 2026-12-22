@@ -398,8 +398,36 @@ TEST_F(HttpServerTest, NamespaceCreateDeleteEmitOperationLog) {
     EXPECT_EQ(op_logger->logged[0].resource_type, "namespace");
     EXPECT_EQ(op_logger->logged[0].resource_id, "audit-ns");
     EXPECT_EQ(op_logger->logged[0].namespace_id, "audit-ns");
+    EXPECT_EQ(op_logger->logged[0].user_id, "default");
     EXPECT_EQ(op_logger->logged[1].action, "ns_delete");
     EXPECT_EQ(op_logger->logged[1].resource_id, "audit-ns");
+    EXPECT_EQ(op_logger->logged[1].user_id, "default");
+}
+
+TEST_F(HttpServerTest, NamespaceOperationsCarryRequestIdentityWithoutAuth) {
+    auto op_logger = std::make_shared<CapturingNsOpLogger>();
+    server_->SetOperationLogger(op_logger.get());
+    StartServer();
+    httplib::Client cli("127.0.0.1", config_.server.port);
+
+    const httplib::Headers headers{{"X-Session-Id", "sess-ns-create"}};
+    auto created = cli.Post("/api/v1/namespaces", headers, R"({"name":"session-ns"})",
+                            "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201);
+
+    auto deleted = cli.Delete("/api/v1/namespaces/session-ns");
+    ASSERT_TRUE(deleted);
+    ASSERT_EQ(deleted->status, 204);
+
+    std::lock_guard<std::mutex> lk(op_logger->mu);
+    ASSERT_EQ(op_logger->logged.size(), 2u);
+    EXPECT_EQ(op_logger->logged[0].action, "ns_create");
+    EXPECT_EQ(op_logger->logged[0].user_id, "default");
+    EXPECT_EQ(op_logger->logged[0].session_id, "sess-ns-create");
+    EXPECT_EQ(op_logger->logged[1].action, "ns_delete");
+    EXPECT_EQ(op_logger->logged[1].user_id, "default");
+    EXPECT_FALSE(op_logger->logged[1].session_id.has_value());
 }
 
 TEST_F(HttpServerTest, NamespaceCreateFailureDoesNotEmitOperationLog) {

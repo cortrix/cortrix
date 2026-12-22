@@ -46,6 +46,16 @@ void InstallObservabilityContext(const httplib::Request& req, httplib::Response&
     }
 }
 
+void HandleWithDefaultUser(const httplib::Request& req, httplib::Response& res,
+                           RequestContext& rctx, const HttpHandler& handler) {
+    rctx.auth.tenant_id = "default_tenant";
+    rctx.auth.user_id = "default";
+    rctx.auth.permissions = kPermRead | kPermWrite | kPermAdmin;
+    InstallObservabilityContext(req, res, rctx.auth.user_id, rctx.auth.agent_id);
+    handler(req, res, rctx);
+    CompleteErrorEnvelope(res, rctx.request_id);
+}
+
 }  // namespace
 
 httplib::Server::Handler WithAuth(ApiKeyAuth& auth, int required_permission, HttpHandler handler) {
@@ -63,15 +73,7 @@ httplib::Server::Handler WithAuth(ApiKeyAuth& auth, int required_permission, Htt
 
             // Auth-disabled CE requests use one identity with full permissions.
             if (!auth.enabled()) {
-                rctx.auth.tenant_id = "default_tenant";
-                rctx.auth.user_id = "default";
-                rctx.auth.permissions = kPermRead | kPermWrite | kPermAdmin;
-                // [F13 S2] Dev/no-auth: still install the obs context from headers (no
-                // real authenticated user_id, so use the CE no-auth identity).
-                InstallObservabilityContext(req, res, /*user_id=*/rctx.auth.user_id,
-                                            /*agent_id=*/rctx.auth.agent_id);
-                handler(req, res, rctx);
-                CompleteErrorEnvelope(res, rctx.request_id);
+                HandleWithDefaultUser(req, res, rctx, handler);
                 return;
             }
 
@@ -123,6 +125,15 @@ httplib::Server::Handler WithAuth(ApiKeyAuth& auth, int required_permission, Htt
             // timestamp and one X-Request-Id header.
             CompleteErrorEnvelope(res, rctx.request_id);
         };
+}
+
+httplib::Server::Handler WithDefaultUser(HttpHandler handler) {
+    return [handler = std::move(handler)](const httplib::Request& req, httplib::Response& res) {
+        RequestContext rctx;
+        rctx.request_id = GenerateRequestId();
+        rctx.start_time = std::chrono::steady_clock::now();
+        HandleWithDefaultUser(req, res, rctx, handler);
+    };
 }
 
 httplib::Server::Handler NoAuth(HttpHandler handler) {

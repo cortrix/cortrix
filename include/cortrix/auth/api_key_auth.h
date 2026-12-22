@@ -27,7 +27,7 @@ struct ApiKeyConfig {
 
 class ApiKeyAuth {
 public:
-    /// Set whether auth is enabled (when false, WithAuth behaves like NoAuth)
+    /// When auth is disabled, WithAuth serves every request as default with full permissions.
     void set_enabled(bool enabled) { enabled_ = enabled; }
     bool enabled() const { return enabled_; }
 

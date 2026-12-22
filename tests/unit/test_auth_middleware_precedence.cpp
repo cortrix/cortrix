@@ -20,6 +20,7 @@
 #include "cortrix/auth/request_credential.h"
 #include "cortrix/middleware/rate_limiter.h"
 #include "cortrix/observability/observability_context.h"
+#include "cortrix/observability/operation_log_emitter.h"
 #include "cortrix/server/request_context.h"
 
 namespace cortrix {
@@ -208,6 +209,31 @@ TEST(AuthMiddlewarePrecedence, AuthDisabledPrincipalAndObservabilityUseDefault) 
     NoAuth(RecordingHandler(&cap))(req, res);
     ASSERT_TRUE(cap.called);
     EXPECT_EQ(cap.ctx.user_id, "anonymous");
+}
+
+TEST(AuthMiddlewarePrecedence, WithDefaultUserInstallsDefaultIdentity) {
+    observability::ObservabilityContext stale;
+    stale.user_id = "stale-user";
+    stale.session_id = "stale-session";
+    stale.SetThreadLocal();
+
+    bool called = false;
+    auto h = WithDefaultUser(
+        [&called](const httplib::Request&, httplib::Response&, const RequestContext& rctx) {
+            called = true;
+            EXPECT_EQ(rctx.auth.user_id, "default");
+            EXPECT_EQ(rctx.auth.permissions, kPermRead | kPermWrite | kPermAdmin);
+            const auto& context = observability::ObservabilityContext::ThreadLocal();
+            EXPECT_EQ(context.user_id, "default");
+            EXPECT_FALSE(context.session_id.has_value());
+            const auto entry = observability::MakeEngineEntry(
+                observability::EmitSite::kNamespaceManager, "ns_create", "x", "x", "ns_create: x");
+            EXPECT_EQ(entry.user_id, "default");
+        });
+    httplib::Request req;
+    httplib::Response res;
+    h(req, res);
+    EXPECT_TRUE(called);
 }
 
 // --- A permission shortfall → 403 FORBIDDEN, handler NOT invoked ---
