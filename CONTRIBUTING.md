@@ -13,6 +13,8 @@ Cortrix does not require a Contributor License Agreement. Contributions to Cortr
 - **Improve docs** — use the [Documentation form](https://github.com/cortrix/cortrix/issues/new?template=documentation.yml), or send a focused documentation PR.
 - **Send code** — see the workflow below.
 
+Once a pull request you wrote is merged, you are a Cortrix Contributor. [MAINTAINERS.md](MAINTAINERS.md#roles) describes the roles and who merges and releases.
+
 ---
 
 ## Contribution Certification
