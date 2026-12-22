@@ -1,4 +1,10 @@
+import asyncio
+
+import pytest
 from conftest import call_tool_result
+from cortrix_mcp.mcp_server import _validation_failure
+from cortrix_mcp.server import mcp
+from pydantic import ValidationError, create_model
 
 
 def _validation_data(result, mock_request):
@@ -63,17 +69,21 @@ def test_rejected_value_is_omitted_from_the_result(mock_request):
     assert rejected not in result.model_dump_json()
 
 
-def test_validation_errors_are_limited_to_ten(mock_request):
-    result = call_tool_result("cortrix_find_documents", paths=[5] * 13)
+def test_validation_errors_are_limited_to_ten():
+    # MCP SDK 2.4.0 and later stop at the first bad item of a list, so one bad list no longer
+    # yields many errors. Thirteen bad fields do, on every supported version.
+    model = create_model("Arguments", **{f"f{i}": (int, ...) for i in range(13)})
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate({f"f{i}": "x" for i in range(13)})
 
-    data = _validation_data(result, mock_request)
+    failure = asyncio.run(_validation_failure(mcp, "cortrix_find_documents", caught.value))
+
+    data = failure.data["structured_data"]
     errors = data["validation_errors"]
-    assert [error["field"] for error in errors] == [f"paths[{i}]" for i in range(10)]
+    assert [error["field"] for error in errors] == [f"f{i}" for i in range(10)]
     assert data["validation_errors_omitted"] == 3
     details = "; ".join(f"`{error['field']}`: {error['problem']}" for error in errors)
-    assert result.content[0].text.splitlines()[0] == (
-        f"Tool input schema validation failed: {details}; and 3 more"
-    )
+    assert failure.message == f"Tool input schema validation failed: {details}; and 3 more"
 
 
 def test_valid_arguments_reach_backend(mock_request):

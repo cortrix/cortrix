@@ -316,7 +316,7 @@ Tool, backend, auth, timeout, and validation failures return a model-visible
 and `structured_data`. `MCPError` is reserved for JSON-RPC and protocol
 failures handled by the MCP host.
 
-When a required argument is missing or has the wrong type, `structured_data.validation_errors` lists up to 10 failing field paths and describes each problem without including rejected values. If more fields or items fail, `structured_data.validation_errors_omitted` gives the remaining count.
+When a required argument is missing or has the wrong type, `structured_data.validation_errors` lists up to 10 failing field paths and describes each problem without including rejected values. If there are more errors, `structured_data.validation_errors_omitted` gives the remaining count. With MCP SDK 2.4.0 or later, only the first invalid item of a list is reported.
 
 The adapter defines 6 stable tool error codes:
 
