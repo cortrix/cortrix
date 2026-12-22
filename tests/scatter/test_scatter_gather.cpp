@@ -285,6 +285,38 @@ TEST(ScatterGatherTest, WildcardQueriesAllAuthorized) {
     EXPECT_EQ(resp.meta.namespaces_succeeded.size(), 2u);
 }
 
+TEST(ScatterGatherTest, ResolveNamespacesExpandsWildcardAndEnforcesAuthorizationAndCap) {
+    Harness h({"ns_a", "ns_b"});
+    EXPECT_CALL(h.executor, ExecuteForNamespace(_, _, _)).Times(0);
+    auto sg = h.Make();
+    const auto auth = Auth();
+
+    EXPECT_THAT(sg.ResolveNamespaces({"*"}, auth), ::testing::ElementsAre("ns_a", "ns_b"));
+    EXPECT_THAT(sg.ResolveNamespaces({"ns_b", "ns_a", "ns_b"}, auth),
+                ::testing::ElementsAre("ns_b", "ns_a"));
+
+    try {
+        sg.ResolveNamespaces({"ns_a", "ns_other"}, auth);
+        FAIL() << "expected CrossNsException";
+    } catch (const CrossNsException& e) {
+        EXPECT_EQ(e.code(), CrossNsErrorCode::kNsUnauthorized);
+        ASSERT_TRUE(e.GetError().structured_data.has_value());
+        EXPECT_EQ(e.GetError().structured_data->at("unauthorized_namespaces"),
+                  nlohmann::json::array({"ns_other"}));
+    }
+
+    sg.SetMaxNamespaces(1);
+    try {
+        sg.ResolveNamespaces({"*"}, auth);
+        FAIL() << "expected CrossNsException";
+    } catch (const CrossNsException& e) {
+        EXPECT_EQ(e.code(), CrossNsErrorCode::kTooManyNamespaces);
+        ASSERT_TRUE(e.GetError().structured_data.has_value());
+        EXPECT_EQ(e.GetError().structured_data->at("requested_count"), 2);
+        EXPECT_EQ(e.GetError().structured_data->at("max_namespaces"), 1);
+    }
+}
+
 // Over the hard cap → CX_ERR_TOO_MANY_NAMESPACES.
 TEST(ScatterGatherTest, OverHardCapThrows) {
     std::vector<std::string> many;

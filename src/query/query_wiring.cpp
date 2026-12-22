@@ -504,7 +504,7 @@ QueryRouterMetrics::Decision DecisionOf(const std::string& routing_path,
 
 // The F39 Chat-path response (§9.1 / F39-5 A): Chat skips ALL retrieval and returns
 // only MEM02 user_facts + meta.via_path = "chat_memory_only". User facts are
-// per-user but stored per-NS, so we acquire each requested NS facade and query its
+// per-user but stored per-NS, so we acquire each resolved NS facade and query its
 // store for the user's active facts (MEM02 QueryUserFacts — pure SQL, no vector
 // search), aggregate across NS, sort created_at DESC, and cap at top_k.
 json BuildChatResponse(cortrix::resource::INamespacePool& pool, const QueryContext& qctx,
@@ -1017,6 +1017,14 @@ void CrossNsQueryWiring::Register(httplib::Server& svr, ApiKeyAuth& auth) {
                 return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - exec_start).count());
             };
+            auto write_query_error = [&](const CrossNsException& e) {
+                const int http = GetCrossNsErrorInfo(e.code()).http_status;
+                const auto& error = e.GetError();
+                RecordQueryTrace(engine_instr, BuildQueryParamsSummary(qctx),
+                                 elapsed_ms(), /*is_success=*/false, "",
+                                 QueryTextSummary(qctx), error.code, error.message);
+                WriteAgentFriendlyError(res, http, error, ctx.request_id);
+            };
 
             // Chat path (§9.1 / F39-5 A): skip retrieval + F36/F37/F38 entirely,
             // return only MEM02 user_facts + meta.via_path. The deprecated-field
@@ -1029,15 +1037,20 @@ void CrossNsQueryWiring::Register(httplib::Server& svr, ApiKeyAuth& auth) {
             if (qctx.routing_path == "chat" && !body.contains("namespace")) {
                 QueryRequest chat_req;
                 if (CrossNsQueryHandler::ParseRequest(body, &chat_req).ok()) {
-                    json chat_body = BuildChatResponse(*pool, qctx, chat_req.namespaces);
-                    // [F13 §11] Trace the chat-path query (memory-only retrieval).
-                    RecordQueryTrace(engine_instr, BuildQueryParamsSummary(qctx),
-                                     elapsed_ms(), /*is_success=*/true,
-                                     "chat_memory_only", QueryTextSummary(qctx),
-                                     std::nullopt, "");
-                    res.status = 200;
-                    res.set_header("X-Request-Id", ctx.request_id);
-                    res.set_content(chat_body.dump(), "application/json");
+                    try {
+                        const auto namespaces =
+                            scatter->ResolveNamespaces(chat_req.namespaces, auth_ctx);
+                        json chat_body = BuildChatResponse(*pool, qctx, namespaces);
+                        RecordQueryTrace(engine_instr, BuildQueryParamsSummary(qctx),
+                                         elapsed_ms(), /*is_success=*/true,
+                                         "chat_memory_only", QueryTextSummary(qctx),
+                                         std::nullopt, "");
+                        res.status = 200;
+                        res.set_header("X-Request-Id", ctx.request_id);
+                        res.set_content(chat_body.dump(), "application/json");
+                    } catch (const CrossNsException& e) {
+                        write_query_error(e);
+                    }
                     return;
                 }
                 // else: fall through to Handle below for the bad-request body.
@@ -1210,13 +1223,7 @@ void CrossNsQueryWiring::Register(httplib::Server& svr, ApiKeyAuth& auth) {
                     res.set_content(out.dump(), "application/json");
                     return;
                 } catch (const CrossNsException& e) {
-                    const int http = GetCrossNsErrorInfo(e.code()).http_status;
-                    // [F13 §11] Trace the failed query (status=failed + error code).
-                    RecordQueryTrace(engine_instr, BuildQueryParamsSummary(qctx),
-                                     elapsed_ms(), /*is_success=*/false, "",
-                                     QueryTextSummary(qctx), e.GetError().code,
-                                     e.GetError().message);
-                    WriteAgentFriendlyError(res, http, e.GetError(), ctx.request_id);
+                    write_query_error(e);
                     return;
                 }
             }

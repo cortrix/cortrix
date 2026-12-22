@@ -63,17 +63,17 @@ QueryContext ScatterGather::MakeContext(const QueryRequest& request,
     return ctx;
 }
 
+std::vector<std::string> ScatterGather::ResolveNamespaces(
+    const std::vector<std::string>& requested, const AuthContext& auth) const {
+    const int effective_cap = EffectiveMaxNamespaces(max_namespaces_, auth);
+    return AuthorizeNamespaces(requested, auth, perm_, effective_cap);
+}
+
 CrossNsResponse ScatterGather::Execute(const QueryRequest& request,
                                        const AuthContext& auth,
                                        const QueryContext* qctx,
                                        const TraceContext* trace_ctx) {
-    // 1. Authorization (§4.2 5 steps). The effective per-query cap is min(global GUC
-    //    cap, AuthContext plan cap) — S4.3 P01-3 plan coordination (topic 1.5). Throws
-    //    CrossNsException on auth / too-many / unauthorized — the handler serializes
-    //    GetError() to the §2.6 body.
-    const int effective_cap = EffectiveMaxNamespaces(max_namespaces_, auth);
-    std::vector<std::string> authorized =
-        AuthorizeNamespaces(request.namespaces, auth, perm_, effective_cap);
+    std::vector<std::string> authorized = ResolveNamespaces(request.namespaces, auth);
 
     // Shared per-request context: caller-supplied (F37/F02) or built here.
     QueryContext built;
