@@ -290,6 +290,7 @@ Result<std::vector<AclEntry>> PermissionService::ListAcl(
 // ---------------------------------------------------------------------------
 
 bool PermissionService::CanRead(const AuthContext& ctx, const NsId& ns_id) {
+    if (!NsIsLive(ns_id).value_or(false)) return false;
     if (CheckOwnerTenant(ns_id, ctx.tenant_id)) return true;       // owner always reads
     if (GetAclRole(ns_id, ctx.tenant_id, ctx.user_id).has_value()) return true;  // any grant
     if (Visibility(ns_id) == "public") return true;               // public read
@@ -297,6 +298,7 @@ bool PermissionService::CanRead(const AuthContext& ctx, const NsId& ns_id) {
 }
 
 bool PermissionService::CanWrite(const AuthContext& ctx, const NsId& ns_id) {
+    if (!NsIsLive(ns_id).value_or(false)) return false;
     if (CheckOwnerTenant(ns_id, ctx.tenant_id)) return true;
     auto role = GetAclRole(ns_id, ctx.tenant_id, ctx.user_id);
     if (role && (*role == NsAclRole::EDITOR || *role == NsAclRole::ADMIN)) return true;

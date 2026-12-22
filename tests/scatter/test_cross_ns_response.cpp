@@ -108,11 +108,7 @@ TEST(CrossNsResponseTest, FailedNamespaceEntryIsAgentFriendly) {
     EXPECT_EQ(fj["message"], "ns_b timed out");
 }
 
-// R10 GAP-E4: every namespaces_failed[] entry must carry the structured_data its
-// code requires (GEN-Agent #5 / cross_ns_error.h RequiredStructuredDataKeys). The
-// serializer always injects "namespace"; the producer supplies code-specific keys
-// (kIndexCorrupt → index_state). Pre-fix the entry had no structured_data at all,
-// violating the response's own schema contract.
+// The serializer adds both namespace keys. The producer supplies index_state.
 TEST(CrossNsResponseTest, FailedEntryCarriesRequiredStructuredData) {
     CrossNsMeta meta;
     NamespaceFailure f;
@@ -126,6 +122,7 @@ TEST(CrossNsResponseTest, FailedEntryCarriesRequiredStructuredData) {
     auto j = meta.ToJson();
     const auto& sd = j["namespaces_failed"][0]["structured_data"];
     ASSERT_TRUE(sd.is_object());
+    EXPECT_EQ(sd.value("ns_id", ""), "ns_b");
     EXPECT_EQ(sd["namespace"], "ns_b");       // injected by serializer
     EXPECT_EQ(sd["index_state"], "unavailable");  // from producer
     // The serialized body satisfies the code's required-key contract.
@@ -150,8 +147,7 @@ TEST(CrossNsResponseTest, TimeoutFailureGetsNamespaceStructuredData) {
     EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsTimeout, sd));
 }
 
-// The executor leaves structured_data empty on a CX_ERR_NS_NOT_FOUND row; the
-// serializer adds "namespace", which is all the code requires.
+// The serializer adds both namespace keys even for a name that never existed.
 TEST(CrossNsResponseTest, NsNotFoundFailureGetsNamespaceStructuredData) {
     CrossNsMeta meta;
     NamespaceFailure f;
@@ -166,7 +162,7 @@ TEST(CrossNsResponseTest, NsNotFoundFailureGetsNamespaceStructuredData) {
     EXPECT_EQ(entry["error_code"], "CX_ERR_NS_NOT_FOUND");
     EXPECT_TRUE(entry["retry_after_ms"].is_null());
     const auto& sd = entry["structured_data"];
-    EXPECT_EQ(sd, (nlohmann::json{{"namespace", "nope"}}));
+    EXPECT_EQ(sd, (nlohmann::json{{"ns_id", "nope"}, {"namespace", "nope"}}));
     EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound, sd));
 }
 

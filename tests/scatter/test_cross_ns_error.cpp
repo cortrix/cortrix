@@ -158,9 +158,9 @@ TEST(CrossNsErrorTest, RequiredStructuredDataKeys) {
     EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsTimeout),
               (std::vector<std::string>{"namespace"}));
     EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kIndexCorrupt),
-              (std::vector<std::string>{"namespace", "index_state"}));
+              (std::vector<std::string>{"ns_id", "namespace", "index_state"}));
     EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsNotFound),
-              (std::vector<std::string>{"namespace"}));
+              (std::vector<std::string>{"ns_id", "namespace"}));
 }
 
 // HasRequiredStructuredData rejects a body missing a required key.

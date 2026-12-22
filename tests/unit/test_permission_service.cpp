@@ -126,6 +126,37 @@ TEST_F(PermissionServiceTest, CanWrite_ViewerCannot) {
     EXPECT_FALSE(svc_->CanWrite(Ctx("u", "t-other"), "ns1"));
 }
 
+TEST_F(PermissionServiceTest, SoftDeletedNamespacesDenyOwnerAclAndPublicAccess) {
+    const auto owner = Ctx("owner", "t-owner");
+    const auto guest = Ctx("guest", "t-other");
+    ASSERT_TRUE(svc_->GrantAcl("ns1", guest.tenant_id, "", NsAclRole::EDITOR, owner).ok());
+    ASSERT_TRUE(svc_->CanRead(owner, "ns1"));
+    ASSERT_TRUE(svc_->CanWrite(owner, "ns1"));
+    ASSERT_TRUE(svc_->CanRead(guest, "ns1"));
+    ASSERT_TRUE(svc_->CanWrite(guest, "ns1"));
+    ASSERT_TRUE(svc_->CanRead(guest, "ns-pub"));
+
+    catalog::DefaultINSRouter router(catalog_.db());
+    ASSERT_TRUE(router.DeleteNamespace("ns1").ok());
+    ASSERT_TRUE(router.DeleteNamespace("ns-pub").ok());
+
+    EXPECT_FALSE(svc_->CanRead(owner, "ns1"));
+    EXPECT_FALSE(svc_->CanWrite(owner, "ns1"));
+    EXPECT_FALSE(svc_->CanRead(guest, "ns1"));
+    EXPECT_FALSE(svc_->CanWrite(guest, "ns1"));
+    EXPECT_FALSE(svc_->CanRead(guest, "ns-pub"));
+    const auto owner_checks = svc_->BatchCheck(owner, {"ns1"});
+    ASSERT_EQ(owner_checks.size(), 1u);
+    EXPECT_FALSE(owner_checks[0].can_read);
+    EXPECT_FALSE(owner_checks[0].can_write);
+    const auto guest_checks = svc_->BatchCheck(guest, {"ns1", "ns-pub"});
+    ASSERT_EQ(guest_checks.size(), 2u);
+    for (const auto& check : guest_checks) {
+        EXPECT_FALSE(check.can_read) << check.ns_id;
+        EXPECT_FALSE(check.can_write) << check.ns_id;
+    }
+}
+
 // --- UT28/29/30: owner-only ops -- ACL admin grantee cannot ---
 TEST_F(PermissionServiceTest, CanDelete_OwnerOnly) {
     Exec("INSERT INTO ns_acl(ns_id, grantee_tenant_id, grantee_user_id, role, granted_at) "

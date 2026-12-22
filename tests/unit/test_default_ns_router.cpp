@@ -141,14 +141,16 @@ TEST_F(DefaultNSRouterTest, ListNamespacesTenantFilter) {
     EXPECT_EQ(r.value().results[0], "ns-t2");
 }
 
-TEST_F(DefaultNSRouterTest, DeleteThenGetReflectsSoftDelete) {
+TEST_F(DefaultNSRouterTest, GetSoftDeletedNamespaceIsNotFoundAfterCachedRead) {
     ASSERT_TRUE(router_->CreateNamespace(MakeNs("ns1")).ok());
+    const auto active = router_->GetNamespace("ns1");
+    ASSERT_TRUE(active.ok()) << active.status().message();
+    EXPECT_EQ(active.value().status, "active");
     ASSERT_TRUE(router_->DeleteNamespace("ns1").ok());
-    // soft-deleted row still readable, status flips to 'deleted' (cache was
-    // invalidated on delete so this reflects the DB, not a stale 'active').
-    auto got = router_->GetNamespace("ns1");
-    ASSERT_TRUE(got.ok());
-    EXPECT_EQ(got.value().status, "deleted");
+    const auto got = router_->GetNamespace("ns1");
+    ASSERT_FALSE(got.ok()) << got.value().status;
+    EXPECT_TRUE(HasCxCode(got.status(), "CX_ERR_NS_NOT_FOUND")) << got.status().message();
+    EXPECT_EQ(got.status().code(), StatusCode::kNotFound);
 }
 
 TEST_F(DefaultNSRouterTest, DeleteMissingIsNsNotFound) {

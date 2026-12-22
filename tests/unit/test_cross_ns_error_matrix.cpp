@@ -145,9 +145,15 @@ TEST(CrossNsErrorMatrixAggregate, NsNotFoundRowValuesAndRequiredKeys) {
     EXPECT_FALSE(info.retry_after_ms.has_value());
     EXPECT_EQ(info.http_status, 200);
     EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsNotFound),
+              (std::vector<std::string>{"ns_id", "namespace"}));
+    EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kIndexCorrupt),
+              (std::vector<std::string>{"ns_id", "namespace", "index_state"}));
+    EXPECT_EQ(RequiredStructuredDataKeys(CrossNsErrorCode::kNsTimeout),
               (std::vector<std::string>{"namespace"}));
     EXPECT_TRUE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound,
-                                          nlohmann::json{{"namespace", "nope"}}));
+                                          nlohmann::json{{"ns_id", "nope"}, {"namespace", "nope"}}));
+    EXPECT_FALSE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound,
+                                           nlohmann::json{{"namespace", "nope"}}));
     EXPECT_FALSE(HasRequiredStructuredData(CrossNsErrorCode::kNsNotFound,
                                            nlohmann::json::object()));
     EXPECT_EQ(CrossNsErrorToStatusCode(CrossNsErrorCode::kNsNotFound), StatusCode::kNotFound);
