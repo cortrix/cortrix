@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import inspect
+from difflib import get_close_matches
 from functools import wraps
 from typing import Any, Callable, Optional
 
 from mcp import MCPError
 from mcp.server.mcpserver import MCPServer
-from mcp.types import CallToolResult, ToolAnnotations
+from mcp.types import CallToolResult, Tool, ToolAnnotations
 
 from .errors import (
+    TOOL_ERROR_TABLE,
     CortrixToolError,
     internal_tool_error,
     tool_error,
@@ -26,6 +28,42 @@ def _caused_by_validation_error(error: BaseException) -> bool:
             return True
         current = current.__cause__
     return False
+
+
+def _unknown_argument_error(tool: Tool, arguments: dict[str, Any]) -> CortrixToolError | None:
+    properties = tool.input_schema.get("properties", {})
+    unknown = [name for name in arguments if name not in properties]
+    if not unknown:
+        return None
+
+    accepted = list(properties)
+    required = set(tool.input_schema.get("required", []))
+    validation_errors = []
+    details = []
+    for name in unknown:
+        entry = {"field": name, "problem": "unknown argument"}
+        # Escape control characters in the message while preserving the structured field name.
+        detail = f"unknown argument `{repr(name)[1:-1]}`"
+        matches = get_close_matches(name, accepted, n=1)
+        if matches:
+            entry["did_you_mean"] = matches[0]
+            detail += f" (did you mean `{matches[0]}`?)"
+        validation_errors.append(entry)
+        details.append(detail)
+
+    labels = [f"{name} (required)" if name in required else name for name in accepted]
+    usage = f"accepts: {', '.join(labels)}" if labels else "accepts no arguments"
+    code = "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL"
+    message = f"{TOOL_ERROR_TABLE[code]['message']}: {', '.join(details)}. {tool.name} {usage}"
+    return tool_error(
+        code,
+        message=message,
+        structured_data={
+            "tool": tool.name,
+            "validation_errors": validation_errors,
+            "accepted_arguments": accepted,
+        },
+    )
 
 
 # The tools that leave the store unchanged. In read-only mode only these are registered.
@@ -148,6 +186,12 @@ class CortrixMCPServer(MCPServer):
     ) -> CallToolResult:
         """Call a tool while keeping tool and protocol failures in separate layers."""
         try:
+            if arguments:
+                tool = next((tool for tool in await self.list_tools() if tool.name == name), None)
+                if tool is not None:
+                    failure = _unknown_argument_error(tool, arguments)
+                    if failure is not None:
+                        return tool_error_result(failure)
             return await super().call_tool(name, arguments, context)
         except MCPError:
             # SDK protocol errors must remain host-visible JSON-RPC failures.

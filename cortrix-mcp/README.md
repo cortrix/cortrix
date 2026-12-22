@@ -327,6 +327,8 @@ The adapter defines 6 stable tool error codes:
 | `CX_ERR_MCP_AUTH_MISSING` | false | auth | — |
 | `CX_ERR_MCP_ADMIN_REQUIRED` | false | auth | — |
 
+A call with an argument the tool does not define returns `CX_ERR_MCP_SCHEMA_VALIDATION_FAIL` before sending a backend request. `structured_data.validation_errors` names each unknown argument and suggests the closest accepted name when there is a match. `structured_data.accepted_arguments` lists the arguments the tool accepts.
+
 Business errors from cortrix-server (`CX_ERR_NS_*`, `CX_ERR_MEM03_*`, …) pass through
 unchanged.
 

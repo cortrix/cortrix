@@ -249,6 +249,18 @@ def test_real_stdio_schema_error_is_model_visible():
     anyio.run(exercise)
 
 
+def test_real_stdio_unknown_argument_is_model_visible():
+    async def exercise() -> None:
+        async with Client(stdio_client(_parameters()), mode="auto") as client:
+            result = await client.call_tool("cortrix_list_documents", {"namespaces": ["docs"]})
+            assert result.is_error is True
+            assert result.structured_content["code"] == "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL"
+            errors = result.structured_content["structured_data"]["validation_errors"]
+            assert errors[0]["field"] == "namespaces"
+
+    anyio.run(exercise)
+
+
 def test_real_stdio_unknown_tool_is_model_visible():
     async def exercise() -> None:
         async with Client(stdio_client(_parameters()), mode="auto") as client:
