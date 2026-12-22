@@ -911,7 +911,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     cortrix::ConnectorState connector_state;
     connector_state.data_dir = config.ns.data_dir;  // for watchers.json persistence
 
-    // 9. UploadHandler (F18a op_logger wired via setter after ObservabilityModule, below)
+    // 9. UploadHandler (logger set after ObservabilityModule is initialized)
     cortrix::UploadHandler upload_handler(config.upload, spc_mgr);
 
     // 10. Query components
@@ -993,7 +993,6 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             return cleaning_global;  // bad NS blob → safe global defaults
         });
     cortrix::observability::ObservabilityModule obs_module(catalog_db.db(), global_config);
-    upload_handler.SetOperationLogger(obs_module.logger());  // [F18a M3] upload-site operation_log
     // [F13 TC4 · A4] agent_trace now lives in the global catalog.db. Build ONE writer over
     // that handle, shared by the F13 90-day retention cleanup here AND the F-path query
     // EngineInstrumentation write side (below, ~line 710). Register the F13 retention
@@ -1030,6 +1029,8 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
         });
     }
     obs_module.Initialize();
+    // logger() is null until initialization, so inject it here.
+    upload_handler.SetOperationLogger(obs_module.logger());
 
     // 10d. [D3.5 r2 · Wave P · P2] F16a DB-import assembly. The ConnectionManager
     // (encrypted secret store + ref lifecycle) and ImportManager (validate → fetch

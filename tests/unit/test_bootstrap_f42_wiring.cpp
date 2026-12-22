@@ -20,10 +20,12 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -228,6 +230,124 @@ TEST_F(BootstrapF42WiringTest, StartedServerServesRealReadinessProbes) {
     EXPECT_EQ(comps["spc_pipeline"]["status"], "ok") << ready_res.body;
     EXPECT_GT(comps["spc_pipeline"]["workers"].get<int>(), 0) << ready_res.body;
     EXPECT_TRUE(comps["spc_pipeline"].contains("queue_depth")) << ready_res.body;
+}
+
+TEST_F(BootstrapF42WiringTest, StartedServerRecordsUploadsInTheOperationLog) {
+    {
+        std::ofstream config(config_path_, std::ios::app);
+        config << "auth:\n  enabled: false\n";
+        config.close();
+        ASSERT_TRUE(config);
+    }
+    EXPECT_EQ(::setenv("CORTRIX_DISK_WARN_THRESHOLD", "0.95", 1), 0);
+    EXPECT_EQ(::setenv("CORTRIX_DISK_CRIT_THRESHOLD", "0.99", 1), 0);
+
+    std::string program = "cortrix-server";
+    std::string flag = "--config";
+    char* argv[] = {program.data(), flag.data(), config_path_.data()};
+    int rc = -1;
+    std::thread server([&] { rc = server::RunServer(3, argv); });
+
+    bool listening = false;
+    for (int i = 0; i < 300 && !listening; ++i) {
+        httplib::Client client("127.0.0.1", port_);
+        client.set_connection_timeout(0, 200000);
+        if (client.Get("/api/v1/system/health/ready")) {
+            listening = true;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+
+    httplib::Response namespace_response, first_response, replacement_response, operations_response;
+    if (listening) {
+        httplib::Client client("127.0.0.1", port_);
+        if (auto response = client.Post("/api/v1/namespaces", R"({"name":"oplog-wiring"})",
+                                        "application/json")) {
+            namespace_response = *response;
+        }
+
+        constexpr char kUploadPath[] = "/api/v1/namespaces/oplog-wiring/documents";
+        const httplib::MultipartFormDataItems first_upload = {
+            {"file", "# Report\n\nFirst version.", "report.md", "text/markdown"},
+        };
+        const httplib::MultipartFormDataItems replacement_upload = {
+            {"file", "# Report\n\nSecond version.", "report.md", "text/markdown"},
+        };
+        if (auto response = client.Post(kUploadPath, first_upload)) {
+            first_response = *response;
+        }
+        if (auto response = client.Post(kUploadPath, replacement_upload)) {
+            replacement_response = *response;
+        }
+        if (auto response = client.Get("/api/v1/operations?action=upload&namespace_id=oplog-wiring")) {
+            operations_response = *response;
+        }
+    }
+
+    ::raise(SIGTERM);
+    server.join();
+    EXPECT_EQ(::unsetenv("CORTRIX_DISK_WARN_THRESHOLD"), 0);
+    EXPECT_EQ(::unsetenv("CORTRIX_DISK_CRIT_THRESHOLD"), 0);
+
+    EXPECT_EQ(rc, 0);
+    ASSERT_TRUE(listening) << "server did not answer /ready on port " << port_;
+    ASSERT_EQ(namespace_response.status, 201) << namespace_response.body;
+    ASSERT_EQ(first_response.status, 201) << first_response.body;
+    ASSERT_EQ(replacement_response.status, 201) << replacement_response.body;
+    ASSERT_EQ(operations_response.status, 200) << operations_response.body;
+
+    using nlohmann::json;
+    const auto first = json::parse(first_response.body, nullptr, /*allow_exceptions=*/false);
+    const auto replacement =
+        json::parse(replacement_response.body, nullptr, /*allow_exceptions=*/false);
+    const auto log = json::parse(operations_response.body, nullptr, /*allow_exceptions=*/false);
+    ASSERT_FALSE(first.is_discarded()) << first_response.body;
+    ASSERT_FALSE(replacement.is_discarded()) << replacement_response.body;
+    ASSERT_FALSE(log.is_discarded()) << operations_response.body;
+    ASSERT_TRUE(first.is_object()) << first;
+    ASSERT_TRUE(replacement.is_object()) << replacement;
+    ASSERT_TRUE(log.is_object()) << log;
+
+    EXPECT_EQ(first.value("status", json{}), "pending");
+    EXPECT_EQ(replacement.value("status", json{}), "updating");
+    const auto first_id = first.value("doc_id", json{});
+    const auto replacement_id = replacement.value("doc_id", json{});
+    ASSERT_TRUE(first_id.is_string()) << first;
+    ASSERT_TRUE(replacement_id.is_string()) << replacement;
+    EXPECT_NE(first_id, "");
+    EXPECT_NE(replacement_id, "");
+    ASSERT_NE(first_id, replacement_id);
+    EXPECT_EQ(replacement.value("superseded_doc_id", json{}), first_id);
+
+    EXPECT_EQ(log.value("total_count", json{}), 2) << log;
+    const auto operations = log.find("operations");
+    ASSERT_NE(operations, log.end()) << log;
+    ASSERT_TRUE(operations->is_array()) << log;
+    ASSERT_EQ(operations->size(), 2u) << log;
+
+    const auto expect_upload = [&](const json& doc_id, const char* status) {
+        int matches = 0;
+        for (const auto& row : *operations) {
+            ASSERT_TRUE(row.is_object()) << row;
+            if (row.value("resource_id", json{}) != doc_id) {
+                continue;
+            }
+            ++matches;
+            EXPECT_EQ(row.value("action", json{}), "upload") << row;
+            EXPECT_EQ(row.value("resource_type", json{}), "document") << row;
+            EXPECT_EQ(row.value("namespace_id", json{}), "oplog-wiring") << row;
+            EXPECT_EQ(row.value("user_id", json{}), "default") << row;
+            const auto summary = row.value("summary", json{});
+            ASSERT_TRUE(summary.is_string()) << row;
+            const auto& text = summary.get_ref<const std::string&>();
+            EXPECT_NE(text.find("report.md"), std::string::npos) << row;
+            EXPECT_NE(text.find(status), std::string::npos) << row;
+        }
+        EXPECT_EQ(matches, 1) << "document ID " << doc_id << ", operations: " << *operations;
+    };
+    expect_upload(first_id, "pending");
+    expect_upload(replacement_id, "updating");
 }
 
 // ---------------------------------------------------------------------------
