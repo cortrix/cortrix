@@ -106,11 +106,14 @@ TEST(ParserFactoryTest, Factory_UnsupportedFormat) {
     EXPECT_EQ(fx.primary->call_count(), 0);
 }
 
-TEST(ParserFactoryTest, Factory_SupportedExtensionsListMarkdownAndAreAllAccepted) {
+TEST(ParserFactoryTest, Factory_SupportedExtensionsListEveryAcceptedExtension) {
     const auto& formats = DocumentParserFactory::SupportedExtensions();
-    EXPECT_NE(std::find(formats.begin(), formats.end(), "markdown"), formats.end());
-    EXPECT_EQ(std::find(formats.begin(), formats.end(), "csv"), formats.end());
-    EXPECT_EQ(std::find(formats.begin(), formats.end(), "json"), formats.end());
+    for (const char* ext : {"markdown", "htm", "jpeg", "tif", "bmp"}) {
+        EXPECT_NE(std::find(formats.begin(), formats.end(), ext), formats.end()) << ext;
+    }
+    for (const char* ext : {"csv", "json"}) {
+        EXPECT_EQ(std::find(formats.begin(), formats.end(), ext), formats.end()) << ext;
+    }
     for (const std::string& ext : formats) {
         EXPECT_FALSE(DocumentParserFactory::ExtensionToMimeType(ext).empty()) << ext;
     }

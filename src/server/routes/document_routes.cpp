@@ -173,7 +173,8 @@ void RegisterDocumentRoutes(httplib::Server& server,
                     int http_code = MapStatusToHttp(s);
                     if (http_code == 415) {
                         // The same file fails the same way on every retry, so the error is
-                        // permanent; say which extension was rejected and what is accepted.
+                        // permanent. A declared Content-Type is what gets checked, so report it
+                        // next to the extension: an accepted extension can still be rejected.
                         const std::string ext =
                             spc::DocumentParserFactory::ExtractExtension(upload_req.filename);
                         agent_friendly::AgentFriendlyError err;
@@ -184,6 +185,8 @@ void RegisterDocumentRoutes(httplib::Server& server,
                         err.structured_data = nlohmann::json{
                             {"code", err.code},
                             {"extension", ext},
+                            {"content_type", UploadHandler::ResolveMimeType(
+                                                 upload_req.mime_type, upload_req.filename)},
                             {"supported_formats",
                              spc::DocumentParserFactory::SupportedExtensions()}};
                         WriteAgentFriendlyError(res, 415, err, rctx.request_id);

@@ -126,8 +126,8 @@ components:
           retryable: false
           category: permanent
           retry_after_ms: null
-          typical_cause: "the uploaded file's type is not one Cortrix parses (HTTP 415); structured_data carries extension and supported_formats"
-          suggested_action: "Convert the file to one of structured_data.supported_formats and upload it again; the same file fails again unchanged"
+          typical_cause: "the uploaded file's type is not one Cortrix parses (HTTP 415); structured_data carries extension, content_type and supported_formats"
+          suggested_action: "If structured_data.extension is in supported_formats, the declared content_type was rejected: send the file again as application/octet-stream and the type is taken from the file name. Otherwise convert the file to one of supported_formats; the same request fails again unchanged"
         CX_ERR_AUTH_INVALID_API_KEY:
           retryable: false
           category: auth

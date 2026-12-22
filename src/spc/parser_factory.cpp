@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sys/stat.h>
+#include <utility>
 
 namespace cortrix::spc {
 
@@ -43,6 +44,26 @@ bool IsImageExt(const std::string& ext) {
            ext == "tif" || ext == "bmp";
 }
 
+/// Every extension the factory accepts, with its media type. ExtensionToMimeType() and
+/// SupportedExtensions() both read this table, so the reported list cannot miss one.
+constexpr std::pair<const char*, const char*> kExtensionMimeTypes[] = {
+    {"pdf", "application/pdf"},
+    {"docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    {"pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+    {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    {"html", "text/html"},
+    {"htm", "text/html"},
+    {"md", "text/markdown"},
+    {"markdown", "text/markdown"},
+    {"txt", "text/plain"},
+    {"png", "image/png"},
+    {"jpg", "image/jpeg"},
+    {"jpeg", "image/jpeg"},
+    {"tiff", "image/tiff"},
+    {"tif", "image/tiff"},
+    {"bmp", "image/bmp"},
+};
+
 }  // namespace
 
 DocumentParserFactory::DocumentParserFactory(const ParserFactoryConfig& config)
@@ -61,25 +82,19 @@ std::string DocumentParserFactory::ExtractExtension(const std::string& filepath)
 
 std::string DocumentParserFactory::ExtensionToMimeType(const std::string& ext) {
     const std::string e = ToLower(ext);
-    if (e == "pdf")  return "application/pdf";
-    if (e == "docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    if (e == "pptx") return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-    if (e == "xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    if (e == "html" || e == "htm") return "text/html";
-    if (e == "md" || e == "markdown") return "text/markdown";
-    if (e == "txt") return "text/plain";
-    if (e == "png")  return "image/png";
-    if (e == "jpg" || e == "jpeg") return "image/jpeg";
-    if (e == "tiff" || e == "tif") return "image/tiff";
-    if (e == "bmp")  return "image/bmp";
+    for (const auto& [known, mime] : kExtensionMimeTypes) {
+        if (e == known) return mime;
+    }
     return "";
 }
 
 const std::vector<std::string>& DocumentParserFactory::SupportedExtensions() {
-    static const std::vector<std::string> kFormats{
-        "pdf", "docx", "pptx", "xlsx", "html", "md", "markdown", "txt",
-        "png", "jpg", "tiff"};
-    return kFormats;
+    static const std::vector<std::string> kExtensions = [] {
+        std::vector<std::string> out;
+        for (const auto& entry : kExtensionMimeTypes) out.emplace_back(entry.first);
+        return out;
+    }();
+    return kExtensions;
 }
 
 void DocumentParserFactory::SetPrimaryParser(std::unique_ptr<IDocumentParser> parser) {
