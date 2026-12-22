@@ -369,6 +369,16 @@ void LoadFromYaml(const std::string& path, CortrixConfig& config) {
             config.retrieval.max_candidates = rt["max_candidates"].as<int>();
     }
 
+    if (root["scatter"]) {
+        auto sc = root["scatter"];
+        if (sc["max_namespaces_per_query"])
+            config.scatter.max_namespaces_per_query = sc["max_namespaces_per_query"].as<int>();
+        if (sc["ns_query_timeout_ms"])
+            config.scatter.ns_query_timeout_ms = sc["ns_query_timeout_ms"].as<int>();
+        if (sc["total_timeout_ms"])
+            config.scatter.total_timeout_ms = sc["total_timeout_ms"].as<int>();
+    }
+
     // [OPEN-2] three-stage GC
     if (root["gc"]) {
         auto g = root["gc"];

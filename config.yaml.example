@@ -124,6 +124,19 @@ retrieval:
   max_candidates: 50          # hard ceiling on the candidate pool (>=1)
 
 # -----------------------------------------------------------------------------
+# scatter — Limits for queries across namespaces
+# Out-of-range values are clamped with a startup warning. A query over one
+# namespace skips ns_query_timeout_ms. A scatter join never waits for a
+# namespace past total_timeout_ms from the start of the join. A namespace that
+# misses its limit is listed in meta.namespaces_failed with CX_ERR_NS_TIMEOUT.
+# CPU reranking may need a higher ns_query_timeout_ms.
+# -----------------------------------------------------------------------------
+scatter:
+  max_namespaces_per_query: 100  # Allowed range: 1-1000
+  ns_query_timeout_ms: 5000      # Allowed range: 1000-60000
+  total_timeout_ms: 30000        # Allowed range: 5000-300000
+
+# -----------------------------------------------------------------------------
 # spc — Semantic Processing Chain (SPC), the document processing pipeline
 # Supports: PDF, DOCX, TXT, MD, CSV, JSON, images (OCR)
 # -----------------------------------------------------------------------------

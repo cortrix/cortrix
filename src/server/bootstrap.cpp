@@ -73,6 +73,7 @@
 #include "cortrix/query/rrf_fusion.h"
 #include "cortrix/query/query_routes.h"
 #include "cortrix/query/query_wiring.h"   // [D3.5-R2 Q1/Q2] F04 cross-NS query live mount
+#include "cortrix/query/scatter_guc.h"
 #include "cortrix/retrieval/sparse_index_registry.h"  // [Q4 F40] shared per-NS SPLADE index
 #include "cortrix/memory/memory_routes.h"
 #include "cortrix/memory/memory_extraction_service.h"  // M1 MEM02 extraction runtime
@@ -1129,11 +1130,43 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     // that WithAuth fills (auth_middleware InstallObservabilityContext).
     auto engine_instr = std::make_shared<cortrix::agent_trace::EngineInstrumentation>(
         at_writer, import_op_logger);
+
+    using cortrix::query::kGucMaxNamespacesPerQuery;
+    using cortrix::query::kGucNsQueryTimeoutMs;
+    using cortrix::query::kGucTotalTimeoutMs;
+    using cortrix::query::kScatterGucs;
+    global_config->Set(kScatterGucs[kGucMaxNamespacesPerQuery].name,
+                       std::to_string(config.scatter.max_namespaces_per_query));
+    global_config->Set(kScatterGucs[kGucNsQueryTimeoutMs].name,
+                       std::to_string(config.scatter.ns_query_timeout_ms));
+    global_config->Set(kScatterGucs[kGucTotalTimeoutMs].name,
+                       std::to_string(config.scatter.total_timeout_ms));
+    const auto scatter_config = cortrix::query::LoadScatterConfig(global_config.get());
+
+    const auto warn_if_clamped = [](cortrix::query::ScatterGucIndex key,
+                                    int configured, int effective) {
+        if (configured != effective) {
+            CORTRIX_LOG_WARN("main", "{} clamped from {} to {}",
+                             kScatterGucs[key].name, configured, effective);
+        }
+    };
+    warn_if_clamped(kGucMaxNamespacesPerQuery, config.scatter.max_namespaces_per_query,
+                    scatter_config.max_namespaces_per_query);
+    warn_if_clamped(kGucNsQueryTimeoutMs, config.scatter.ns_query_timeout_ms,
+                    scatter_config.ns_query_timeout_ms);
+    warn_if_clamped(kGucTotalTimeoutMs, config.scatter.total_timeout_ms,
+                    scatter_config.total_timeout_ms);
+    CORTRIX_LOG_INFO("main",
+                     "Cross-namespace query limits: max_namespaces_per_query={} "
+                     "ns_query_timeout_ms={} total_timeout_ms={}",
+                     scatter_config.max_namespaces_per_query,
+                     scatter_config.ns_query_timeout_ms, scatter_config.total_timeout_ms);
+
     cortrix::query::CrossNsQueryWiring cross_ns_query_wiring(
         ns_pool, embedder, fusion, perm_svc, &sparse_index_registry, query_llm, engine_instr,
         config.reranker.model_dir, config.query_complexity.model_dir,
         config.retrieval.candidate_multiplier, config.retrieval.max_candidates,
-        config.reranker.execution_provider);
+        config.reranker.execution_provider, scatter_config);
     if (!cross_ns_query_wiring.IsReady()) {
         CORTRIX_LOG_ERROR(
             "main", "Reranker initialization failed (configured_ep={}, model_dir={})",

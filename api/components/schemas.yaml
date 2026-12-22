@@ -458,11 +458,11 @@ components:
             same signal together with the `rag_fusion_degraded` warning.
             It must be an integer in [100, 30000]; anything else is a 400
             `CX_ERR_BAD_REQUEST`, and `null` counts as absent.
-            With several namespaces the server also waits at most 5000 ms for each
-            namespace, counted from when it reaches that namespace; a lone namespace is
-            limited by the budget only. With a budget, every join's overall limit is the
-            request's deadline: the server's own 30000 ms limit, counted from the start of
-            the join, never comes first.
+            With several namespaces the server waits up to `scatter.ns_query_timeout_ms`
+            (default 5000 ms) for each namespace, counted from when it reaches that
+            namespace. A lone namespace skips this per-namespace limit. With a budget,
+            a join's overall limit is the earlier of the request's deadline and
+            `scatter.total_timeout_ms` (default 30000 ms) from the start of the join.
             The budget bounds waiting and the LLM calls; it is not a cap on a namespace's
             work. No step is interrupted, so a step that has started runs to its end and a
             response can arrive up to about one step after the budget. Each LLM attempt's

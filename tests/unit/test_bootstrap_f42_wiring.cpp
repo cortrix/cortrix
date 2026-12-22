@@ -350,6 +350,72 @@ TEST_F(BootstrapF42WiringTest, StartedServerRecordsUploadsInTheOperationLog) {
     expect_upload(replacement_id, "updating");
 }
 
+TEST_F(BootstrapF42WiringTest, StartedServerAppliesTheScatterSection) {
+    std::ofstream cfg(config_path_, std::ios::app);
+    cfg << "auth:\n"
+        << "  enabled: false\n"
+        << "scatter:\n"
+        << "  max_namespaces_per_query: 1\n"
+        << "  ns_query_timeout_ms: 30000\n"
+        << "  total_timeout_ms: 999999\n";
+    cfg.close();
+    EXPECT_TRUE(cfg);
+
+    std::string program = "cortrix-server";
+    std::string flag = "--config";
+    char* argv[] = {program.data(), flag.data(), config_path_.data()};
+    int rc = -1;
+    std::thread server([&] { rc = server::RunServer(3, argv); });
+
+    httplib::Client cli("127.0.0.1", port_);
+    cli.set_connection_timeout(0, 200000);
+    cli.set_read_timeout(5, 0);
+    bool up = false;
+    for (int i = 0; i < 300 && !up; ++i) {
+        up = static_cast<bool>(cli.Get("/health"));
+        if (!up) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    EXPECT_TRUE(up) << "server did not start listening on port " << port_;
+
+    httplib::Response response;
+    bool got_query_response = false;
+    if (up) {
+        if (auto r = cli.Post("/api/v1/query",
+                              R"({"query":"test","namespaces":["first","second"],"route":"complex"})",
+                              "application/json")) {
+            response = *r;
+            got_query_response = true;
+        }
+    }
+
+    ::raise(SIGTERM);
+    server.join();
+    EXPECT_EQ(rc, 0);
+
+    ASSERT_TRUE(got_query_response);
+    EXPECT_EQ(response.status, 400) << response.body;
+    const auto body = nlohmann::json::parse(response.body, nullptr, false);
+    ASSERT_FALSE(body.is_discarded()) << response.body;
+    ASSERT_TRUE(body.contains("error") && body["error"].contains("code")) << response.body;
+    EXPECT_EQ(body["error"]["code"], "CX_ERR_TOO_MANY_NAMESPACES") << response.body;
+
+    const std::string log = Slurp(log_file_);
+    EXPECT_NE(log.find("Cross-namespace query limits: max_namespaces_per_query=1 "
+                       "ns_query_timeout_ms=30000 total_timeout_ms=300000"),
+              std::string::npos);
+    std::istringstream log_lines(log);
+    bool warned_about_clamp = false;
+    for (std::string line; std::getline(log_lines, line);) {
+        if (line.find("[warning]") != std::string::npos &&
+            line.find("scatter.total_timeout_ms clamped from 999999 to 300000") !=
+                std::string::npos) {
+            warned_about_clamp = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(warned_about_clamp);
+}
+
 // ---------------------------------------------------------------------------
 // #196: a start whose HTTP bind fails while document tasks are queued must end
 // with RunServer's own return value. Its exit path used to drop spdlog's default

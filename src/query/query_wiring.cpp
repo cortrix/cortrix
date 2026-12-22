@@ -34,6 +34,7 @@
 #include "cortrix/query/rag_fusion_stage.h"
 #include "cortrix/query/rag_fusion_types.h"
 #include "cortrix/query/scatter_gather.h"
+#include "cortrix/query/scatter_guc.h"
 #include "cortrix/retrieval/crag_config.h"
 #include "cortrix/retrieval/crag_evaluator.h"
 #include "cortrix/retrieval/heuristic_guard_backend.h"
@@ -193,7 +194,8 @@ struct CrossNsQueryWiring::Impl {
          const std::string& query_complexity_model_dir,
          int candidate_multiplier,
          int max_candidates,
-         const std::string& reranker_execution_provider)
+         const std::string& reranker_execution_provider,
+         const ScatterConfig& scatter_config)
         : pool(pool),
           engine_instr(std::move(engine_instr)),
           perm_adapter(perm_svc, pool),
@@ -238,7 +240,9 @@ struct CrossNsQueryWiring::Impl {
           // F36-LR LLM listwise rerank (addendum §2). Shares the F03 LLM client
           // with F36; null llm → the wiring gate skips the stage (llm_rerank=true
           // then degrades to the pre-stage order, mirroring the F36 [R7] stance).
-          llm_rerank_stage(llm) {}
+          llm_rerank_stage(llm) {
+        scatter.ApplyConfig(scatter_config);
+    }
 
     cortrix::resource::INamespacePool& pool;  ///< for the chat path's per-NS user_facts
     /// F13 Engine instrumentation (§11, S6). null when tracing is off (standalone /
@@ -272,7 +276,8 @@ CrossNsQueryWiring::CrossNsQueryWiring(cortrix::resource::INamespacePool& pool,
                                        std::string query_complexity_model_dir,
                                        int candidate_multiplier,
                                        int max_candidates,
-                                       std::string reranker_execution_provider)
+                                       std::string reranker_execution_provider,
+                                       ScatterConfig scatter_config)
     : impl_(std::make_unique<Impl>(pool, embedder, fusion, perm_svc,
                                    sparse_registry, std::move(llm),
                                    std::move(engine_instr),
@@ -280,7 +285,8 @@ CrossNsQueryWiring::CrossNsQueryWiring(cortrix::resource::INamespacePool& pool,
                                    query_complexity_model_dir,
                                    candidate_multiplier,
                                    max_candidates,
-                                   reranker_execution_provider)) {}
+                                   reranker_execution_provider,
+                                   scatter_config)) {}
 
 CrossNsQueryWiring::~CrossNsQueryWiring() {
     if (!impl_) return;
