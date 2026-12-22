@@ -20,14 +20,14 @@ from .errors import (
 )
 
 
-def _caused_by_validation_error(error: BaseException) -> bool:
-    """Detect SDK argument validation without exposing rejected input values."""
+def _find_validation_error(error: BaseException) -> Any | None:
+    """Find the SDK's validation cause without importing Pydantic."""
     current: Optional[BaseException] = error
     while current is not None:
         if current.__class__.__name__ == "ValidationError":
-            return True
+            return current
         current = current.__cause__
-    return False
+    return None
 
 
 def _unknown_argument_error(tool: Tool, arguments: dict[str, Any]) -> CortrixToolError | None:
@@ -103,6 +103,62 @@ def _annotations_for(tool_name: str) -> ToolAnnotations:
     if tool_name in ADDITIVE_TOOLS:
         return ToolAnnotations(read_only_hint=False, destructive_hint=False)
     return ToolAnnotations(read_only_hint=False, destructive_hint=True)
+
+
+def _expected_type(schema: dict[str, Any]) -> str | None:
+    kind = schema.get("type")
+    if not isinstance(kind, str):
+        return None
+    if kind == "array":
+        items = schema.get("items")
+        if isinstance(items, dict) and isinstance(items.get("type"), str):
+            return f"array of {items['type']}"
+    return kind
+
+
+async def _validation_failure(
+    server: CortrixMCPServer, name: str, validation_error: Any,
+) -> CortrixToolError:
+    errors = validation_error.errors(include_url=False, include_context=False, include_input=False)
+    entries = []
+    details = []
+    properties = None
+    for error in errors[:10]:
+        location = error["loc"]
+        field = "".join(
+            f"[{part}]" if isinstance(part, int) else f".{part}" for part in location
+        ).removeprefix(".")
+        if error["type"] == "missing" and len(location) == 1:
+            if properties is None:
+                properties = next(
+                    (tool.input_schema.get("properties", {})
+                     for tool in await server.list_tools() if tool.name == name),
+                    {},
+                )
+            problem = "missing required argument"
+            entry = {"field": field, "problem": problem}
+            detail = f"{problem} `{field}`"
+            expected = _expected_type(properties.get(field, {}))
+            if expected is not None:
+                entry["expected"] = expected
+                detail += f" ({expected})"
+        else:
+            problem = error["msg"]
+            entry = {"field": field, "problem": problem}
+            detail = f"`{field}`: {problem}"
+        entries.append(entry)
+        details.append(detail)
+
+    structured_data = {"tool": name, "validation_errors": entries}
+    omitted = len(errors) - len(entries)
+    if omitted:
+        structured_data["validation_errors_omitted"] = omitted
+        details.append(f"and {omitted} more")
+    return tool_error(
+        "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL",
+        message="Tool input schema validation failed: " + "; ".join(details),
+        structured_data=structured_data,
+    )
 
 
 class CortrixMCPServer(MCPServer):
@@ -197,15 +253,12 @@ class CortrixMCPServer(MCPServer):
             # SDK protocol errors must remain host-visible JSON-RPC failures.
             raise
         except Exception as error:
-            message = str(error)
-            if "Unknown tool:" in message:
+            validation_error = _find_validation_error(error)
+            if validation_error is not None:
+                failure = await _validation_failure(self, name, validation_error)
+            elif "Unknown tool:" in str(error):
                 failure = tool_error(
                     "CX_ERR_MCP_TOOL_NOT_FOUND",
-                    structured_data={"tool": name},
-                )
-            elif _caused_by_validation_error(error):
-                failure = tool_error(
-                    "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL",
                     structured_data={"tool": name},
                 )
             else:
