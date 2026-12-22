@@ -7,6 +7,7 @@
 #include "cortrix/auth/api_key_auth.h"
 #include "cortrix/common/status.h"
 #include "cortrix/query/rrf_fusion.h"
+#include "cortrix/query/scatter_guc.h"
 #include "cortrix/resource/namespace_pool.h"
 
 namespace cortrix {
@@ -75,6 +76,7 @@ public:
     ///                 from the thread-local ObservabilityContext WithAuth filled.
     ///                 null → tracing off (standalone / tests), behavior otherwise
     ///                 unchanged.
+    /// @param scatter_config  Resolved namespace count and timeout limits.
     CrossNsQueryWiring(cortrix::resource::INamespacePool& pool,
                        cortrix::OnnxEmbedder& embedder,
                        RRFFusion& fusion,
@@ -87,7 +89,8 @@ public:
                        std::string query_complexity_model_dir = "models/query-complexity",
                        int candidate_multiplier = 3,
                        int max_candidates = 50,
-                       std::string reranker_execution_provider = "auto");
+                       std::string reranker_execution_provider = "auto",
+                       ScatterConfig scatter_config = {});
     ~CrossNsQueryWiring();
 
     CrossNsQueryWiring(const CrossNsQueryWiring&) = delete;

@@ -130,12 +130,12 @@ CrossNsResponse ScatterGather::ExecuteMultiNs(const QueryContext& ctx,
                                               const std::vector<std::string>& nss) {
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
-    // With a budget the request's deadline bounds the join too; the join's own overall
-    // limit counts from here and so never comes first for a deadline set earlier.
+    // The join's overall limit counts from here. If the request has a deadline,
+    // the earlier of the two applies.
     auto overall_deadline = start + std::chrono::milliseconds(timeouts_.total_timeout_ms);
     if (ctx.deadline) overall_deadline = std::min(overall_deadline, *ctx.deadline);
-    // A lone namespace is limited by the budget only; the per-namespace wait limit is
-    // there to keep one slow namespace from holding up the others.
+    // A lone namespace skips the per-namespace wait limit, which keeps one slow
+    // namespace from holding up the others.
     const bool lone = nss.size() == 1;
 
     // Fan out: one task per NS onto the shared ExecutorEngine (topic 1.2 / 1.3).

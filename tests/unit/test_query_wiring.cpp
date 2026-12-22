@@ -1276,7 +1276,7 @@ public:
     static constexpr const char* kHeld = "budget-held-ns";
     static constexpr const char* kOther = "budget-other-ns";
 
-    BudgetRoute() {
+    explicit BudgetRoute(ScatterConfig scatter_config = {}) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         harness_ = std::make_unique<cortrix::doc_summary::test::DiscoveryPoolHarness>(
             std::filesystem::temp_directory_path() /
@@ -1313,7 +1313,7 @@ public:
             llm_, /*engine_instr=*/nullptr, /*reranker_model_dir=*/"",
             /*query_complexity_model_dir=*/"/definitely/missing/query-complexity",
             /*candidate_multiplier=*/3, /*max_candidates=*/50,
-            /*reranker_execution_provider=*/"cpu");
+            /*reranker_execution_provider=*/"cpu", scatter_config);
         EXPECT_TRUE(wiring_->IsReady());
         wiring_->Register(server_, auth_);
         port_ = server_.bind_to_any_port("127.0.0.1");
@@ -1386,6 +1386,54 @@ TEST(QueryWiringBudgetTest, BudgetCutsAHeldNamespaceAndAnswersWithThePartialSign
     }
     EXPECT_TRUE(held_failed) << res->body;
     EXPECT_EQ(route.held_searches(), 1);
+}
+
+TEST(QueryWiringBudgetTest, ConfiguredNamespaceTimeoutCutsAHeldNamespaceWithoutABudget) {
+    ScatterConfig scatter_config;
+    scatter_config.ns_query_timeout_ms = 1000;
+    BudgetRoute route(scatter_config);
+    route.HoldTheFirstNamespacesSearch();
+    const auto start = std::chrono::steady_clock::now();
+    auto res = route.Post({{"query", "semantic memory budget marker"},
+                           {"namespaces", json::array({BudgetRoute::kHeld, BudgetRoute::kOther})},
+                           {"granularity", "chunk"},
+                           {"top_k", 2}});
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    EXPECT_LT(waited.count(), 4000);
+    const json body = json::parse(res->body);
+    bool held_failed = false;
+    for (const auto& failure : body.at("meta").at("namespaces_failed")) {
+        if (failure.at("namespace") == BudgetRoute::kHeld) {
+            held_failed = true;
+            EXPECT_EQ(failure.at("error_code"), "CX_ERR_NS_TIMEOUT");
+        }
+    }
+    EXPECT_TRUE(held_failed) << res->body;
+    EXPECT_EQ(route.held_searches(), 1);
+}
+
+TEST(QueryWiringBudgetTest, ConfiguredTotalTimeoutCanExpireBeforeTheRequestBudget) {
+    ScatterConfig scatter_config;
+    scatter_config.total_timeout_ms = 200;
+    BudgetRoute route(scatter_config);
+    route.HoldTheFirstNamespacesSearch();
+    const auto start = std::chrono::steady_clock::now();
+    auto res = route.Post({{"query", "semantic memory budget marker"},
+                           {"namespaces", json::array({BudgetRoute::kHeld, BudgetRoute::kOther})},
+                           {"granularity", "chunk"},
+                           {"top_k", 2},
+                           {"timeout_ms", 5000}});
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    EXPECT_LT(waited.count(), 3000);
+    const json body = json::parse(res->body);
+    ASSERT_TRUE(body.contains("error")) << res->body;
+    EXPECT_EQ(body.at("error").at("code"), "CX_ERR_SCATTER_TIMEOUT");
 }
 
 // An out-of-range budget is a 400 with the code the specification names, at the route.

@@ -192,6 +192,14 @@ struct RetrievalConfig {
     int max_candidates = 50;        ///< hard ceiling on the candidate pool (>=1)
 };
 
+// Limits for queries across multiple namespaces. LoadScatterConfig
+// (cortrix/query/scatter_guc.h) enforces the ranges.
+struct ScatterTopConfig {
+    int max_namespaces_per_query = 100;
+    int ns_query_timeout_ms = 5000;
+    int total_timeout_ms = 30000;
+};
+
 // === [OPEN-2] three-stage GC (ARCH §5.x, A6 §10.8) ===
 // Config for the built-in background GC thread + manual ops endpoints. Defaults
 // mirror the ARCH `gc:` section. CE runs with immediate_purge_enabled=false
@@ -266,6 +274,7 @@ struct CortrixConfig {
     RerankerTopConfig reranker;              // F02 reranker model dir
     QueryComplexityTopConfig query_complexity;  // F39 complexity classifier model dir
     RetrievalConfig retrieval;               // candidate-pool sizing (over-fetch cap)
+    ScatterTopConfig scatter;
     SecurityConfig security;  // [F20] admin access policy
     RateLimitConfig rate_limit;  // request rate limiting (off by default)
     GcConfig gc;              // [OPEN-2] three-stage GC + ops endpoints

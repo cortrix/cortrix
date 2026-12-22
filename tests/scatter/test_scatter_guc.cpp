@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "cortrix/common/in_memory_global_config.h"
+#include "cortrix/config/config.h"
 #include "cortrix/query/scatter_guc.h"
 
 // S4.2 coverage: the 5 §2.7 GUCs — SoT table, range clamp, IGlobalConfig load.
@@ -41,6 +42,14 @@ TEST(ScatterGucTest, NullConfigYieldsDefaults) {
     EXPECT_EQ(c.max_namespaces_per_query, 100);
     EXPECT_EQ(c.ns_query_timeout_ms, 5000);
     EXPECT_EQ(c.total_timeout_ms, 30000);
+}
+
+TEST(ScatterGucTest, ServerConfigDefaultsMatchScatterDefaults) {
+    const ScatterTopConfig server;
+    const ScatterConfig scatter;
+    EXPECT_EQ(server.max_namespaces_per_query, scatter.max_namespaces_per_query);
+    EXPECT_EQ(server.ns_query_timeout_ms, scatter.ns_query_timeout_ms);
+    EXPECT_EQ(server.total_timeout_ms, scatter.total_timeout_ms);
 }
 
 TEST(ScatterGucTest, LoadsValuesFromConfig) {

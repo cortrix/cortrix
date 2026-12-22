@@ -264,6 +264,32 @@ retrieval:
     unsetenv("CORTRIX_RETRIEVAL_CANDIDATE_MULTIPLIER");
 }
 
+TEST_F(ConfigTest, ScatterDefaults) {
+    const auto config = LoadConfig("");
+    EXPECT_EQ(config.scatter.max_namespaces_per_query, 100);
+    EXPECT_EQ(config.scatter.ns_query_timeout_ms, 5000);
+    EXPECT_EQ(config.scatter.total_timeout_ms, 30000);
+}
+
+TEST_F(ConfigTest, ScatterFromYaml) {
+    WriteYaml(R"(
+scatter:
+  max_namespaces_per_query: 12
+  ns_query_timeout_ms: 7000
+  total_timeout_ms: 21000
+)");
+    const auto full = LoadConfig(yaml_path_);
+    EXPECT_EQ(full.scatter.max_namespaces_per_query, 12);
+    EXPECT_EQ(full.scatter.ns_query_timeout_ms, 7000);
+    EXPECT_EQ(full.scatter.total_timeout_ms, 21000);
+
+    WriteYaml("scatter:\n  ns_query_timeout_ms: 8000\n");
+    const auto partial = LoadConfig(yaml_path_);
+    EXPECT_EQ(partial.scatter.max_namespaces_per_query, 100);
+    EXPECT_EQ(partial.scatter.ns_query_timeout_ms, 8000);
+    EXPECT_EQ(partial.scatter.total_timeout_ms, 30000);
+}
+
 TEST_F(ConfigTest, MissingYamlFile) {
     auto config = LoadConfig("/nonexistent/path/cortrix.yaml");
     // Should not crash, use defaults
