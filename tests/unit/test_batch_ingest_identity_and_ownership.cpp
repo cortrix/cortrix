@@ -16,9 +16,11 @@
 //   - the queued-cancel path, which never reaches TaskFinalizer, still releases.
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
 #include "cortrix/async/document_task_handler.h"
@@ -178,6 +180,81 @@ TEST_F(BatchIngestFx, DebounceRefreshReleasesTheSupersededInput) {
     const std::string body((std::istreambuf_iterator<char>(in)),
                            std::istreambuf_iterator<char>());
     EXPECT_EQ(body, "V2");
+}
+
+TEST_F(BatchIngestFx, TaskInsertFailureIsReportedAsRetryable) {
+    sqlite3* db = nullptr;
+    const int open_result = sqlite3_open((root_ / "tasks.db").c_str(), &db);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> probe(db, sqlite3_close);
+    ASSERT_EQ(open_result, SQLITE_OK) << sqlite3_errmsg(probe.get());
+    ASSERT_EQ(sqlite3_exec(probe.get(),
+                           "CREATE TRIGGER t_block_ins BEFORE INSERT ON tasks "
+                           "WHEN NEW.doc_id = 'doc_1' "
+                           "BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                           nullptr, nullptr, nullptr), SQLITE_OK)
+        << sqlite3_errmsg(probe.get());
+
+    server::BatchRequest req;
+    req.namespace_id = "ns";
+    req.documents.push_back({"doc_0", "first", "", "doc.txt"});
+    req.documents.push_back({"doc_1", "second", "", "doc.txt"});
+
+    const auto result = svc_->Submit(req);
+    ASSERT_EQ(result.status, 200);
+    const auto& results = result.body.at("results");
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].at("doc_id"), "doc_0");
+    const auto& meta = result.body.at("meta");
+    EXPECT_EQ(meta.at("succeeded"), nlohmann::json::array({"doc_0"}));
+    EXPECT_DOUBLE_EQ(meta.at("coverage_ratio").get<double>(), 0.5);
+    ASSERT_EQ(meta.at("failed").size(), 1u);
+    const auto& failure = meta.at("failed")[0];
+    EXPECT_EQ(failure.at("doc_id"), "doc_1");
+    EXPECT_EQ(failure.at("error_code"), "CX_ERR_SERVICE_UNAVAILABLE");
+    EXPECT_EQ(failure.at("category"), "transient");
+    EXPECT_EQ(failure.at("retryable"), true);
+    EXPECT_EQ(failure.at("retry_after_ms"), 10000);
+    const nlohmann::json tasks_db = {{"component", "tasks_db"}};
+    EXPECT_EQ(failure.at("structured_data"), tasks_db);
+    const auto message = failure.at("message").get<std::string>();
+    EXPECT_EQ(message.find("CX_ERR_STORAGE_FAILED"), std::string::npos) << message;
+    EXPECT_NE(message.find("CreateTask"), std::string::npos) << message;
+    EXPECT_EQ(FilesInDir(), 1u);
+
+    ASSERT_EQ(sqlite3_exec(probe.get(), "DROP TRIGGER t_block_ins;",
+                           nullptr, nullptr, nullptr), SQLITE_OK)
+        << sqlite3_errmsg(probe.get());
+    const auto retry = SubmitOne("ns", "doc_1", "second");
+    ASSERT_EQ(retry.status, 200);
+    ASSERT_EQ(retry.body.at("results").size(), 1u);
+    EXPECT_EQ(retry.body.at("results")[0].at("doc_id"), "doc_1");
+    EXPECT_TRUE(retry.body.at("meta").at("failed").empty());
+}
+
+TEST_F(BatchIngestFx, TaskLookupFailureIsReportedAsRetryable) {
+    async::TaskManager mgr;
+    async::TaskScheduler scheduler(&mgr, nullptr);
+    server::F42TaskSubmitterAdapter adapter(&scheduler, nullptr);
+    server::BatchSubmitService service(&adapter);
+
+    server::BatchRequest req;
+    req.namespace_id = "ns";
+    req.documents.push_back({"doc_0", "payload", "", "doc.txt"});
+
+    const auto result = service.Submit(req);
+    ASSERT_EQ(result.status, 200);
+    const auto& failed = result.body.at("meta").at("failed");
+    ASSERT_EQ(failed.size(), 1u);
+    const auto& failure = failed[0];
+    EXPECT_EQ(failure.at("doc_id"), "doc_0");
+    EXPECT_EQ(failure.at("error_code"), "CX_ERR_SERVICE_UNAVAILABLE");
+    EXPECT_EQ(failure.at("category"), "transient");
+    EXPECT_EQ(failure.at("retryable"), true);
+    EXPECT_EQ(failure.at("retry_after_ms"), 10000);
+    const nlohmann::json tasks_db = {{"component", "tasks_db"}};
+    EXPECT_EQ(failure.at("structured_data"), tasks_db);
+    const auto message = failure.at("message").get<std::string>();
+    EXPECT_NE(message.find("FindRecentTaskByDocId"), std::string::npos) << message;
 }
 
 // --- release safety ---------------------------------------------------------

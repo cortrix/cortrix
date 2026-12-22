@@ -198,7 +198,7 @@ TEST(BatchSubmitServiceTest, AllSucceedFullCoverage) {
 
 TEST(BatchSubmitServiceTest, PartialSuccessCoverageRatioAndFailedSchema) {
     StubTaskSubmitter stub;
-    // doc_1 fails with a quota error, doc_3 with an LLM rate-limit (transient).
+    // The tasks database is unavailable when doc_1 is submitted.
     stub.FailDoc("doc_1", async::F42Status(async::F42ErrorCode::kServiceUnavailable, "tasks_db"));
     BatchSubmitService svc(&stub);
 
@@ -224,7 +224,7 @@ TEST(BatchSubmitServiceTest, PartialSuccessCoverageRatioAndFailedSchema) {
     EXPECT_EQ(f["category"], "transient");
     EXPECT_EQ(f["retryable"], true);
     EXPECT_EQ(f["retry_after_ms"], 10000);
-    EXPECT_TRUE(f.contains("structured_data"));  // present (null standalone)
+    EXPECT_EQ(f.at("structured_data").at("component"), "tasks_db");
     EXPECT_TRUE(f.contains("message"));
 }
 
@@ -250,6 +250,7 @@ TEST(BatchSubmitServiceTest, PerDocReusedCodeClassification) {
     EXPECT_EQ(fq["category"], "quota");
     EXPECT_EQ(fq["retryable"], false);
     EXPECT_TRUE(fq["retry_after_ms"].is_null());
+    EXPECT_TRUE(fq["structured_data"].is_null());
     EXPECT_EQ(fq["message"], "ns full");  // detail extracted after the token
 
     const auto& fr = r.body["meta"]["failed"][1];
@@ -258,6 +259,23 @@ TEST(BatchSubmitServiceTest, PerDocReusedCodeClassification) {
     EXPECT_EQ(fr["category"], "transient");
     EXPECT_EQ(fr["retryable"], true);
     EXPECT_EQ(fr["retry_after_ms"], 5000);
+}
+
+TEST(BatchSubmitServiceTest, DirectStorageFailureRemainsPermanent) {
+    StubTaskSubmitter stub;
+    stub.FailDoc("doc_0", async::F42Status(async::F42ErrorCode::kStorageFailed, "x"));
+    BatchSubmitService svc(&stub);
+
+    const auto result = svc.Submit(MakeRequest(1));
+    ASSERT_EQ(result.status, 200);
+    const auto& failed = result.body.at("meta").at("failed");
+    ASSERT_EQ(failed.size(), 1u);
+    const auto& failure = failed[0];
+    EXPECT_EQ(failure.at("error_code"), "CX_ERR_STORAGE_FAILED");
+    EXPECT_EQ(failure.at("category"), "permanent");
+    EXPECT_EQ(failure.at("retryable"), false);
+    EXPECT_TRUE(failure.at("retry_after_ms").is_null());
+    EXPECT_TRUE(failure.at("structured_data").is_null());
 }
 
 TEST(BatchSubmitServiceTest, AllFailZeroCoverage) {
