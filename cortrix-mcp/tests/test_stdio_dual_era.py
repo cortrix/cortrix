@@ -243,7 +243,12 @@ def test_real_stdio_schema_error_is_model_visible():
                 "retryable": False,
                 "category": "permanent",
                 "retry_after_ms": None,
-                "structured_data": {"tool": "cortrix_query"},
+                "structured_data": {
+                    "tool": "cortrix_query",
+                    "validation_errors": [
+                        {"field": "query", "problem": "missing required argument", "expected": "string"},
+                    ],
+                },
             }
 
     anyio.run(exercise)
