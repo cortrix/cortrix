@@ -41,7 +41,7 @@ def test_markdown_chunk_text_is_unchanged(bridge, tmp_path):
 
 
 def test_markdown_bom_is_stripped(bridge, tmp_path):
-    md = _parse(bridge, tmp_path, "a.markdown", "﻿# With BOM\n\ntext\n")
+    md = _parse(bridge, tmp_path, "a.markdown", "\ufeff# With BOM\n\ntext\n")
     assert md["content_title"] == "With BOM"
 
 
@@ -82,8 +82,8 @@ def test_txt_never_has_a_title(bridge, tmp_path):
 
 
 def test_over_long_title_is_cut_at_300_code_points(bridge, tmp_path):
-    md = _parse(bridge, tmp_path, "a.md", "# " + "é" * 400 + "\n\ntext\n")
-    assert md["content_title"] == "é" * 300
+    md = _parse(bridge, tmp_path, "a.md", "# " + "\u00e9" * 400 + "\n\ntext\n")
+    assert md["content_title"] == "\u00e9" * 300
 
 
 # --- Docling path, with a fake document object -------------------------------------
