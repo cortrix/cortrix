@@ -1277,7 +1277,7 @@ TEST_F(DirectoryImportTest, NewFileSetsCorrectDocFields) {
         EXPECT_GT(doc.file_size, 0);
         EXPECT_FALSE(doc.mime_type.empty());
         EXPECT_EQ(DocStatus::kPending, doc.status);
-        EXPECT_FALSE(doc.title.empty());
+        EXPECT_EQ("", doc.title);  // no caller title: the parser supplies one later
         EXPECT_EQ(3, doc.processing_level);
     }
 }

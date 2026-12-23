@@ -478,7 +478,7 @@ CortrixDoc DirectoryImporter::MakeWatchedDocument(const std::string& effective_p
     doc.file_size = GetFileSize(effective_path);
     doc.mime_type = DetectMimeType(effective_path);
     doc.status = DocStatus::kPending;
-    doc.title = GetBasename(effective_path);
+    // No caller title: the parser's own title is stored after parsing, if it finds one.
     doc.processing_level = 3;
     return doc;
 }

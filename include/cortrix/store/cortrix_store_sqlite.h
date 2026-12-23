@@ -66,6 +66,9 @@ public:
 
     int doc_create(CortrixDoc& doc) override;
     int doc_get(const std::string& doc_id, CortrixDoc& doc) override;
+    int doc_set_title_if_unset(const std::string& doc_id, const std::string& title) override;
+    int doc_summary_blocks_get(const std::vector<std::string>& doc_ids,
+                               std::vector<DocSummaryRow>* out) override;
     int doc_update_status(const std::string& doc_id, DocStatus status,
                            const std::string& error_message = "") override;
     int doc_delete(const std::string& doc_id) override;

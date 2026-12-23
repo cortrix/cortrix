@@ -612,7 +612,7 @@ TEST_F(UploadHandlerTest, HandleUpload_WithTitle) {
     EXPECT_EQ(store_->docs()[0].title, "Custom Title");
 }
 
-TEST_F(UploadHandlerTest, HandleUpload_DefaultTitle) {
+TEST_F(UploadHandlerTest, HandleUpload_NoTitleStoresNone) {
     std::string content = "content";
     auto req = MakeRequest("myfile.txt", content, "text/plain");
     req.title = "";
@@ -620,7 +620,18 @@ TEST_F(UploadHandlerTest, HandleUpload_DefaultTitle) {
 
     handler_->HandleUpload(req, *store_, *blob_, &result);
 
-    EXPECT_EQ(store_->docs()[0].title, "myfile.txt");
+    EXPECT_EQ(store_->docs()[0].title, "");
+}
+
+TEST_F(UploadHandlerTest, HandleUpload_BlankTitleCountsAsNotGiven) {
+    std::string content = "content";
+    auto req = MakeRequest("myfile.txt", content, "text/plain");
+    req.title = " \t  ";
+    UploadResult result;
+
+    handler_->HandleUpload(req, *store_, *blob_, &result);
+
+    EXPECT_EQ(store_->docs()[0].title, "");
 }
 
 TEST_F(UploadHandlerTest, HandleUpload_WithMetadata) {

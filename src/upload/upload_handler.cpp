@@ -201,7 +201,11 @@ Status UploadHandler::HandleUpload(const UploadRequest& req,
     // so the enrichment audit and the backfill read the level the ingest used.
     doc.processing_level = SPCRouter::InferProcessingLevel(mime_type);
     doc.status = DocStatus::kPending;
-    doc.title = req.title.empty() ? req.filename : req.title;
+    // The caller's title only: empty (or blank) when not given. The parser's own
+    // title is stored after parsing if the document still has none.
+    doc.title = req.title.find_first_not_of(" \t\r\n\f\v") == std::string::npos
+                    ? std::string()
+                    : req.title;
     doc.metadata_json = req.metadata_json;
 
     int rc = store.doc_create(doc);

@@ -33,6 +33,8 @@ add_executable(cortrix_unit_tests
     unit/test_parser_interface.cpp
     unit/test_parser_factory.cpp
     unit/test_docling_parser.cpp
+    unit/test_doc_title.cpp
+    unit/test_doc_title_query.cpp
     unit/test_paddleocr_parser.cpp
     unit/test_parser_fallback.cpp
     unit/test_parser_page_progress.cpp

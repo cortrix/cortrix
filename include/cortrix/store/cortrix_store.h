@@ -10,6 +10,15 @@ struct sqlite3;
 
 namespace cortrix {
 
+/// One document-summary block (block_type 17) as the document list reads it: the
+/// text and the metadata column, never the block's data blob.
+struct DocSummaryRow {
+    std::string doc_id;
+    uint64_t block_id = 0;
+    std::string content_text;
+    std::string metadata_json;
+};
+
 /// doc_id of the synthetic document that owns a namespace's memory blocks: the
 /// blocks table references documents(doc_id), so every memory block points at it.
 /// It is not a user document, and doc_count() leaves it out.
@@ -31,6 +40,21 @@ public:
     virtual int doc_update_status(const std::string& doc_id, DocStatus status,
                                    const std::string& error_message = "") = 0;
     virtual int doc_delete(const std::string& doc_id) = 0;
+    /// Store `title` on a document that has no real title yet (see RealDocTitle), and
+    /// never overwrite one that has. The check and the write are one step, so a title
+    /// written in between is kept. 0 written / -2 nothing written (no such row, or it
+    /// already has a real title) / -1 error. Default returns -1 so lightweight fakes
+    /// need not override.
+    virtual int doc_set_title_if_unset(const std::string& doc_id, const std::string& title) {
+        (void)doc_id; (void)title; return -1;
+    }
+    /// The document-summary blocks (block_type 17) of the given documents: one row per
+    /// block, in block_id order, without the data blob. 0 ok / -1 error. Default returns
+    /// -1 so lightweight fakes need not override.
+    virtual int doc_summary_blocks_get(const std::vector<std::string>& doc_ids,
+                                       std::vector<DocSummaryRow>* out) {
+        (void)doc_ids; (void)out; return -1;
+    }
     // [F16a D3 · P2c] Full-overwrite import cleanup: delete every document whose
     // source_path begins with `source_path_prefix` (LIKE 'prefix%', uses
     // idx_doc_source) together with its blocks (FTS cleaned via the blocks_ad

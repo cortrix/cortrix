@@ -21,7 +21,7 @@ struct UploadRequest {
     const char* file_data = nullptr;  // file content pointer (cpp-httplib multipart buffer)
     size_t file_size = 0;             // file size (bytes)
     std::string metadata_json;        // user-defined metadata (optional)
-    std::string title;                // document title (optional, default=filename)
+    std::string title;                // document title (optional; empty = none, the parser may supply one)
 };
 
 struct UploadResult {

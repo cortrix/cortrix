@@ -1,6 +1,7 @@
 #include <filesystem>
 #include <cstdint>
 #include "cortrix/spc/spc_pipeline.h"
+#include "cortrix/common/doc_title.h"  // RealDocTitle / FilenameStem
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -441,6 +442,35 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         if (!original.empty()) d.metadata.filename = original;
     }
 
+    // The document's real title: the caller's, else the one the parser found in the
+    // content, stored now (before chunking, so an empty document gets it too) and never
+    // over a title the caller gave. A failed read or write only costs the title.
+    std::string real_title;
+    {
+        CortrixDoc row;
+        if (facade.store().doc_get(task.doc_id, row) == 0) {
+            real_title = RealDocTitle(row.title, row.source_path);
+            const std::string content_title = RealDocTitle(d.metadata.content_title, "");
+            if (real_title.empty() && !content_title.empty()) {
+                const int trc = facade.store().doc_set_title_if_unset(task.doc_id, content_title);
+                if (trc == 0) {
+                    real_title = content_title;
+                } else if (trc == -2) {
+                    CortrixDoc again;
+                    if (facade.store().doc_get(task.doc_id, again) == 0) {
+                        real_title = RealDocTitle(again.title, again.source_path);
+                    }
+                } else {
+                    CORTRIX_LOG_WARN("spc", "document title not stored for doc_id={}: rc={}",
+                                     task.doc_id, trc);
+                }
+            }
+        } else {
+            CORTRIX_LOG_WARN("spc", "document row unreadable, title skipped: doc_id={}",
+                             task.doc_id);
+        }
+    }
+
     // Pages past the page limit were dropped by the parser: index what was kept and
     // publish the document ready with a warning that says so. A paragraph that runs
     // past the limit without usable per-page spans was kept whole, so the warning
@@ -512,6 +542,7 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         gin.doc_id = task.doc_id;
         gin.namespace_id = facade.namespace_id();
         gin.doc_metadata = in.metadata;
+        gin.document_title = real_title;
         gin.file_info.source_uri = task.source_path;
         gin.file_info.upload_time_ms = in.metadata.upload_timestamp;
         gin.stats.page_count = in.metadata.page_count;

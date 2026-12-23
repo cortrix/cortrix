@@ -174,12 +174,13 @@ protected:
     }
 
     // Create a doc on the test-ns store via a scoped façade and return its (D-I6) ULID.
-    std::string SeedDoc() {
+    std::string SeedDoc(const std::string& title = "") {
         resource::NamespaceFacade f(harness_->ipool(), "test-ns");
         EXPECT_TRUE(f.Acquire().ok());
         CortrixDoc doc;
         doc.source_type = "test";
         doc.source_path = "/spc/b3_doc_parse.pdf";
+        doc.title = title;
         EXPECT_EQ(f.store().doc_create(doc), 0);
         return doc.doc_id;
     }
@@ -202,6 +203,31 @@ protected:
                   SQLITE_OK)
             << (err ? err : "");
         sqlite3_free(err);
+    }
+
+    std::string TitleOf(const std::string& doc_id) {
+        resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+        EXPECT_TRUE(f.Acquire().ok());
+        CortrixDoc row;
+        EXPECT_EQ(f.store().doc_get(doc_id, row), 0);
+        return row.title;
+    }
+
+    // The doc_title of the document-level full-text row.
+    std::string IndexTitleOf(const std::string& doc_id) {
+        resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+        EXPECT_TRUE(f.Acquire().ok());
+        sqlite3_stmt* st = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(f.store().db_handle(),
+                                     "SELECT doc_title FROM doc_fts5_index WHERE doc_id = ?", -1,
+                                     &st, nullptr), SQLITE_OK);
+        sqlite3_bind_text(st, 1, doc_id.c_str(), -1, SQLITE_TRANSIENT);
+        std::string out = "<no row>";
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            out = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+        }
+        sqlite3_finalize(st);
+        return out;
     }
 
     DocStatus StatusOf(const std::string& doc_id) {
@@ -307,6 +333,101 @@ TEST_F(DocParseSpcE2ETest, IndexesTheCallersFilenameNotTheParsedCopy) {
     EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)), "big.pdf");
     EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)), "big");
     sqlite3_finalize(st);
+}
+
+// The title the parser found in the content is stored on a document that has none,
+// and is what the document-level index holds. The chunks keep the parser's doc_title.
+TEST_F(DocParseSpcE2ETest, ContentTitleIsStoredAndIndexedWhenTheCallerGaveNone) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.content_title = "Title From Content";
+    parsed.metadata.doc_title = "parser_doc_title";
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    EXPECT_EQ(TitleOf(doc_id), "Title From Content");
+    EXPECT_EQ(IndexTitleOf(doc_id), "Title From Content");
+    for (const auto& b : BlocksOf(doc_id)) {
+        EXPECT_EQ(b.metadata_json.find("Title From Content"), std::string::npos) << b.metadata_json;
+    }
+}
+
+// A caller's title is never replaced, and the index holds it.
+TEST_F(DocParseSpcE2ETest, ContentTitleNeverOverwritesACallerTitle) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.content_title = "Title From Content";
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc("Caller Title");
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    EXPECT_EQ(TitleOf(doc_id), "Caller Title");
+    EXPECT_EQ(IndexTitleOf(doc_id), "Caller Title");
+}
+
+// A stored title that only repeats the file name is not a real title.
+TEST_F(DocParseSpcE2ETest, ContentTitleReplacesATitleThatIsOnlyTheFilename) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.content_title = "Title From Content";
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc("b3_doc_parse.pdf");
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    EXPECT_EQ(TitleOf(doc_id), "Title From Content");
+}
+
+// No title anywhere: nothing is stored and the index falls back to the file name.
+TEST_F(DocParseSpcE2ETest, NoContentTitleLeavesTheTitleEmptyAndIndexesTheFilename) {
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+    EXPECT_EQ(TitleOf(doc_id), "");
+    EXPECT_EQ(IndexTitleOf(doc_id), "big");
+}
+
+// A second title write finds a real title already there and leaves it (so
+// reprocessing the same doc_id keeps the stored title).
+TEST_F(DocParseSpcE2ETest, ReprocessingKeepsTheStoredTitle) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+    parsed.metadata.content_title = "First Title";
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+    const std::string doc_id = SeedDoc();
+    {
+        async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+        async::TaskInfo task = SeedProcessingTask(doc_id);
+        ASSERT_TRUE(proc.ProcessTask(task).ok());
+    }
+    ASSERT_EQ(TitleOf(doc_id), "First Title");
+
+    resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+    ASSERT_TRUE(f.Acquire().ok());
+    EXPECT_EQ(f.store().doc_set_title_if_unset(doc_id, "Second Title"), -2);
+    EXPECT_EQ(TitleOf(doc_id), "First Title");
+}
+
+// An empty document returns early from the pipeline, and still gets its title.
+TEST_F(DocParseSpcE2ETest, EmptyDocumentStillGetsItsContentTitle) {
+    ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, "");
+    parsed.metadata.content_title = "Title Of An Empty Document";
+    factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+    const std::string doc_id = SeedDoc();
+    async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+    async::TaskInfo task = SeedProcessingTask(doc_id);
+    (void)proc.ProcessTask(task);
+
+    EXPECT_EQ(BlocksOf(doc_id).size(), 0u) << "the document must have taken the empty path";
+    EXPECT_EQ(TitleOf(doc_id), "Title Of An Empty Document");
 }
 
 // A parse that dropped pages past the page limit publishes the document ready with

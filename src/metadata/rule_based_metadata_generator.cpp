@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "cortrix/metadata/rule_based_metadata_generator.h"
+#include "cortrix/common/doc_title.h"  // RealDocTitle / FilenameStem
 
 #include <chrono>
 #include <ctime>
@@ -35,9 +36,7 @@ std::string FormatIso8601Utc(int64_t epoch_ms) {
 // doc_title derivation (§9.quater.2): filename with the last extension stripped.
 // "report.pdf" → "report"; no-dot / leading-dot names (".gitignore") are returned unchanged.
 std::string DeriveDocTitle(const std::string& filename) {
-    auto dot = filename.find_last_of('.');
-    if (dot == std::string::npos || dot == 0) return filename;
-    return filename.substr(0, dot);
+    return cortrix::FilenameStem(filename);
 }
 
 // Join tags with single spaces (topics_rule_extracted derivation §9.quater.2 + block_text
@@ -156,7 +155,9 @@ nlohmann::json RuleBasedMetadataGenerator::DeriveDocFts5Columns(const GeneratorI
     nlohmann::json cols;
     cols["doc_id"] = input.doc_id;
     cols["filename"] = input.doc_metadata.filename;
-    cols["doc_title"] = DeriveDocTitle(input.doc_metadata.filename);
+    cols["doc_title"] = input.document_title.empty()
+                            ? DeriveDocTitle(input.doc_metadata.filename)
+                            : input.document_title;
     cols["topics_rule_extracted"] = JoinTags(input.file_info.tags, " ");
     // authors: business may self-fill custom_metadata.authors (D9 B' lock); else null.
     if (input.custom_metadata.is_object() && input.custom_metadata.contains("authors")) {
