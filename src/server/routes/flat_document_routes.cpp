@@ -143,9 +143,9 @@ bool ParseIncludeSummary(const httplib::Request& req, bool* out) {
 
 // The summary fields a listed document carries when ?include_summary=true, read from
 // its document-summary block. Only blocks the summary job finished are used (a status
-// that is present and not "generated" is skipped); of several, the last by block_id
-// (blocks carry no creation time). Metadata that does not parse keeps the text and
-// leaves one_liner null and keywords empty.
+// that is present and not "generated" is skipped); of several, the one with the highest
+// block_id, a fixed choice because blocks carry no order in time. Metadata that does
+// not parse keeps the text and leaves one_liner null and keywords empty.
 void AttachSummaries(nlohmann::json& doc_json, const DocSummaryRow* row) {
     doc_json["one_liner"] = nullptr;
     doc_json["summary_text"] = nullptr;
@@ -292,8 +292,8 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
         )
     );
 
-    // GET /api/v1/documents?namespace=&limit=&offset=&include_summary= — list (api/paths/documents.yaml
-    // listDocuments; namespace required). Reuses the per-NS façade list logic of the
+    // GET /api/v1/documents?namespace=&limit=&offset=&include_summary= — list
+    // (api/paths/documents.yaml listDocuments; namespace required). Reuses the per-NS façade list logic of the
     // nested route, reshaped into the spec {documents:[Document], total} body.
     server.Get("/api/v1/documents",
         WithAuth(auth, kPermRead,
@@ -359,14 +359,16 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
                                        rctx.request_id);
                         return;
                     }
-                    std::map<std::string, const DocSummaryRow*> newest;  // rows are in block_id order
+                    // Several summary blocks: one fixed pick, the highest block_id
+                    // (blocks carry no order in time).
+                    std::map<std::string, const DocSummaryRow*> chosen;
                     for (const auto& row : rows) {
-                        if (SummaryBlockUsable(row)) newest[row.doc_id] = &row;
+                        if (SummaryBlockUsable(row)) chosen[row.doc_id] = &row;
                     }
                     for (int i = offset; i < end; ++i) {
-                        auto it = newest.find(all_docs[i].doc_id);
+                        auto it = chosen.find(all_docs[i].doc_id);
                         AttachSummaries(docs_array[i - offset],
-                                        it == newest.end() ? nullptr : it->second);
+                                        it == chosen.end() ? nullptr : it->second);
                     }
                 }
 

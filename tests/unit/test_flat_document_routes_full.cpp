@@ -441,7 +441,7 @@ TEST_F(FlatDocRoutesFull, ListIncludeSummaryWithoutSummaryBlockGivesNulls) {
     EXPECT_EQ(d["keywords"], json::array());
 }
 
-TEST_F(FlatDocRoutesFull, ListIncludeSummaryUsesTheNewestOfTwoBlocks) {
+TEST_F(FlatDocRoutesFull, ListIncludeSummaryPicksTheHighestBlockIdOfTwoBlocks) {
     std::string id = SeedTitled("two.txt", "T");
     AddSummaryBlock(id, 201, "Old summary.", R"({"status":"generated","one_liner":"old","keywords":["o"]})");
     AddSummaryBlock(id, 202, "New summary.", R"({"status":"generated","one_liner":"new","keywords":["n"]})");
@@ -467,6 +467,27 @@ TEST_F(FlatDocRoutesFull, ListIncludeSummaryWithUnparseableMetadataKeepsTheText)
     EXPECT_EQ(d["summary_text"], "Text survives.");
     EXPECT_TRUE(d["one_liner"].is_null());
     EXPECT_EQ(d["keywords"], json::array());
+}
+
+// A failed summary read is an error, not a silently empty summary.
+TEST_F(FlatDocRoutesFull, ListIncludeSummaryStoreFailureIs500) {
+    SeedTitled("fail.txt", "T");
+    {
+        resource::NamespaceFacade facade(harness_->ipool(), "default");
+        ASSERT_TRUE(facade.Acquire().ok());
+        char* err = nullptr;
+        ASSERT_EQ(sqlite3_exec(facade.store().db_handle(),
+                               "ALTER TABLE blocks RENAME TO blocks_moved", nullptr, nullptr, &err),
+                  SQLITE_OK) << (err ? err : "");
+        sqlite3_free(err);
+    }
+    httplib::Client cli("127.0.0.1", port_);
+    auto res = cli.Get("/api/v1/documents?namespace=default&include_summary=true", ReadHeaders());
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 500) << res->body;
+    auto plain = cli.Get("/api/v1/documents?namespace=default", ReadHeaders());
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(plain->status, 200) << "the plain list does not read summaries";
 }
 
 TEST_F(FlatDocRoutesFull, ListIncludeSummaryReadsOnlyThePage) {
