@@ -1455,12 +1455,14 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
 
     // Docker QuickStart writes this marker only after it has ingested the
     // bundled fixture and completed a source-backed query with real embedding
-    // and reranker invocation counters. Native and non-QuickStart deployments
-    // do not set the environment variable, so their readiness contract is
-    // unchanged.
+    // and reranker invocation counters. The bootstrap has no API key, so it
+    // cannot write the proof file when authentication is enabled. Native and
+    // non-QuickStart deployments do not set the environment variable.
     const char* quickstart_ready_file_env =
         std::getenv("CORTRIX_QUICKSTART_READY_FILE");
-    if (quickstart_ready_file_env != nullptr && quickstart_ready_file_env[0] != '\0') {
+    const bool quickstart_demo_configured =
+        quickstart_ready_file_env != nullptr && quickstart_ready_file_env[0] != '\0';
+    if (quickstart_demo_configured && !config.auth.enabled) {
         const std::filesystem::path quickstart_ready_file(quickstart_ready_file_env);
         readiness.Register("quickstart_demo", [quickstart_ready_file]() {
             cortrix::health::ComponentReadiness r;
@@ -1479,6 +1481,9 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
             }
             return r;
         });
+    } else if (quickstart_demo_configured) {
+        CORTRIX_LOG_INFO("main",
+                         "QuickStart demo is not required for readiness because authentication is enabled");
     }
 
     // vector_index (F01) + memory_store (MEM): honest deferred. Both are PER-NAMESPACE in

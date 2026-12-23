@@ -79,6 +79,11 @@ HTTP_CODE="$(curl --silent --show-error --max-time 10 \
     "$BASE_URL/api/v1/namespaces")"
 case "$HTTP_CODE" in
     200|201|409) ;;
+    401)
+        # A request without a key returns 401 only when auth is enabled. In
+        # that case the server does not wait for the demo proof file.
+        echo "[quickstart] authentication is enabled; skipping the source-backed demo (the bootstrap has no API key)"
+        exit 0 ;;
     *) fail "namespace creation returned HTTP $HTTP_CODE" ;;
 esac
 

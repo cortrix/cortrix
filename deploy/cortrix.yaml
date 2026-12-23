@@ -20,7 +20,10 @@ server:
 # (secure-by-default); this dev compose ships with it off so the stack
 # is usable out of the box. PRODUCTION: set enabled: true and provision
 # api_keys (key_hash/tenant_id/permissions), or override via
-# CORTRIX_AUTH_ENABLED=true.
+# CORTRIX_AUTH_ENABLED=true. With auth enabled, QuickStart skips the demo and
+# readiness does not wait for it. deploy/docker-compose.yml passes only the
+# variables listed under its environment key, so add CORTRIX_AUTH_ENABLED
+# there to pass the override to the container.
 auth:
   enabled: false
 

@@ -188,9 +188,10 @@ done
 # 600-second grace period): the date stub reads the clock and the sleep stub
 # advances it, so minutes run in about a second. The server process starts at
 # second 0 and answers liveness from second LIVE_AT; the monitor first sees it
-# at its first check, second 30. Every other request answers HTTP 500, which
-# stops the bootstrap right after its liveness wait. The rest of the bootstrap
-# reads fixed /app and /data paths and runs only in the container.
+# at its first check, second 30. Every other request answers SIM_API_CODE
+# (HTTP 500 by default), which stops the bootstrap after the namespace request.
+# The rest of the bootstrap reads fixed /app and /data paths and runs only in
+# the container.
 mkdir -p "$STUB_DIR/sim-bin"
 cat > "$STUB_DIR/sim-bin/date" <<'STUB'
 #!/bin/bash
@@ -210,7 +211,7 @@ case "$*" in
         if [ "$(cat "$SIM_STATE/clock")" -ge "$LIVE_AT" ]; then printf 200; exit 0; fi
         printf 000
         exit 7 ;;
-    *) printf 500 ;;
+    *) printf '%s' "${SIM_API_CODE:-500}" ;;
 esac
 STUB
 cat > "$STUB_DIR/sim-bin/supervisorctl" <<'STUB'
@@ -244,6 +245,27 @@ bootstrap_passes_liveness() {  # simulated second at which the server starts ans
         bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1
     contains "$SIM_STATE/log" '[quickstart] creating the source-backed demo namespace'
 }
+
+sim_state bootstrap-auth-enabled
+if PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=0 SIM_API_CODE=401 \
+    CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+    bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1 &&
+   contains "$SIM_STATE/log" '[quickstart] authentication is enabled; skipping the source-backed demo (the bootstrap has no API key)' &&
+   [ ! -e "$SIM_STATE/quickstart/ready.json" ]; then
+    pass "QuickStart bootstrap skips the demo without writing proof on HTTP 401"
+else
+    fail "QuickStart bootstrap did not skip the demo cleanly on HTTP 401"
+fi
+
+sim_state bootstrap-namespace-error
+if ! PATH="$STUB_DIR/sim-bin:$PATH" LIVE_AT=0 SIM_API_CODE=500 \
+    CORTRIX_QUICKSTART_READY_FILE="$SIM_STATE/quickstart/ready.json" \
+    bash "$BOOTSTRAP" > "$SIM_STATE/log" 2>&1 &&
+   contains "$SIM_STATE/log" 'namespace creation returned HTTP 500'; then
+    pass "QuickStart bootstrap still fails on HTTP 500 from namespace creation"
+else
+    fail "QuickStart bootstrap did not report the namespace creation HTTP 500 failure"
+fi
 
 # The monitor's window: first seen at second 30 plus a 600-second grace period.
 if monitor_accepts 630 && ! monitor_accepts 631; then
