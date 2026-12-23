@@ -91,6 +91,50 @@ protected:
         std::system(("rm -rf " + base_).c_str());
     }
 
+    bool GetStartedServerReadiness(httplib::Response& response) {
+        std::string program = "cortrix-server";
+        std::string flag = "--config";
+        char* argv[] = {program.data(), flag.data(), config_path_.data()};
+        int rc = -1;
+        std::thread server([&] { rc = server::RunServer(3, argv); });
+
+        bool got = false;
+        for (int i = 0; i < 300 && !got; ++i) {
+            httplib::Client client("127.0.0.1", port_);
+            client.set_connection_timeout(0, 200000);
+            if (auto result = client.Get("/api/v1/system/health/ready")) {
+                response = *result;
+                got = true;
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+
+        ::raise(SIGTERM);
+        server.join();
+        EXPECT_EQ(rc, 0);
+        return got;
+    }
+
+    bool GetQuickStartReadiness(bool auth_enabled, httplib::Response& response) {
+        std::ofstream config(config_path_, std::ios::app);
+        config << "auth:\n  enabled: " << (auth_enabled ? "true" : "false") << '\n';
+        config.close();
+        if (!config) {
+            ADD_FAILURE() << "failed to write auth configuration";
+            return false;
+        }
+
+        const std::string ready_file = base_ + "/quickstart-ready.json";
+        if (::setenv("CORTRIX_QUICKSTART_READY_FILE", ready_file.c_str(), 1) != 0) {
+            ADD_FAILURE() << "failed to set the QuickStart readiness file path";
+            return false;
+        }
+        const bool got = GetStartedServerReadiness(response);
+        EXPECT_EQ(::unsetenv("CORTRIX_QUICKSTART_READY_FILE"), 0);
+        return got;
+    }
+
     std::string base_, data_dir_, log_file_, config_path_;
     int port_ = 0;
 };
@@ -189,29 +233,9 @@ TEST_F(BootstrapF42WiringTest, StartedServerRunsRequeueAndStartsCron) {
 // live component details the mirrors used to fake: catalog_db_open=true on the
 // open handle, workers>0 + queue_depth after spc_mgr.Start().
 TEST_F(BootstrapF42WiringTest, StartedServerServesRealReadinessProbes) {
-    std::string program = "cortrix-server";
-    std::string flag = "--config";
-    char* argv[] = {program.data(), flag.data(), config_path_.data()};
-    int rc = -1;
-    std::thread server([&] { rc = server::RunServer(3, argv); });
-
     httplib::Response ready_res;
-    bool got = false;
-    for (int i = 0; i < 300 && !got; ++i) {
-        httplib::Client cli("127.0.0.1", port_);
-        cli.set_connection_timeout(0, 200000);
-        if (auto r = cli.Get("/api/v1/system/health/ready")) {
-            ready_res = *r;
-            got = true;
-        } else {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-    }
-    ASSERT_TRUE(got) << "server did not answer /ready on port " << port_;
-
-    ::raise(SIGTERM);
-    server.join();
-    EXPECT_EQ(rc, 0);
+    ASSERT_TRUE(GetStartedServerReadiness(ready_res))
+        << "server did not answer /ready on port " << port_;
 
     nlohmann::json body = nlohmann::json::parse(ready_res.body,
                                                 /*cb=*/nullptr,
@@ -230,6 +254,34 @@ TEST_F(BootstrapF42WiringTest, StartedServerServesRealReadinessProbes) {
     EXPECT_EQ(comps["spc_pipeline"]["status"], "ok") << ready_res.body;
     EXPECT_GT(comps["spc_pipeline"]["workers"].get<int>(), 0) << ready_res.body;
     EXPECT_TRUE(comps["spc_pipeline"].contains("queue_depth")) << ready_res.body;
+}
+
+TEST_F(BootstrapF42WiringTest, StartedServerSkipsQuickStartDemoReadinessWhenAuthIsEnabled) {
+    httplib::Response response;
+    ASSERT_TRUE(GetQuickStartReadiness(true, response))
+        << "server did not answer /ready on port " << port_;
+
+    const auto body = nlohmann::json::parse(response.body, nullptr, false);
+    ASSERT_TRUE(body.contains("components")) << response.body;
+    const auto& components = body["components"];
+    EXPECT_TRUE(components.contains("catalog")) << response.body;
+    EXPECT_FALSE(components.contains("quickstart_demo")) << response.body;
+}
+
+TEST_F(BootstrapF42WiringTest, StartedServerWaitsForQuickStartDemoWhenAuthIsDisabled) {
+    httplib::Response response;
+    ASSERT_TRUE(GetQuickStartReadiness(false, response))
+        << "server did not answer /ready on port " << port_;
+
+    EXPECT_EQ(response.status, 503) << response.body;
+    const auto body = nlohmann::json::parse(response.body, nullptr, false);
+    ASSERT_TRUE(body.contains("components")) << response.body;
+    const auto& components = body["components"];
+    ASSERT_TRUE(components.contains("quickstart_demo")) << response.body;
+    const auto& demo = components["quickstart_demo"];
+    ASSERT_TRUE(demo.contains("status") && demo.contains("reason")) << response.body;
+    EXPECT_EQ(demo["status"], "not_ready") << response.body;
+    EXPECT_EQ(demo["reason"], "source_backed_demo_pending") << response.body;
 }
 
 TEST_F(BootstrapF42WiringTest, StartedServerRecordsUploadsInTheOperationLog) {
