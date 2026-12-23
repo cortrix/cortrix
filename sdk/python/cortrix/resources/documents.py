@@ -110,8 +110,14 @@ def _upload_body(
     return body
 
 
-def _list_params(namespace: str, limit: int, offset: int) -> dict[str, Any]:
-    return {"namespace": namespace, "limit": limit, "offset": offset}
+def _list_params(
+    namespace: str, limit: int, offset: int, include_summary: bool = False
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"namespace": namespace, "limit": limit, "offset": offset}
+    if include_summary:
+        # Sent only when true: the server default is false.
+        params["include_summary"] = "true"
+    return params
 
 
 def _document_params(namespace: str) -> dict[str, Any]:
@@ -249,13 +255,23 @@ class Documents(SyncResource):
         )
 
     def list(
-        self, namespace: str, *, limit: int = 50, offset: int = 0
+        self,
+        namespace: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        include_summary: bool = False,
     ) -> DocumentList:
-        """List documents. ``GET /documents?namespace=&limit=&offset=``."""
+        """List documents. ``GET /documents?namespace=&limit=&offset=``.
+
+        Every document has ``title`` (``None`` when it has none). With
+        ``include_summary=True`` each also has ``one_liner``, ``summary_text`` and
+        ``keywords``, read from the summary made at ingest (never computed on request).
+        """
         return self._client._request(
             "GET",
             PATH_DOCUMENTS,
-            params=_list_params(namespace, limit, offset),
+            params=_list_params(namespace, limit, offset, include_summary),
             response_model=DocumentList,
         )
 
@@ -367,12 +383,18 @@ class AsyncDocuments(AsyncResource):
         )
 
     async def list(
-        self, namespace: str, *, limit: int = 50, offset: int = 0
+        self,
+        namespace: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        include_summary: bool = False,
     ) -> DocumentList:
+        """List documents. See :meth:`Documents.list`."""
         return await self._client._request(
             "GET",
             PATH_DOCUMENTS,
-            params=_list_params(namespace, limit, offset),
+            params=_list_params(namespace, limit, offset, include_summary),
             response_model=DocumentList,
         )
 

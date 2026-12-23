@@ -89,8 +89,7 @@ def _clean_title(text):
 
 def _markdown_title(raw):
     """Text of the first non-empty line if it is a level-1 ATX heading, else ""."""
-    if raw.startswith("\ufeff"):
-        raw = raw[1:]
+    raw = raw.removeprefix("\ufeff")
     for line in raw.split("\n"):
         line = line.rstrip("\r")
         if not line.strip():

@@ -106,6 +106,65 @@ def test_list_pagination_params(api_base: str, client: Cortrix) -> None:
 
 
 @respx.mock
+def test_list_sends_include_summary_only_when_true(api_base: str, client: Cortrix) -> None:
+    route = respx.get(api_base + "/documents").mock(
+        return_value=httpx.Response(200, json={"documents": [], "total": 0})
+    )
+    client.documents.list("ns")
+    assert "include_summary" not in route.calls.last.request.url.params
+    client.documents.list("ns", include_summary=False)
+    assert "include_summary" not in route.calls.last.request.url.params
+    client.documents.list("ns", include_summary=True)
+    assert route.calls.last.request.url.params["include_summary"] == "true"
+
+
+@respx.mock
+def test_list_parses_title_and_summary_fields(api_base: str, client: Cortrix) -> None:
+    respx.get(api_base + "/documents").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "documents": [
+                    {
+                        "document_id": "d1",
+                        "status": "ready",
+                        "title": "Quarterly Report",
+                        "one_liner": "Q1 results",
+                        "summary_text": "Revenue grew.",
+                        "keywords": ["revenue", "q1"],
+                    },
+                    {"document_id": "d2", "status": "ready", "title": None},
+                ],
+                "total": 2,
+            },
+        )
+    )
+    out = client.documents.list("ns", include_summary=True)
+    first, second = out.documents
+    assert (first.title, first.one_liner, first.summary_text) == (
+        "Quarterly Report", "Q1 results", "Revenue grew.",
+    )
+    assert first.keywords == ["revenue", "q1"]
+    assert second.title is None and second.one_liner is None and second.keywords is None
+
+
+@respx.mock
+async def test_async_list_sends_include_summary_only_when_true() -> None:
+    from cortrix import AsyncCortrix
+
+    base = "http://cortrix.test"
+    route = respx.get(base + "/api/v1/documents").mock(
+        return_value=httpx.Response(200, json={"documents": [], "total": 0})
+    )
+    c = AsyncCortrix(base_url=base, api_key="k", max_retries=0)
+    await c.documents.list("ns")
+    assert "include_summary" not in route.calls.last.request.url.params
+    await c.documents.list("ns", include_summary=True)
+    assert route.calls.last.request.url.params["include_summary"] == "true"
+    await c.close()
+
+
+@respx.mock
 def test_get_document(api_base: str, client: Cortrix) -> None:
     route = respx.get(api_base + "/documents/doc_9").mock(
         return_value=httpx.Response(

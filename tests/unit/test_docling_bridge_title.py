@@ -4,7 +4,6 @@ Run with: python -m pytest tests/unit/test_docling_bridge_title.py
 """
 import importlib.util
 import os
-import sys
 import types
 
 import pytest

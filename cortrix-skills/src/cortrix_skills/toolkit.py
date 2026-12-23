@@ -98,6 +98,9 @@ def _to_dict(obj: Any) -> Any:
     return obj
 
 
+_SDK_ONLY_FIELDS = frozenset({"progress", "one_liner", "summary_text", "keywords"})
+
+
 class CortrixToolKit:
     """Cortrix tool surface for framework Agents (30 methods).
 
@@ -231,13 +234,23 @@ class CortrixToolKit:
         namespace: str = "",
         limit: int = 50,
         offset: int = 0,
+        include_summary: bool = False,
     ) -> dict:
         """List indexed documents in a namespace (GET /documents).
+
+        Every document has a ``title`` (None when it has none). With
+        ``include_summary=True`` each also has ``one_liner``, ``summary_text`` and
+        ``keywords``, read from the summary made at ingest.
 
         Pass-through GEN-Agent 4-field error response.
         """
         return _to_dict(
-            self._client.documents.list(self._ns(namespace), limit=limit, offset=offset)
+            self._client.documents.list(
+                self._ns(namespace),
+                limit=limit,
+                offset=offset,
+                include_summary=include_summary,
+            )
         )
 
     def cortrix_list_namespaces(self, limit: int = 50, offset: int = 0) -> dict:
@@ -770,8 +783,9 @@ class CortrixToolKit:
                 if key in seen:
                     continue
                 seen.add(key)
-                # The SDK type adds ``progress``, which the list endpoint never sends.
-                documents.append({k: v for k, v in doc.items() if k != "progress"})
+                # The SDK type adds ``progress``, which the list endpoint never sends, and
+                # the summary fields, which this scan does not ask for.
+                documents.append({k: v for k, v in doc.items() if k not in _SDK_ONLY_FIELDS})
             offset += _lookup.PAGE_SIZE
             if total is None:
                 if len(docs) < _lookup.PAGE_SIZE:

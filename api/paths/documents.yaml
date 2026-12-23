@@ -60,7 +60,11 @@ paths:
       tags: [public]
       operationId: listDocuments
       summary: List documents
-      description: List documents (paginated, Read+).
+      description: >-
+        List documents (paginated, Read+). Every document carries `title`, which is null
+        when the document has none. Add `include_summary=true` to get each document's
+        `one_liner`, `summary_text` and `keywords` as well; they are read from the summary
+        made at ingest and are never computed on request.
       x-cortrix-agent-workflow: public
       x-cortrix-retryable: true
       x-cortrix-retry-strategy: exponential_backoff
@@ -78,6 +82,15 @@ paths:
         - name: offset
           in: query
           schema: { type: integer, minimum: 0, default: 0 }
+        - name: include_summary
+          in: query
+          description: >-
+            When `true`, every document in the page also has `one_liner`, `summary_text`
+            and `keywords`, taken from the document summary made at ingest (null / `[]`
+            when the document has none yet). Accepts `true`, `false`, `1` or `0`; any
+            other value is a 400. When `false` or absent those three keys are not returned.
+          required: false
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: Document list
@@ -294,7 +307,11 @@ paths:
                   description: Optional custom metadata as a JSON string.
                 title:
                   type: string
-                  description: Optional document title.
+                  description: >-
+                    Optional document title. Without one, the document's title is taken from
+                    its own content when the parser finds one. A title equal to the file name
+                    is reported as null. Re-uploading unchanged content under the same name
+                    is skipped, title included: delete the document first to change it.
       responses:
         '201':
           description: Document uploaded (processing queued) / updated (reprocessing queued)

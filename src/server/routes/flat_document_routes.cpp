@@ -14,6 +14,7 @@
 #include "cortrix/auth/auth_middleware.h"
 #include "cortrix/server/http_server.h"
 #include "cortrix/agent_friendly/error.h"
+#include "cortrix/common/doc_title.h"   // RealDocTitle
 #include "cortrix/common/json_depth.h"  // metadata depth guard (DoS: deep-JSON dump)
 #include "cortrix/common/utf8_utils.h"  // sanitize stored names that are not UTF-8
 #include "cortrix/id/ulid.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <string>
 
 namespace cortrix {
@@ -57,6 +59,9 @@ nlohmann::json DocToSpecJson(const CortrixDoc& doc, const std::string& namespace
     d["document_id"] = doc.doc_id;
     d["namespace"] = namespace_id;
     d["filename"] = common::SanitizeUtf8(doc.source_path);
+    // The document's real title, or null: empty, or only the file name, reads as none.
+    const std::string title = RealDocTitle(doc.title, doc.source_path);
+    d["title"] = title.empty() ? nlohmann::json(nullptr) : nlohmann::json(title);
     d["source_type"] = doc.source_type;
     // source_ref carries the external origin locator when one exists (watch_dir data
     // dir, S3 URI for connector-ingested docs, …); empty for managed uploads whose
@@ -124,6 +129,54 @@ bool RequireNamespaceParam(const httplib::Request& req, httplib::Response& res,
         return false;
     }
     return true;
+}
+
+// Parse ?include_summary=. Absent is false; only true/false/1/0 are accepted.
+bool ParseIncludeSummary(const httplib::Request& req, bool* out) {
+    *out = false;
+    if (!req.has_param("include_summary")) return true;
+    const std::string v = req.get_param_value("include_summary");
+    if (v == "true" || v == "1") { *out = true; return true; }
+    if (v == "false" || v == "0") return true;
+    return false;
+}
+
+// The summary fields a listed document carries when ?include_summary=true, read from
+// its document-summary block. Only blocks the summary job finished are used (a status
+// that is present and not "generated" is skipped); of several, the last by block_id
+// (blocks carry no creation time). Metadata that does not parse keeps the text and
+// leaves one_liner null and keywords empty.
+void AttachSummaries(nlohmann::json& doc_json, const DocSummaryRow* row) {
+    doc_json["one_liner"] = nullptr;
+    doc_json["summary_text"] = nullptr;
+    doc_json["keywords"] = nlohmann::json::array();
+    if (!row) return;
+    if (!row->content_text.empty()) doc_json["summary_text"] = row->content_text;
+    if (row->metadata_json.empty()) return;
+    const nlohmann::json m =
+        nlohmann::json::parse(row->metadata_json, nullptr, /*allow_exceptions=*/false);
+    if (m.is_discarded() || !m.is_object()) return;
+    auto one = m.find("one_liner");
+    if (one != m.end() && one->is_string() && !one->get<std::string>().empty()) {
+        doc_json["one_liner"] = *one;
+    }
+    auto kw = m.find("keywords");
+    if (kw != m.end() && kw->is_array()) {
+        for (const auto& k : *kw) {
+            if (k.is_string()) doc_json["keywords"].push_back(k);
+        }
+    }
+}
+
+// True when a summary block should be shown: its status, if it has one, is "generated".
+bool SummaryBlockUsable(const DocSummaryRow& row) {
+    if (row.metadata_json.empty()) return true;
+    const nlohmann::json m =
+        nlohmann::json::parse(row.metadata_json, nullptr, /*allow_exceptions=*/false);
+    if (m.is_discarded() || !m.is_object()) return true;
+    auto st = m.find("status");
+    if (st == m.end()) return true;
+    return st->is_string() && st->get<std::string>() == "generated";
 }
 
 }  // namespace
@@ -239,7 +292,7 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
         )
     );
 
-    // GET /api/v1/documents?namespace=&limit=&offset= — list (api/paths/documents.yaml
+    // GET /api/v1/documents?namespace=&limit=&offset=&include_summary= — list (api/paths/documents.yaml
     // listDocuments; namespace required). Reuses the per-NS façade list logic of the
     // nested route, reshaped into the spec {documents:[Document], total} body.
     server.Get("/api/v1/documents",
@@ -255,6 +308,13 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
                     WriteJsonError(res, Status::NotFound(
                         "namespace not found: " + ns_name + ": " + acq.message()),
                         rctx.request_id);
+                    return;
+                }
+
+                bool include_summary = false;
+                if (!ParseIncludeSummary(req, &include_summary)) {
+                    WriteJsonError(res, Status::InvalidArgument(
+                        "include_summary must be true, false, 1 or 0"), rctx.request_id);
                     return;
                 }
 
@@ -287,6 +347,27 @@ void RegisterFlatDocumentRoutes(httplib::Server& server,
                 int end = std::min(offset + limit, total);
                 for (int i = offset; i < end; ++i) {
                     docs_array.push_back(DocToSpecJson(all_docs[i], ns_name));
+                }
+
+                // Summaries for this page only: one read for the page's documents.
+                if (include_summary && end > offset) {
+                    std::vector<std::string> page_ids;
+                    for (int i = offset; i < end; ++i) page_ids.push_back(all_docs[i].doc_id);
+                    std::vector<DocSummaryRow> rows;
+                    if (facade.store().doc_summary_blocks_get(page_ids, &rows) != 0) {
+                        WriteJsonError(res, Status::Internal("failed to read document summaries"),
+                                       rctx.request_id);
+                        return;
+                    }
+                    std::map<std::string, const DocSummaryRow*> newest;  // rows are in block_id order
+                    for (const auto& row : rows) {
+                        if (SummaryBlockUsable(row)) newest[row.doc_id] = &row;
+                    }
+                    for (int i = offset; i < end; ++i) {
+                        auto it = newest.find(all_docs[i].doc_id);
+                        AttachSummaries(docs_array[i - offset],
+                                        it == newest.end() ? nullptr : it->second);
+                    }
                 }
 
                 nlohmann::json out;

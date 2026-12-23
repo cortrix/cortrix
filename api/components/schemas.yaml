@@ -122,6 +122,39 @@ components:
         filename:
           type: string
           example: "contract_001.pdf"
+        title:
+          type: string
+          nullable: true
+          description: >-
+            The document's title, or null when it has none. It is the title the caller gave
+            on upload; when there is none, the title the parser found in the document's own
+            content (the first level-1 heading of a Markdown file, or a title item in a
+            Docling-parsed file such as a Word document). A title equal to the file name is
+            reported as null. PDFs currently have no title unless the caller gives one.
+            Documents ingested before this field existed are not backfilled. Reprocessing
+            a document keeps the stored title.
+          example: "Quarterly Report"
+        one_liner:
+          type: string
+          nullable: true
+          description: >-
+            One-line summary of the document. Only present when the list was requested with
+            `include_summary=true`. Null when the document has no summary. It is the summary
+            made at ingest, never computed on request.
+        summary_text:
+          type: string
+          nullable: true
+          description: >-
+            Summary text of the document. Only present when the list was requested with
+            `include_summary=true`. Null when the document has no summary. It is the summary
+            made at ingest, never computed on request.
+        keywords:
+          type: array
+          items: { type: string }
+          description: >-
+            Keywords from the document summary. Only present when the list was requested with
+            `include_summary=true`; an empty array when the document has none. It is the
+            summary made at ingest, never computed on request.
         source_type:
           type: string
           description: >
