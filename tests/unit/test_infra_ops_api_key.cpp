@@ -156,15 +156,15 @@ INSTANTIATE_TEST_SUITE_P(
     BadKeys, ApiKeyOpsMatrixBadKey,
     ::testing::Values(
         BadKeyCase{"", "UNAUTHORIZED", "API key is empty"},
-        BadKeyCase{"wrong", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"   ", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"\t", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"the-only-valid-key ", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{" the-only-valid-key", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"the-only-valid-key-extra", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"THE-ONLY-VALID-KEY", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"the_only_valid_key", "INVALID_API_KEY", "Invalid API key"},
-        BadKeyCase{"random-garbage-99", "INVALID_API_KEY", "Invalid API key"}));
+        BadKeyCase{"wrong", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"   ", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"\t", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"the-only-valid-key ", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{" the-only-valid-key", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"the-only-valid-key-extra", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"THE-ONLY-VALID-KEY", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"the_only_valid_key", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"},
+        BadKeyCase{"random-garbage-99", "INVALID_API_KEY", "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key"}));
 
 // -- LoadKeys multi-key resolution matrix ------------------------------------
 class ApiKeyOpsMatrixMultiKey : public ::testing::TestWithParam<int> {};

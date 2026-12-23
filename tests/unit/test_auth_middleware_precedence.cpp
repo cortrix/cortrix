@@ -116,7 +116,7 @@ TEST(AuthMiddlewarePrecedence, MissingBothHeaders401) {
     EXPECT_EQ(body["error"]["code"], "UNAUTHORIZED");
 }
 
-// --- An invalid token (no matching key) → 401 INVALID_API_KEY ---
+// --- An invalid token (no matching key) returns 401 with the registered auth code. ---
 TEST(AuthMiddlewarePrecedence, InvalidTokenRejected) {
     ApiKeyAuth auth;
     MakeAuth(auth, "good-key", "t", kPermRead);
@@ -131,7 +131,9 @@ TEST(AuthMiddlewarePrecedence, InvalidTokenRejected) {
     EXPECT_FALSE(cap.called);
     EXPECT_EQ(res.status, 401);
     auto body = json::parse(res.body);
-    EXPECT_EQ(body["error"]["code"], "INVALID_API_KEY");
+    EXPECT_EQ(body["error"]["code"], "CX_ERR_AUTH_INVALID_API_KEY");
+    EXPECT_EQ(body["error"]["category"], "auth");
+    EXPECT_EQ(body["error"]["retryable"], false);
 }
 
 // --- Invalid obs-context headers warn (X-Cortrix-Header-Warning) but STILL

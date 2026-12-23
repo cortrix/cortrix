@@ -108,7 +108,7 @@ TEST_F(AuthMiddlewareIntegrationTest, InvalidKeyReturns401) {
     EXPECT_EQ(res->status, 401);
 
     auto body = nlohmann::json::parse(res->body);
-    EXPECT_EQ(body["error"]["code"], "INVALID_API_KEY");
+    EXPECT_EQ(body["error"]["code"], "CX_ERR_AUTH_INVALID_API_KEY");
 }
 
 TEST_F(AuthMiddlewareIntegrationTest, InvalidFormatReturns401) {

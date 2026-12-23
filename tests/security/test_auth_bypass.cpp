@@ -179,7 +179,7 @@ TEST_F(AuthBypassTest, InvalidApiKey) {
     EXPECT_EQ(res->status, 401);
 
     auto body = json::parse(res->body);
-    EXPECT_EQ(body["error"]["code"], "INVALID_API_KEY");
+    EXPECT_EQ(body["error"]["code"], "CX_ERR_AUTH_INVALID_API_KEY");
 }
 
 // SEC-AUTH-005: Insufficient permissions → 403
