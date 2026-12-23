@@ -9,8 +9,9 @@ Invoked as a subprocess by cortrix::spc::DoclingParser:
 Emits the F06 §3.1 page-level JSON protocol on stdout:
 
     {"status": 0, "parser": "docling",
-     "metadata": {filename, doc_title, mime_type, file_size_bytes,
-                  page_count, doc_language, upload_timestamp, parse_time_ms},
+     "metadata": {filename, doc_title, content_title, mime_type,
+                  file_size_bytes, page_count, doc_language,
+                  upload_timestamp, parse_time_ms},
      "pages": [{"page_num", "page_text", "page_metadata": {...},
                 "paragraphs": [{text, page, section, type, confidence,
                                 language, char_offset, char_length}, ...]}, ...],
@@ -32,6 +33,7 @@ is unit-tested against a mock bridge. Real docling end-to-end is D3.5.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -74,6 +76,46 @@ def _error(status, msg, *, retryable=False, category="PERMANENT",
         "retry_after_ms": retry_after_ms,
         "structured_data": structured_data or {},
     }
+
+
+_MAX_TITLE_CHARS = 300
+_MD_H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$")
+
+
+def _clean_title(text):
+    """Trim, collapse inner whitespace and cut at 300 code points."""
+    return " ".join((text or "").split())[:_MAX_TITLE_CHARS].strip()
+
+
+def _markdown_title(raw):
+    """Text of the first non-empty line if it is a level-1 ATX heading, else ""."""
+    if raw.startswith("\ufeff"):
+        raw = raw[1:]
+    for line in raw.split("\n"):
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        m = _MD_H1.match(line)
+        return _clean_title(m.group(1)) if m else ""
+    return ""
+
+
+def _docling_title(doc):
+    """First non-blank item labelled exactly "title"; never a section header or
+    the document name. A failure here must not fail the parse."""
+    try:
+        for element in doc.iterate_items():
+            item = element[0] if isinstance(element, tuple) else element
+            label = getattr(item, "label", "")
+            label = getattr(label, "value", label)
+            if str(label or "").lower() != "title":
+                continue
+            title = _clean_title(getattr(item, "text", "") or "")
+            if title:
+                return title
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
 
 
 def _classify_type(element):
@@ -211,12 +253,15 @@ def _parse_plain_text(filepath, max_pages, lang_hint):
     except OSError:
         size = 0
 
+    content_title = _markdown_title(raw) if ext_is_md(filepath) else ""
+
     return {
         "status": OK if pages else EMPTY_DOCUMENT,
         "parser": "plaintext",
         "metadata": {
             "filename": filename,
             "doc_title": "",
+            "content_title": content_title,
             "mime_type": "text/markdown" if ext_is_md(filepath) else "text/plain",
             "file_size_bytes": size,
             "page_count": len(pages),
@@ -372,6 +417,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         "metadata": {
             "filename": filename,
             "doc_title": title,
+            "content_title": _docling_title(doc),
             "mime_type": "",
             "file_size_bytes": size,
             "page_count": len(pages),

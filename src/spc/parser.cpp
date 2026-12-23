@@ -102,6 +102,9 @@ DocumentMetadata ParseDocMeta(const nlohmann::json& j, const std::string& filepa
         m.filename = (slash == std::string::npos) ? filepath : filepath.substr(slash + 1);
     }
     m.doc_title = j.value("doc_title", "");
+    if (j.contains("content_title") && j["content_title"].is_string()) {
+        m.content_title = j["content_title"].get<std::string>();
+    }
     m.mime_type = j.value("mime_type", "");
     m.file_size_bytes = j.value("file_size_bytes", static_cast<int64_t>(0));
     m.page_count = j.value("page_count", -1);
