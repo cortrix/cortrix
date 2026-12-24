@@ -1,4 +1,8 @@
 #pragma once
+
+#include <string>
+
+#include "cortrix/async/f42_error.h"
 #include "cortrix/async/task_scheduler.h"
 #include "cortrix/server/i_task_submitter.h"
 
@@ -25,6 +29,17 @@ public:
 
     Result<async::TaskInfo> Submit(const async::SubmitRequest& req) override {
         auto enq = scheduler_->Enqueue(req);
+        if (!enq.ok()) {
+            // Enqueue storage errors come from the tasks database. Callers should
+            // wait and resubmit.
+            const std::string code = async::F42ErrorCodeString(async::F42ErrorCode::kStorageFailed);
+            const std::string prefix = code + ": ";
+            const std::string& message = enq.status().message();
+            if (message == code || message.rfind(prefix, 0) == 0) {
+                const std::string detail = message == code ? "" : message.substr(prefix.size());
+                return async::F42Status(async::F42ErrorCode::kServiceUnavailable, detail);
+            }
+        }
         if (enq.ok() && pool_) pool_->Notify();
         return enq;
     }

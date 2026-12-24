@@ -76,6 +76,7 @@ struct PerDocErrorInfo {
     ErrorCategory category;
     bool retryable;
     std::optional<int> retry_after_ms;
+    const char* component = nullptr;
 };
 
 const PerDocErrorInfo& ClassifyPerDocCode(const std::string& cx_code) {
@@ -86,7 +87,7 @@ const PerDocErrorInfo& ClassifyPerDocCode(const std::string& cx_code) {
     static const PerDocErrorInfo kInvalid    {ErrorCategory::kPermanent, false, std::nullopt};
     // F42 enqueue-path transient (tasks_db down) — surfaced when the seam itself
     // fails rather than an upstream per-doc check (retry the doc).
-    static const PerDocErrorInfo kServiceDown{ErrorCategory::kTransient, true,  10000};
+    static const PerDocErrorInfo kServiceDown{ErrorCategory::kTransient, true,  10000, "tasks_db"};
     static const PerDocErrorInfo kDefault    {ErrorCategory::kPermanent, false, std::nullopt};
 
     if (cx_code == "CX_ERR_NS_QUOTA_EXCEEDED")          return kQuota;       // F12 existing (quota)
@@ -199,10 +200,9 @@ nlohmann::json BatchSubmitService::MakeFailureItem(const std::string& doc_id,
     item["retryable"] = info.retryable;
     item["retry_after_ms"] = info.retry_after_ms.has_value()
         ? nlohmann::json(*info.retry_after_ms) : nlohmann::json(nullptr);
-    // structured_data left null at the batch layer — per-doc structured_data is
-    // produced by the originating Feature when the real pipeline is wired (D3.5);
-    // standalone the 5th field is present-and-null (schema-complete).
-    item["structured_data"] = nlohmann::json(nullptr);
+    // Include the unavailable component when the error identifies one.
+    item["structured_data"] = info.component
+        ? nlohmann::json{{"component", info.component}} : nlohmann::json(nullptr);
     // message: human-readable detail (the token prefix stripped).
     item["message"] = detail.empty() ? status.message() : detail;
     return item;
