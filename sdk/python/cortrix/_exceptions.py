@@ -232,6 +232,8 @@ CODE_EXCEPTION_MAP: dict[str, type[CortrixError]] = {
     "CX_ERR_AUTH_TOKEN_EXPIRED": AuthTokenExpiredError,
     "CX_ERR_AUTH_BOOTSTRAP_TOKEN_INVALID": AuthBootstrapTokenInvalidError,
     "CX_ERR_AUTH_INVALID_API_KEY": AuthInvalidApiKeyError,
+    # Servers through v1.0.0-rc.2 send this code without the prefix.
+    "INVALID_API_KEY": AuthInvalidApiKeyError,
     "CX_ERR_AUTH_ADMIN_REQUIRED": AuthAdminRequiredError,
     "CX_ERR_AUTH_TOKEN_VERIFICATION_FAILED": AuthTokenVerificationFailedError,
     "CX_ERR_AUTH_EMAIL_SEND_FAILED": AuthEmailSendFailedError,

@@ -6,6 +6,7 @@
 
 #include <openssl/evp.h>
 
+#include "cortrix/auth/auth_error.h"
 #include "cortrix/auth/api_key_service.h"
 
 namespace cortrix {
@@ -45,7 +46,7 @@ Status ApiKeyAuth::Authenticate(const std::string& bearer_token, AuthContext* co
                 return Status::Ok();
             }
         }
-        return Status::Unauthenticated("Invalid API key");
+        return auth::AuthStatus(auth::AuthErrorCode::kInvalidApiKey, "Invalid API key");
     }
 
     const auto& kc = it->second;

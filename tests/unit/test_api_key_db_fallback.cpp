@@ -4,7 +4,7 @@
 // tenant_id="default_tenant" (CE single-user model; the tenant seeded at startup). A regression here silently
 // over-grants, so each branch is asserted in isolation: DB-key valid → admin ctx,
 // DB-key invalid/revoked → Unauthenticated, static-config hit short-circuits DB,
-// and no-service-bound preserves the original "Invalid API key".
+// and a miss without a bound service returns CX_ERR_AUTH_INVALID_API_KEY.
 #include <gtest/gtest.h>
 
 #include <sqlite3.h>
@@ -66,7 +66,7 @@ TEST_F(ApiKeyDbFallbackTest, UnknownKeyWithServiceBoundIsUnauthenticated) {
     Status s = auth_.Authenticate("cortrix_sk_does_not_exist", &ctx);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kUnauthenticated);
-    EXPECT_EQ(s.message(), "Invalid API key");
+    EXPECT_EQ(s.message(), "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key");
 }
 
 // --- A revoked DB key is rejected by the fallback (ValidateApiKey fails) ---
@@ -80,6 +80,7 @@ TEST_F(ApiKeyDbFallbackTest, RevokedDbKeyRejected) {
     Status s = auth_.Authenticate(created.value().plaintext, &ctx);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kUnauthenticated);
+    EXPECT_EQ(s.message(), "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key");
 }
 
 // --- An expired DB key is rejected by the fallback ---
@@ -93,6 +94,7 @@ TEST_F(ApiKeyDbFallbackTest, ExpiredDbKeyRejected) {
     Status s = auth_.Authenticate(created.value().plaintext, &ctx);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kUnauthenticated);
+    EXPECT_EQ(s.message(), "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key");
 }
 
 // --- A static-config hit short-circuits the DB fallback (DB never consulted) ---
@@ -114,7 +116,7 @@ TEST_F(ApiKeyDbFallbackTest, StaticConfigHitShortCircuitsDb) {
     EXPECT_FALSE(ctx.is_admin());
 }
 
-// --- Without a bound service, a config miss preserves the original error ---
+// --- A config miss without a bound service returns the registered auth code ---
 TEST_F(ApiKeyDbFallbackTest, NoServiceBoundMissIsInvalidApiKey) {
     // db_keys_ is nullptr (SetApiKeyService never called).
     auto created = svc_->CreateApiKey("usr_owner", "agent-unbound");
@@ -123,7 +125,7 @@ TEST_F(ApiKeyDbFallbackTest, NoServiceBoundMissIsInvalidApiKey) {
     Status s = auth_.Authenticate(created.value().plaintext, &ctx);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kUnauthenticated);
-    EXPECT_EQ(s.message(), "Invalid API key");  // no fallback attempted
+    EXPECT_EQ(s.message(), "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key");
 }
 
 }  // namespace

@@ -58,7 +58,7 @@ TEST_F(ApiKeyAuthTest, AuthenticateInvalidKey) {
     Status s = auth_.Authenticate("wrong-key", &ctx);
     EXPECT_FALSE(s.ok());
     EXPECT_EQ(s.code(), StatusCode::kUnauthenticated);
-    EXPECT_EQ(s.message(), "Invalid API key");
+    EXPECT_EQ(s.message(), "CX_ERR_AUTH_INVALID_API_KEY: Invalid API key");
 }
 
 TEST_F(ApiKeyAuthTest, AuthenticateEmptyKey) {

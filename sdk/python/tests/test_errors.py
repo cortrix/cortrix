@@ -66,6 +66,7 @@ def test_l1_status_mapping(api_base: str, status: int, exc: type) -> None:
         ("CX_ERR_AUTH_INVALID_CREDENTIALS", AuthInvalidCredentialsError),
         ("CX_ERR_AUTH_TOKEN_EXPIRED", AuthTokenExpiredError),
         ("CX_ERR_AUTH_INVALID_API_KEY", AuthInvalidApiKeyError),
+        ("INVALID_API_KEY", AuthInvalidApiKeyError),
         ("CX_ERR_STORE_NOT_FOUND", StoreNotFoundError),
         ("CX_ERR_STORE_DB_ERROR", StoreDbError),
         ("CX_ERR_NAMESPACE_NOT_FOUND", NamespaceNotFoundError),
