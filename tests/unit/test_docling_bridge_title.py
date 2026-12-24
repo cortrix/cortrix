@@ -73,6 +73,14 @@ def test_markdown_closing_hashes_and_spaces(bridge, tmp_path):
     assert md["content_title"] == "Spaced out title"
 
 
+@pytest.mark.parametrize(
+    "line, title",
+    [("# Learning C#", "Learning C#"), ("# F# ##", "F#"), ("# Title #", "Title")],
+)
+def test_markdown_closing_hashes_need_a_space(bridge, tmp_path, line, title):
+    assert _parse(bridge, tmp_path, "a.md", line + "\n\ntext\n")["content_title"] == title
+
+
 def test_markdown_hash_without_space_is_not_a_heading(bridge, tmp_path):
     assert _parse(bridge, tmp_path, "a.md", "#hashtag\n\ntext\n")["content_title"] == ""
 

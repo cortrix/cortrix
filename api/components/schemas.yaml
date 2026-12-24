@@ -133,8 +133,8 @@ components:
             and its subtitle), the h1 of an HTML page (of several, the longest one
             contained in the page's title element, ignoring case, whitespace and a leading
             "Title:" in the h1; when none is, the first), or the first slide title of a
-            presentation. A title equal to the file name is reported as null. PDFs currently
-            have no title unless the caller gives one.
+            presentation. A title equal to the file name is reported as null. The parser
+            usually finds none in a PDF, so a PDF's title is null unless the caller gives one.
             Documents ingested before this field existed are not backfilled. Reprocessing
             a document keeps the stored title.
           example: "Quarterly Report"

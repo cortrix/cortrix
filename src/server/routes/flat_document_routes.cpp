@@ -61,7 +61,10 @@ nlohmann::json DocToSpecJson(const CortrixDoc& doc, const std::string& namespace
     d["filename"] = common::SanitizeUtf8(doc.source_path);
     // The document's real title, or null: empty, or only the file name, reads as none.
     const std::string title = RealDocTitle(doc.title, doc.source_path);
-    d["title"] = title.empty() ? nlohmann::json(nullptr) : nlohmann::json(title);
+    // An upload can store a title that is not UTF-8. Invalid bytes are replaced here, or
+    // that one document would make the whole list fail to serialize.
+    d["title"] = title.empty() ? nlohmann::json(nullptr)
+                               : nlohmann::json(common::SanitizeUtf8(title));
     d["source_type"] = doc.source_type;
     // source_ref carries the external origin locator when one exists (watch_dir data
     // dir, S3 URI for connector-ingested docs, …); empty for managed uploads whose

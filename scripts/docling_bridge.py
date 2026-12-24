@@ -79,7 +79,8 @@ def _error(status, msg, *, retryable=False, category="PERMANENT",
 
 
 _MAX_TITLE_CHARS = 300
-_MD_H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$")
+# A closing run of # counts only after a space, so "# Learning C#" keeps its last one.
+_MD_H1 = re.compile(r"^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 
 
 # Docling leaves this private-use character where a heading had a line break.

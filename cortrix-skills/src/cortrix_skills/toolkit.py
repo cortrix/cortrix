@@ -98,7 +98,8 @@ def _to_dict(obj: Any) -> Any:
     return obj
 
 
-_SDK_ONLY_FIELDS = frozenset({"progress", "one_liner", "summary_text", "keywords"})
+_SUMMARY_FIELDS = frozenset({"one_liner", "summary_text", "keywords"})
+_SDK_ONLY_FIELDS = _SUMMARY_FIELDS | {"progress"}
 
 
 class CortrixToolKit:
@@ -244,7 +245,7 @@ class CortrixToolKit:
 
         Pass-through GEN-Agent 4-field error response.
         """
-        return _to_dict(
+        page = _to_dict(
             self._client.documents.list(
                 self._ns(namespace),
                 limit=limit,
@@ -252,6 +253,13 @@ class CortrixToolKit:
                 include_summary=include_summary,
             )
         )
+        if not include_summary:
+            # The SDK type always has these fields; None would read as "no summary"
+            # when the summary was just not asked for.
+            for doc in page.get("documents") or []:
+                for name in _SUMMARY_FIELDS:
+                    doc.pop(name, None)
+        return page
 
     def cortrix_list_namespaces(self, limit: int = 50, offset: int = 0) -> dict:
         """List authorized namespaces (GET /namespaces).

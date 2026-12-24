@@ -384,6 +384,14 @@ TEST_F(FlatDocRoutesFull, ListTitleEmptyOrBlankIsNull) {
     EXPECT_TRUE(ListedByName(list, "blank.txt")["title"].is_null());
 }
 
+TEST_F(FlatDocRoutesFull, ListTitleWithInvalidUtf8IsReplacedNotFatal) {
+    SeedTitled("bad.txt", "a\xb1\xea" "b");
+    SeedTitled("good.txt", "caf\xc3\xa9");
+    auto list = ListJson();
+    EXPECT_EQ(ListedByName(list, "bad.txt")["title"], "a\xEF\xBF\xBD\xEF\xBF\xBD" "b");
+    EXPECT_EQ(ListedByName(list, "good.txt")["title"], "caf\xc3\xa9");
+}
+
 TEST_F(FlatDocRoutesFull, GetByIdCarriesTitle) {
     std::string id = SeedTitled("g.txt", "Got Title");
     httplib::Client cli("127.0.0.1", port_);
