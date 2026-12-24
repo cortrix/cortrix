@@ -33,6 +33,7 @@
 #include "cortrix/config/config.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -172,7 +173,7 @@ protected:
         setenv("CORTRIX_OPENAPI_ROOT", root_.c_str(), 1);
 
         config_.server.host = "127.0.0.1";
-        config_.server.port = 19700 + (getpid() % 250);
+        config_.server.port = cortrix::test::PickFreePort();
         config_.server.thread_count = 2;
         config_.auth.enabled = false;
         config_.ns.data_dir = data_dir_;

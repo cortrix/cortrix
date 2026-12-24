@@ -38,6 +38,7 @@
 #include "cortrix/tenant/quota_service.h"
 #include "cortrix/tenant/tenant_error.h"
 #include "cortrix/tenant/tenant_service.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -98,7 +99,7 @@ protected:
         });
 
         static std::atomic<unsigned> ctr{0};
-        port_ = 19500 + ((getpid() + ctr.fetch_add(1)) % 200);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterTenantRoutes(*server_, *tenant_svc_, *perm_svc_, *quota_svc_, *auth_);
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });

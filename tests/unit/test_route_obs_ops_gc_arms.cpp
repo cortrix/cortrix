@@ -24,7 +24,6 @@
 
 #include <sqlite3.h>
 
-#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -54,6 +53,7 @@
 #include "cortrix/server/routes/operations_routes.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -61,11 +61,6 @@ namespace {
 using json = nlohmann::json;
 using ::testing::_;
 using ::testing::Invoke;
-
-int ArmsPort(int base) {
-    static std::atomic<unsigned> ctr{0};
-    return base + ((getpid() + ctr.fetch_add(1)) % 200);
-}
 
 static ApiKeyConfig MakeKey(const std::string& plaintext, const std::string& tenant, int perms) {
     ApiKeyConfig k;
@@ -120,7 +115,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterOperationsRoutes(*server_, *logger_, *auth_);
-        port_ = ArmsPort(19010);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -225,7 +220,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterGcRoutes(*server_, *gc_, *sweeper_, *auth_);
-        port_ = ArmsPort(19050);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -315,7 +310,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterGcRoutes(*server_, *gc_, *sweeper_, *auth_);
-        port_ = ArmsPort(19080);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -445,7 +440,7 @@ protected:
         server_ = std::make_unique<httplib::Server>();
         RegisterTracesRoutesGlobal(*server_, global_db_, harness_->ipool(), global_config_, *auth_);
         RegisterInteractionsRoutesPerNs(*server_, harness_->ipool(), *auth_);
-        port_ = ArmsPort(19110);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
 
         httplib::Client cli("127.0.0.1", port_);

@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cortrix/middleware/admin_guard.h"
+#include "support/free_port.h"
 
 namespace cortrix::middleware {
 namespace {
@@ -92,7 +93,7 @@ TEST(AdminGuardDeniedBodyTest, MatchesAgentFriendlySchema) {
 class AdminGuardServerTest : public ::testing::Test {
 protected:
     void StartWith(AdminGuardConfig config) {
-        port_ = 19300 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         // Admin + business routes so we can exercise both path classes.
         svr_.Get("/api/v1/admin/ping",
                  [](const httplib::Request&, httplib::Response& res) {

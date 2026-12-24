@@ -23,6 +23,7 @@
 // [V6] Runtime namespace authorization seam over a real PermissionService
 // (the static per-key allow-list / can_access_namespace was removed).
 #include "unit/namespace_authz_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -96,7 +97,7 @@ protected:
         spc_ = std::make_unique<StubSPCManager>();
         handler_ = std::make_unique<UploadHandler>(config_.upload, *spc_);
 
-        port_ = 19300 + (getpid() % 500);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterDocumentRoutes(*server_, *handler_, harness_->ipool(), *auth_);
 

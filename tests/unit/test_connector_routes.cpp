@@ -40,6 +40,7 @@
 #include "cortrix/spc/spc_manager.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -138,7 +139,7 @@ protected:
         auth_ = std::make_unique<ApiKeyAuth>();
         auth_->set_enabled(false);
 
-        port_ = 18700 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         // F21: RegisterConnectorRoutes builds the DirWatcherRegistry from the F05
         // pool + the catalog router (ns_router_) + SPC; no NamespaceManager needed.

@@ -22,6 +22,7 @@
 #include "cortrix/config/config.h"
 #include "cortrix/logging/logging.h"
 #include "cortrix/server/bootstrap.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -47,11 +48,10 @@ protected:
         data_dir_ = base_ / "data";
         log_file_ = base_ / "server.log";
         config_path_ = base_ / "config.yaml";
-        // Ports distinct from the other in-process boot in this binary (18000 +
-        // pid % 10000) and from the metrics default 9091, so two sequential boots
-        // never contend for a listener.
-        port_ = 19000 + (getpid() % 10000);
-        metrics_port_ = 29000 + (getpid() % 10000);
+        // Free ports for both listeners, so the boot does not use the metrics
+        // default 9091.
+        port_ = cortrix::test::PickFreePort();
+        metrics_port_ = cortrix::test::PickFreePort();
         std::error_code ec;
         std::filesystem::remove_all(base_, ec);
         std::filesystem::create_directories(data_dir_);

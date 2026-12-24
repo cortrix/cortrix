@@ -69,6 +69,7 @@
 #include "cortrix/upload/upload_handler.h"
 #include "unit/ns_pool_test_helper.h"
 #include "unit/namespace_authz_test_helper.h"  // [V6] real PermissionService authz seam
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -219,7 +220,7 @@ protected:
         config_.embedding.dimension = 128;
         config_.auth.api_keys = {a_cfg, c_cfg};
 
-        port_ = 19500 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         config_.server.port = port_;
 
         // --- NamespaceManager (backs /api/v1/namespaces/:name GET & DELETE) ---

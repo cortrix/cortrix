@@ -18,6 +18,7 @@
 #include "cortrix/config/config.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -31,7 +32,7 @@ protected:
         std::system(("mkdir -p " + tmp_dir_).c_str());
 
         config_.server.host = "127.0.0.1";
-        config_.server.port = 19400 + (getpid() % 400);
+        config_.server.port = cortrix::test::PickFreePort();
         config_.server.thread_count = 2;
         config_.auth.enabled = false;
         config_.ns.data_dir = tmp_dir_;

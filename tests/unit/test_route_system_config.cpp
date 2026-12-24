@@ -22,6 +22,7 @@
 #include "cortrix/common/agent_llm_config.h"
 #include "cortrix/common/in_memory_global_config.h"
 #include "cortrix/server/routes/system_config_routes.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -57,7 +58,7 @@ protected:
         auth_->LoadKeys({admin_kc, user_kc});
 
         static std::atomic<unsigned> ctr{0};
-        port_ = 19850 + ((getpid() + ctr.fetch_add(1)) % 200);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterSystemConfigRoutes(*server_, *config_, *auth_);
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });

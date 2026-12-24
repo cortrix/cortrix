@@ -14,6 +14,7 @@
 #include "cortrix/auth/api_key_auth.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -31,7 +32,7 @@ protected:
         config_.ns.data_dir = tmp_dir_;
 
         // Find a free port
-        port_ = 18080 + (getpid() % 1000);
+        port_ = cortrix::test::PickFreePort();
         config_.server.port = port_;
 
         ns_mgr_ = std::make_unique<NamespaceManager>(config_.ns.data_dir);
@@ -203,7 +204,7 @@ TEST(SystemVersionEndpointTest, ReturnsVersion) {
     cortrix::deploy::RegisterHealthRoutes(
         svr, registry, [] { return false; }, cortrix::kCortrixVersion);
 
-    const int port = 18090 + (getpid() % 900);
+    const int port = cortrix::test::PickFreePort();
     std::thread t([&] { svr.listen("127.0.0.1", port); });
     httplib::Client cli("127.0.0.1", port);
     for (int i = 0; i < 50 && !cli.Get("/api/v1/system/version"); ++i) {

@@ -18,6 +18,7 @@
 #include "cortrix/observability/operation_log_schema.h"
 #include "cortrix/observability/operation_logger_impl.h"
 #include "cortrix/server/routes/operations_routes.h"
+#include "support/free_port.h"
 
 // F18a S3 coverage: GET /api/v1/operations route (§6.1). Exercises the 8 query
 // params, the admin cross-user permission gate (§6.1 permission grading), pagination +
@@ -68,7 +69,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterOperationsRoutes(*server_, *logger_, *auth_);
-        port_ = 19800 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

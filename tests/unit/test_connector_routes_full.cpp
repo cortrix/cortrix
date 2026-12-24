@@ -47,6 +47,7 @@
 #include "cortrix/spc/spc_manager.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -92,7 +93,7 @@ protected:
         auth_->set_enabled(false);  // no-auth CE mode: WithAuth grants admin
 
         static std::atomic<unsigned> ctr{0};
-        port_ = 19200 + ((::getpid() + ctr.fetch_add(1)) % 200);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterConnectorRoutes(*server_, connector_state_, harness_->ipool(),
                                 ns_router_, *spc_, *auth_);

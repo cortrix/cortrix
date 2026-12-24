@@ -14,12 +14,13 @@
 
 #include "cortrix/deploy/deploy_metrics.h"
 #include "cortrix/deploy/metrics_server.h"
+#include "support/free_port.h"
 
 namespace cortrix::deploy {
 namespace {
 
-// Pick a port unlikely to clash across parallel ctest shards.
-int TestPort() { return 19300 + (getpid() % 400); }
+// A port the OS reports as free.
+int TestPort() { return cortrix::test::PickFreePort(); }
 
 class MetricsServerTest : public ::testing::Test {
 protected:
@@ -132,7 +133,7 @@ TEST_F(MetricsServerTest, PortAccessorReflectsCtor) {
 
 // --- RegisterMetricsServer factory: builds + starts, BF source bound when set ---
 TEST_F(MetricsServerTest, RegisterMetricsServerFactoryStartsAndBindsBf) {
-    const int port = TestPort() + 1;
+    const int port = TestPort();
     BloomFilterMetricSource bf;
     bf.ready = [] { return true; };
     auto srv = RegisterMetricsServer(port, std::move(bf));
@@ -154,7 +155,7 @@ TEST_F(MetricsServerTest, RegisterMetricsServerFactoryStartsAndBindsBf) {
 
 // --- RegisterMetricsServer with an all-null BF source omits the BF gauges ---
 TEST_F(MetricsServerTest, RegisterMetricsServerNoBfSourceOmitsBfGauges) {
-    const int port = TestPort() + 2;
+    const int port = TestPort();
     auto srv = RegisterMetricsServer(port, BloomFilterMetricSource{});
     ASSERT_NE(srv, nullptr);
     const std::string body = srv->RenderAll();

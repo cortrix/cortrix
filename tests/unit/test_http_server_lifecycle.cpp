@@ -39,6 +39,7 @@
 #include "cortrix/server/http_server.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -67,9 +68,8 @@ protected:
         // not-found arms. Point the loader at our empty root.
         setenv("CORTRIX_OPENAPI_ROOT", root_.c_str(), 1);
 
-        static std::atomic<unsigned> port_ctr{0};
         config_.server.host = "127.0.0.1";
-        config_.server.port = 19850 + ((getpid() + port_ctr.fetch_add(1)) % 140);
+        config_.server.port = cortrix::test::PickFreePort();
         config_.server.thread_count = 2;
         config_.auth.enabled = auth_enabled_;
         config_.ns.data_dir = data_dir_;

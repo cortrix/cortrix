@@ -13,7 +13,6 @@
 // is non-copyable → built in place, passed by reference. No LLM / no real network.
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -29,6 +28,7 @@
 #include "cortrix/auth/bootstrap_handler.h"
 #include "cortrix/auth/platform_db.h"
 #include "cortrix/server/routes/auth_routes.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -37,11 +37,6 @@ using json = nlohmann::json;
 using auth::ApiKeyService;
 using auth::BootstrapHandler;
 using auth::PlatformDb;
-
-int UniquePort(int base) {
-    static std::atomic<unsigned> ctr{0};
-    return base + ((getpid() + ctr.fetch_add(1)) % 200);
-}
 
 // ===========================================================================
 // Bootstrap routes (GET + POST /api/v1/admin/bootstrap). NOT WithAuth-wrapped:
@@ -56,7 +51,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterBootstrapRoutes(*server_, *handler_);
-        port_ = UniquePort(19880);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -172,7 +167,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterApiKeyRoutes(*server_, *keys_, *auth_);
-        port_ = UniquePort(19920);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -301,7 +296,7 @@ protected:
         auth_->set_enabled(auth_enabled);
         server_ = std::make_unique<httplib::Server>();
         RegisterAuthSessionRoute(*server_, *auth_);
-        port_ = UniquePort(19960);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }

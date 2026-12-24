@@ -25,6 +25,7 @@
 #include "cortrix/store/cortrix_store.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 // OPEN-2 GC routes: GcStatus contract shape, X-Ops-Confirm gating, restore
 // PartialSuccessById, admin (kPermAdmin) gating, maintenance vacuum/reindex.
@@ -77,7 +78,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterGcRoutes(*server_, *gc_, *sweeper_, *auth_);
-        port_ = 19400 + (getpid() % 300);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

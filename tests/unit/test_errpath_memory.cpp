@@ -31,6 +31,7 @@
 
 #include "mock_spc_manager.h"
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -98,7 +99,7 @@ protected:
         svr_ = std::make_unique<httplib::Server>();
         RegisterMemoryRoutes(*svr_, auth_, harness_->ipool(), mock_spc_, *embedder_,
                              *classifier_, *fusion_, config_.memory, services_);
-        port_ = 19090 + ((getpid() + 13) % 900);
+        port_ = cortrix::test::PickFreePort();
         svr_thread_ = std::thread([this] { svr_->listen("127.0.0.1", port_); });
         for (int i = 0; i < 50 && !svr_->is_running(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

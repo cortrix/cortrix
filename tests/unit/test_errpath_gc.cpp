@@ -32,6 +32,7 @@
 #include "cortrix/server/routes/gc_routes.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 // ===========================================================================
 // GcManager direct error paths (CX_ERR_GC_INTERNAL / VACUUM / REINDEX).
@@ -152,7 +153,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterGcRoutes(*server_, *gc_, *sweeper_, *auth_);
-        port_ = 19700 + (getpid() % 250);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

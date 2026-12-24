@@ -115,8 +115,12 @@ TEST(CleanupSchedulerLoopTest, BackgroundLoopFiresCatchUpThenInterval) {
     s.RegisterTable("t", [&] { ++n; });
     s.set_test_interval_ms(20);  // fast loop instead of UTC 02:00
     s.StartScheduler();          // catch-up sweep + periodic
-    // Wait for the catch-up + a couple of interval sweeps.
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    // Wait for the catch-up + an interval sweep; poll so a busy machine only
+    // makes the test slower.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (n.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     s.StopScheduler();
     EXPECT_GE(n.load(), 2);  // catch-up (1) + >=1 interval fire
 }
