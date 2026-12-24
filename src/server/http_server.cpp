@@ -2,6 +2,7 @@
 #include "cortrix/server/http_server.h"
 #include "cortrix/auth/auth_middleware.h"
 #include "cortrix/agent_friendly/error.h"       // GEN-Agent error category enum
+#include "cortrix/catalog/catalog_error.h"
 #include "cortrix/catalog/i_ns_router.h"        // F12 INSRouter (F13 create path)
 #include "cortrix/catalog/catalog_types.h"      // NSMetadata
 #include "cortrix/resource/namespace_facade.h"  // per-request façade over F05 pool
@@ -323,6 +324,22 @@ ResolvedError ResolveError(const Status& status) {
 }  // namespace
 
 std::string ResolvedErrorCode(const Status& status) { return ResolveError(status).code; }
+
+nlohmann::json NamespaceErrorData(const Status& status, const std::string& ns_id,
+                                 const std::string& tenant_id) {
+    using catalog::CatalogErrorCode;
+    using catalog::CatalogErrorCodeString;
+
+    const auto code = ResolvedErrorCode(status);
+    if (code == CatalogErrorCodeString(CatalogErrorCode::kNsNotFound) ||
+        code == CatalogErrorCodeString(CatalogErrorCode::kNsAlreadyExists)) {
+        return {{"ns_id", ns_id}};
+    }
+    if (!tenant_id.empty() && code == CatalogErrorCodeString(CatalogErrorCode::kTenantNotFound)) {
+        return {{"tenant_id", tenant_id}};
+    }
+    return nlohmann::json::object();
+}
 
 namespace {
 
@@ -727,7 +744,7 @@ void CortrixHttpServer::RegisterSystemRoutes() {
         nlohmann::json ns_json;
         Status s = BuildNamespaceJson(name, &ns_json);
         if (!s.ok()) {
-            WriteJsonError(res, s, rctx.request_id);
+            WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name), rctx.request_id);
             return;
         }
 
@@ -922,7 +939,7 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                          if (ns_router_) {
                              // F13: route creation through the F12 catalog (single SoT). The
                              // router's Status carries the CX_ERR_NS_* token, so already-exists
-                             // → 409 / quota → 403 fall out of WriteJsonError unchanged.
+                             // → 409 / quota → 403 follow from the router's Status.
                              cortrix::catalog::NSMetadata meta;
                              meta.namespace_id = name;
                              meta.name = name;
@@ -934,7 +951,9 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                                                                           : rctx.auth.tenant_id;
                              Status s = ns_router_->CreateNamespace(meta);
                              if (!s.ok()) {
-                                 WriteJsonError(res, s, rctx.request_id);
+                                 WriteJsonErrorWithData(
+                                     res, s, NamespaceErrorData(s, name, meta.tenant_id),
+                                     rctx.request_id);
                                  return;
                              }
                              // Read the row back from the same SoT for created_at; a fresh NS
@@ -997,7 +1016,7 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                 if (ns_router_) {
                     // F13: route creation through the F12 catalog (single SoT). The
                     // router's Status carries the CX_ERR_NS_* token, so already-exists
-                    // → 409 / quota → 403 fall out of WriteJsonError unchanged.
+                    // → 409 / quota → 403 follow from the router's Status.
                     cortrix::catalog::NSMetadata meta;
                     meta.namespace_id = name;
                     meta.name = name;
@@ -1009,7 +1028,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                         rctx.auth.tenant_id.empty() ? "default_tenant" : rctx.auth.tenant_id;
                     Status s = ns_router_->CreateNamespace(meta);
                     if (!s.ok()) {
-                        WriteJsonError(res, s, rctx.request_id);
+                        WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name, meta.tenant_id),
+                                               rctx.request_id);
                         return;
                     }
                     // Read the row back from the same SoT for created_at; a fresh NS
@@ -1080,7 +1100,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                               nlohmann::json resp;
                               Status s = BuildNamespaceJson(name, &resp);
                               if (!s.ok()) {
-                                  WriteJsonError(res, s, rctx.request_id);
+                                  WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name),
+                                                         rctx.request_id);
                                   return;
                               }
 
@@ -1095,7 +1116,7 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                      nlohmann::json resp;
                      Status s = BuildNamespaceJson(name, &resp);
                      if (!s.ok()) {
-                         WriteJsonError(res, s, rctx.request_id);
+                         WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name), rctx.request_id);
                          return;
                      }
 
@@ -1113,7 +1134,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
 
                                  Status s = DeleteNamespaceUnified(name);
                                  if (!s.ok()) {
-                                     WriteJsonError(res, s, rctx.request_id);
+                                     WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name),
+                                                            rctx.request_id);
                                      return;
                                  }
 
@@ -1129,7 +1151,8 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
 
                         Status s = DeleteNamespaceUnified(name);
                         if (!s.ok()) {
-                            WriteJsonError(res, s, rctx.request_id);
+                            WriteJsonErrorWithData(res, s, NamespaceErrorData(s, name),
+                                                   rctx.request_id);
                             return;
                         }
 
