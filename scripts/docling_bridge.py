@@ -31,6 +31,7 @@ this script reports MISSING_DEPENDENCY cleanly, and DoclingParser wrapper logic
 is unit-tested against a mock bridge. Real docling end-to-end is D3.5.
 """
 import argparse
+import difflib
 import json
 import os
 import re
@@ -82,9 +83,14 @@ _MAX_TITLE_CHARS = 300
 _MD_H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$")
 
 
+# Docling leaves this private-use character where a heading had a line break.
+_LINE_BREAK_MARK = "\ue000"
+
+
 def _clean_title(text):
     """Trim, collapse inner whitespace and cut at 300 code points."""
-    return " ".join((text or "").split())[:_MAX_TITLE_CHARS].strip()
+    text = (text or "").replace(_LINE_BREAK_MARK, " ")
+    return " ".join(text.split())[:_MAX_TITLE_CHARS].strip()
 
 
 def _markdown_title(raw):
@@ -99,22 +105,90 @@ def _markdown_title(raw):
     return ""
 
 
-def _docling_title(doc):
-    """First non-blank item labelled exactly "title"; never a section header or
-    the document name. A failure here must not fail the parse."""
+# A heading matches the page's own <title> when a run of at least this share of its
+# letters and digits appears there.
+_PAGE_TITLE_MATCH = 0.6
+
+
+def _label_of(item):
+    label = getattr(item, "label", "")
+    return str(getattr(label, "value", label) or "").lower()
+
+
+def _title_blocks(doc):
+    """Title items grouped into runs: items with no other content between them share a
+    run. An item with neither text nor a picture or table role (an empty paragraph)
+    does not end a run."""
+    blocks = []
+    in_run = False
+    for element in doc.iterate_items():
+        item = element[0] if isinstance(element, tuple) else element
+        label = _label_of(item)
+        text = _clean_title(getattr(item, "text", ""))
+        if label == "title":
+            if text:
+                if in_run:
+                    blocks[-1].append(text)
+                else:
+                    blocks.append([text])
+                in_run = True
+        elif text or label in ("picture", "table"):
+            in_run = False
+    return blocks
+
+
+def _page_title(doc):
+    """The HTML <title>, which Docling keeps outside the body as a furniture item."""
+    for item in getattr(doc, "texts", None) or []:
+        layer = getattr(item, "content_layer", "")
+        layer = str(getattr(layer, "value", layer) or "").lower()
+        if layer == "furniture" and _label_of(item) == "title":
+            return _clean_title(getattr(item, "text", ""))
+    return ""
+
+
+def _letters(text):
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
+def _match_page_title(headings, page_title):
+    """The longest heading that matches the page's <title>, or "" when none does."""
+    page = _letters(page_title)
+    best = ""
+    for heading in headings:
+        own = _letters(heading)
+        if not own or not page:
+            continue
+        run = difflib.SequenceMatcher(None, own, page, autojunk=False).find_longest_match(
+            0, len(own), 0, len(page)
+        )
+        if run.size >= _PAGE_TITLE_MATCH * len(own) and len(own) > len(_letters(best)):
+            best = heading
+    return best
+
+
+def _docling_title(doc, ext):
+    """The document's title from items labelled exactly "title"; never a section header
+    or the document name. With several title items:
+
+    - Word: consecutive ones are a title and its subtitle, joined in order; later ones
+      are ignored.
+    - HTML: the h1 that matches the page's <title>, else the first.
+    - Anything else (slides): the first.
+
+    A failure here must not fail the parse."""
     try:
-        for element in doc.iterate_items():
-            item = element[0] if isinstance(element, tuple) else element
-            label = getattr(item, "label", "")
-            label = getattr(label, "value", label)
-            if str(label or "").lower() != "title":
-                continue
-            title = _clean_title(getattr(item, "text", "") or "")
-            if title:
-                return title
+        blocks = _title_blocks(doc)
+        if not blocks:
+            return ""
+        if ext == ".docx":
+            return _clean_title(" ".join(blocks[0]))
+        headings = [text for block in blocks for text in block]
+        if ext in (".html", ".htm") and len(headings) > 1:
+            return _match_page_title(headings, _page_title(doc)) or headings[0]
+        return headings[0]
     except Exception:  # noqa: BLE001
         return ""
-    return ""
 
 
 def _classify_type(element):
@@ -416,7 +490,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         "metadata": {
             "filename": filename,
             "doc_title": title,
-            "content_title": _docling_title(doc),
+            "content_title": _docling_title(doc, os.path.splitext(filepath)[1].lower()),
             "mime_type": "",
             "file_size_bytes": size,
             "page_count": len(pages),

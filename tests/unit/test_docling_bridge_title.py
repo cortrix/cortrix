@@ -89,15 +89,19 @@ def test_over_long_title_is_cut_at_300_code_points(bridge, tmp_path):
 # --- Docling path, with a fake document object -------------------------------------
 
 class _Item:
-    def __init__(self, label, text):
+    def __init__(self, label, text, layer="body"):
         self.label = label
         self.text = text
+        self.content_layer = layer
 
 
 class _Doc:
-    def __init__(self, items=None, boom=False):
+    def __init__(self, items=None, page_title=None, boom=False):
         self._items = items or []
         self._boom = boom
+        self.texts = list(self._items)
+        if page_title is not None:
+            self.texts.insert(0, _Item("title", page_title, layer="furniture"))
 
     def iterate_items(self):
         if self._boom:
@@ -106,36 +110,115 @@ class _Doc:
             yield (it, 0)
 
 
-def test_docling_first_title_item_wins(bridge):
-    doc = _Doc([_Item("section_header", "Intro"), _Item("title", "  Real \n Title "),
-                _Item("title", "Second")])
-    assert bridge._docling_title(doc) == "Real Title"
+def _title(bridge, items, ext=".docx", page_title=None):
+    return bridge._docling_title(_Doc(items, page_title), ext)
 
 
 def test_docling_label_enum_value_is_read(bridge):
     label = types.SimpleNamespace(value="title")
-    assert bridge._docling_title(_Doc([_Item(label, "Enum Title")])) == "Enum Title"
+    assert _title(bridge, [_Item(label, "Enum Title")]) == "Enum Title"
 
 
-def test_docling_only_section_headers_gives_no_title(bridge):
-    doc = _Doc([_Item("section_header", "A"), _Item("text", "B")])
-    assert bridge._docling_title(doc) == ""
+@pytest.mark.parametrize("ext", [".docx", ".html", ".pptx", ".pdf"])
+def test_docling_single_title_is_used_for_every_format(bridge, ext):
+    items = [_Item("section_header", "Intro"), _Item("title", "  Real \n Title ")]
+    assert _title(bridge, items, ext, page_title="Something else") == "Real Title"
 
 
-def test_docling_blank_title_is_skipped(bridge):
-    doc = _Doc([_Item("title", "   "), _Item("title", "Next")])
-    assert bridge._docling_title(doc) == "Next"
+@pytest.mark.parametrize("ext", [".docx", ".html", ".pptx", ".pdf"])
+def test_docling_only_section_headers_gives_no_title(bridge, ext):
+    items = [_Item("section_header", "A"), _Item("text", "B")]
+    assert _title(bridge, items, ext, page_title="Page") == ""
 
 
 def test_docling_never_falls_back_to_document_name(bridge):
     doc = _Doc([_Item("text", "body")])
     doc.name = "scan_0001"
-    assert bridge._docling_title(doc) == ""
+    assert bridge._docling_title(doc, ".docx") == ""
 
 
 def test_docling_exception_is_isolated(bridge):
-    assert bridge._docling_title(_Doc(boom=True)) == ""
+    assert bridge._docling_title(_Doc(boom=True), ".docx") == ""
 
 
-def test_docling_long_title_is_cut(bridge):
-    assert len(bridge._docling_title(_Doc([_Item("title", "x " * 400)]))) <= 300
+def test_docling_line_break_mark_becomes_a_space(bridge):
+    assert _title(bridge, [_Item("title", "Annual Report \ue000 Growth")]) == "Annual Report Growth"
+
+
+# Word: a title and its subtitle, both in the Title style
+
+def test_word_consecutive_titles_are_joined_in_order(bridge):
+    items = [_Item("title", "Spring Contest 2026"), _Item("title", "Team Roles"),
+             _Item("text", "Body")]
+    assert _title(bridge, items) == "Spring Contest 2026 Team Roles"
+
+
+def test_word_blank_items_do_not_split_a_title(bridge):
+    items = [_Item("title", "Main"), _Item("text", "  "), _Item("title", " "),
+             _Item("title", "Sub")]
+    assert _title(bridge, items) == "Main Sub"
+
+
+@pytest.mark.parametrize("between", [_Item("text", "Intro"), _Item("table", ""),
+                                     _Item("picture", "")])
+def test_word_titles_after_other_content_are_ignored(bridge, between):
+    items = [_Item("title", "Handbook"), between, _Item("title", "Chapter 1"),
+             _Item("title", "Chapter 2")]
+    assert _title(bridge, items) == "Handbook"
+
+
+def test_word_joined_title_is_cut_at_300_code_points(bridge):
+    items = [_Item("title", "a" * 200), _Item("title", "b" * 200)]
+    assert _title(bridge, items) == "a" * 200 + " " + "b" * 99
+
+
+# HTML: several h1 headings
+
+def _page(*headings):
+    items = []
+    for h in headings:
+        items += [_Item("title", h), _Item("text", "body")]
+    return items
+
+
+def test_html_heading_that_matches_the_page_title_wins(bridge):
+    items = _page("Computer Science > Databases", "Title: Fast Joins in Practice", "Demos")
+    page = "[2601.00001] Fast Joins in Practice"
+    assert _title(bridge, items, ".html", page) == "Title: Fast Joins in Practice"
+
+
+def test_html_first_heading_when_none_matches(bridge):
+    items = _page("Know what you store", "Next steps")
+    assert _title(bridge, items, ".html", "Investor deck v4") == "Know what you store"
+
+
+@pytest.mark.parametrize("page_title", [None, "", " - | "])
+def test_html_first_heading_without_a_usable_page_title(bridge, page_title):
+    assert _title(bridge, _page("First", "Second"), ".html", page_title) == "First"
+
+
+def test_html_longest_match_wins(bridge):
+    items = _page("Guide", "Upgrade Guide")
+    assert _title(bridge, items, ".htm", "Upgrade Guide | Docs") == "Upgrade Guide"
+
+
+def test_html_consecutive_headings_are_not_joined(bridge):
+    items = [_Item("title", "Guides"), _Item("title", "1 - Upload"), _Item("text", "body")]
+    assert _title(bridge, items, ".html", "Guides | Docs") == "Guides"
+
+
+def test_html_page_title_alone_is_not_a_title(bridge):
+    assert _title(bridge, [_Item("text", "body")], ".html", "Home") == ""
+
+
+def test_html_partial_overlap_below_the_threshold_does_not_match(bridge):
+    items = _page("Overview", "abcdefghij")
+    assert _title(bridge, items, ".html", "abcde") == "Overview"
+    assert _title(bridge, items, ".html", "abcdef") == "abcdefghij"
+
+
+# Slides: one title per slide
+
+def test_slides_first_title_wins_even_when_titles_are_consecutive(bridge):
+    items = [_Item("title", "  "), _Item("title", "Kickoff"), _Item("title", "Agenda")]
+    assert _title(bridge, items, ".pptx") == "Kickoff"
