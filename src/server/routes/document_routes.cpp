@@ -8,6 +8,7 @@
 #include "cortrix/deploy/disk_monitor.h"     // [D3.5 gap②] disk pressure gate
 #include "cortrix/agent_friendly/error.h"    // CX_ERR_DISK_FULL body serialization
 #include "cortrix/common/json_depth.h"       // metadata depth guard (DoS: deep-JSON dump)
+#include "cortrix/common/utf8_utils.h"       // reject non-UTF-8 names on write, sanitize on read
 #include "cortrix/spc/parser_factory.h"      // supported extension list for 415 bodies
 
 #include <nlohmann/json.hpp>
@@ -109,6 +110,15 @@ void RegisterDocumentRoutes(httplib::Server& server,
                     WriteJsonError(res, Status::InvalidArgument("missing filename"), rctx.request_id);
                     return;
                 }
+                // Non-UTF-8 bytes would be stored and later break JSON serialization
+                // of every response that lists this document. Never echo the bytes.
+                if (!common::IsWellFormedUtf8(file.filename)) {
+                    WriteJsonError(res,
+                                   Status::InvalidArgument("file name is not valid UTF-8; send the "
+                                                           "multipart file name encoded as UTF-8"),
+                                   rctx.request_id);
+                    return;
+                }
 
                 if (req.files.count("file") > 1) {
                     CORTRIX_LOG_WARN("upload", "multiple files received, using first");
@@ -148,6 +158,11 @@ void RegisterDocumentRoutes(httplib::Server& server,
                 }
                 if (req.has_file("title")) {
                     upload_req.title = req.get_file_value("title").content;
+                    if (!common::IsWellFormedUtf8(upload_req.title)) {
+                        WriteJsonError(res, Status::InvalidArgument("title is not valid UTF-8"),
+                                       rctx.request_id);
+                        return;
+                    }
                 }
 
                 // Handle upload — pass the narrow per-request windows from the façade.
@@ -285,7 +300,8 @@ void RegisterDocumentRoutes(httplib::Server& server,
                 nlohmann::json body;
                 body["doc_id"] = doc.doc_id;
                 body["source_type"] = doc.source_type;
-                body["source_path"] = doc.source_path;
+                // Stored names may predate validation; keep the response serializable.
+                body["source_path"] = common::SanitizeUtf8(doc.source_path);
                 body["status"] = DocStatusToString(doc.status);
                 body["error_message"] = doc.error_message;
                 body["block_count"] = doc.block_count;
@@ -365,8 +381,8 @@ void RegisterDocumentRoutes(httplib::Server& server,
                     nlohmann::json d;
                     d["doc_id"] = doc.doc_id;
                     d["source_type"] = doc.source_type;
-                    d["source_path"] = doc.source_path;
-                    d["source_ref"] = doc.source_ref;
+                    d["source_path"] = common::SanitizeUtf8(doc.source_path);
+                    d["source_ref"] = common::SanitizeUtf8(doc.source_ref);
                     d["status"] = DocStatusToString(doc.status);
                     d["block_count"] = real_block_count;
                     d["content_hash"] = doc.content_hash;

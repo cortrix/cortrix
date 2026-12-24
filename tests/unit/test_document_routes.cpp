@@ -14,6 +14,7 @@
 #include "cortrix/spc/spc_manager.h"
 #include "cortrix/config/config.h"
 #include "cortrix/server/http_server.h"
+#include "cortrix/resource/namespace_facade.h"
 #include "cortrix/common/data_types.h"
 
 // D3.5 wire⑤c: document routes now take a resource::INamespacePool& (was the MVP
@@ -124,6 +125,33 @@ protected:
         return {{"Authorization", "Bearer " + read_key_}};
     }
 
+    // Seed a document straight through the handler, bypassing the route's UTF-8 check
+    // (models rows stored by older versions or by a watched directory).
+    std::string SeedDoc(const std::string& filename) {
+        resource::NamespaceFacade facade(harness_->ipool(), "default");
+        EXPECT_TRUE(facade.Acquire().ok());
+        const std::string content = "seed " + std::to_string(seed_counter_++);
+        UploadRequest req;
+        req.namespace_name = "default";
+        req.filename = filename;
+        req.mime_type = "text/plain";
+        req.file_data = content.data();
+        req.file_size = content.size();
+        UploadResult result;
+        Status s = handler_->HandleUpload(req, facade.store(), facade.blob(), &result);
+        EXPECT_TRUE(s.ok()) << s.message();
+        return result.doc_id;
+    }
+
+    int NestedListTotal() {
+        httplib::Client cli("127.0.0.1", port_);
+        auto res = cli.Get("/api/v1/namespaces/default/documents", AuthHeaders());
+        EXPECT_TRUE(res);
+        if (!res || res->status != 200) return -1;
+        return json::parse(res->body)["documents"].size();
+    }
+
+    int seed_counter_ = 0;
     CortrixConfig config_;
     fs::path temp_dir_;
     std::unique_ptr<cortrix::test::NsPoolHarness> harness_;
@@ -324,6 +352,75 @@ TEST_F(DocumentRoutesTest, UploadWithOptionalTitle) {
     auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 201);
+}
+
+TEST_F(DocumentRoutesTest, UploadNonUtf8FilenameRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems items = {
+        {"file", "content", "\xb1\xea\xcc\xe2.txt", "text/plain"},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    auto body = json::parse(res->body);
+    // Same code as the "missing filename" case (UploadEmptyFilename).
+    EXPECT_EQ(body["error"]["code"], "INVALID_ARGUMENT");
+    EXPECT_NE(body["error"]["message"].get<std::string>().find("UTF-8"), std::string::npos);
+    EXPECT_EQ(NestedListTotal(), 0);
+}
+
+TEST_F(DocumentRoutesTest, UploadNonUtf8TitleRejected400) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems items = {
+        {"file", "content", "ok.txt", "text/plain"},
+        {"title", "\xb1\xea", "", ""},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    auto body = json::parse(res->body);
+    EXPECT_EQ(body["error"]["code"], "INVALID_ARGUMENT");
+    EXPECT_NE(body["error"]["message"].get<std::string>().find("UTF-8"), std::string::npos);
+    EXPECT_EQ(NestedListTotal(), 0);
+}
+
+TEST_F(DocumentRoutesTest, UploadUtf8NonAsciiFilenameAndTitleAccepted) {
+    httplib::Client cli("127.0.0.1", port_);
+    httplib::MultipartFormDataItems items = {
+        {"file", "content", "\xe6\xa0\x87\xe9\xa2\x98.txt", "text/plain"},
+        {"title", "\xe6\xa0\x87\xe9\xa2\x98", "", ""},
+    };
+    auto res = cli.Post("/api/v1/namespaces/default/documents", AuthHeaders(), items);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 201) << res->body;
+    EXPECT_EQ(json::parse(res->body)["source_path"], "\xe6\xa0\x87\xe9\xa2\x98.txt");
+    EXPECT_EQ(NestedListTotal(), 1);
+}
+
+TEST_F(DocumentRoutesTest, StoredNonUtf8NameIsSanitizedInStatusAndList) {
+    const std::string bad_id = SeedDoc("bad\xb1\xea.txt");
+    SeedDoc("good.txt");
+    const std::string want = "bad\xEF\xBF\xBD\xEF\xBF\xBD.txt";
+
+    httplib::Client cli("127.0.0.1", port_);
+    auto st = cli.Get("/api/v1/namespaces/default/documents/" + bad_id + "/status", AuthHeaders());
+    ASSERT_TRUE(st);
+    ASSERT_EQ(st->status, 200) << st->body;
+    EXPECT_EQ(json::parse(st->body)["source_path"], want);
+
+    auto ls = cli.Get("/api/v1/namespaces/default/documents", AuthHeaders());
+    ASSERT_TRUE(ls);
+    ASSERT_EQ(ls->status, 200) << ls->body;
+    auto j = json::parse(ls->body);
+    ASSERT_EQ(j["documents"].size(), 2u);
+    bool found = false;
+    for (const auto& d : j["documents"]) {
+        if (d["doc_id"] == bad_id) {
+            found = true;
+            EXPECT_EQ(d["source_path"], want);
+        }
+    }
+    EXPECT_TRUE(found);
 }
 
 TEST_F(DocumentRoutesTest, UploadWithMetadata) {
