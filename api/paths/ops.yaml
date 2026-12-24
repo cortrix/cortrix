@@ -129,6 +129,7 @@ paths:
       description: |
         Permanently purge soft-deleted data (ops, irreversible). Bypasses the soft-delete retention
         window so every soft-deleted document is hard-deleted immediately (no restore afterwards).
+        Documents in deleted namespaces are not included.
         Must include X-Ops-Confirm: true.
       x-cortrix-agent-workflow: ops
       x-cortrix-retryable: false
