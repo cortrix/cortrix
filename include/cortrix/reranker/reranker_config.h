@@ -16,7 +16,7 @@ struct RerankerConfig {
     // should use execution_provider; conflicting values fail initialization.
     enum class UseCoreML { kAuto, kForceTrue, kForceFalse };
     UseCoreML use_coreml = UseCoreML::kAuto;
-    int intra_threads = 0;        ///< 0 = ONNX auto
+    int intra_threads = 0;        ///< 0 = one per physical core, fewer under a CPU limit
 
     // --- Thread pool (topic 1 / 3.3) ---
     int workers = 4;

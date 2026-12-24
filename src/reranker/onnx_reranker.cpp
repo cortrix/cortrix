@@ -10,6 +10,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "cortrix/ml/cpu_limit.h"
 #include "cortrix/ml/ort_env_singleton.h"
 #include "cortrix/ml/execution_provider.h"
 #include "cortrix/ml/tokenizer_registry.h"
@@ -270,9 +271,17 @@ Status OnnxReranker::Init() {
                                   RerankerMetrics::ProviderFallbackReason* reason) {
             Ort::SessionOptions options;
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-            if (config_.intra_threads > 0) {
-                options.SetIntraOpNumThreads(config_.intra_threads);
+            // ONNX Runtime sizes its pool by the host's physical cores and does not look at a
+            // container's CPU limit; more threads than CPUs only take time from each other.
+            int intra_threads = config_.intra_threads;
+            if (intra_threads <= 0) {
+                intra_threads = ml::IntraThreadsUnderCpuLimit();
+                if (intra_threads > 0) {
+                    spdlog::info("Reranker: {} threads per inference, following the CPU limit",
+                                 intra_threads);
+                }
             }
+            if (intra_threads > 0) options.SetIntraOpNumThreads(intra_threads);
 
             Status append_status = AppendExecutionProvider(&options, provider);
             if (!append_status.ok()) {
