@@ -126,7 +126,7 @@
     "deleted": "Namespace deleted",
     "updateFailed": "Failed to update namespace",
     "deleteFailed": "Failed to delete namespace",
-    "deleteWarning": "This is irreversible from the UI. The namespace is soft-deleted and recoverable within 30 days via the SDK.",
+    "deleteWarning": "This can't be undone. The namespace disappears from Cortrix, but its data stays on disk and its name can't be reused.",
     "deleteConfirmLabel": "Type the namespace name to confirm",
     "deleteConfirm": "Delete namespace",
     "deleteMismatch": "Name does not match.",

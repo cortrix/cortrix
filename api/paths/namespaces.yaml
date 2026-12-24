@@ -6,7 +6,10 @@ paths:
       tags: [admin]
       operationId: createNamespace
       summary: Create namespace
-      description: Create a namespace (Admin+).
+      description: |
+        Create a namespace (Admin+). A name that is already in use returns 409
+        `CX_ERR_NS_ALREADY_EXISTS`. So does the name of a deleted namespace: names cannot be
+        reused after deletion.
       x-cortrix-agent-workflow: admin
       x-cortrix-retryable: false
       x-cortrix-retry-strategy: no_retry
@@ -134,7 +137,11 @@ paths:
       tags: [admin]
       operationId: deleteNamespace
       summary: Delete namespace
-      description: Delete a namespace and all its data (Owner). Irreversible.
+      description: |
+        Soft-delete a namespace (Admin). It disappears from listings, reads, and queries, and no
+        endpoint restores it. Its data stays on disk: garbage collection, including
+        `POST /gc/purge`, does not process deleted namespaces. Its name cannot be reused: creating
+        a namespace with the same name returns 409 `CX_ERR_NS_ALREADY_EXISTS`.
       x-cortrix-agent-workflow: admin
       x-cortrix-retryable: false
       x-cortrix-retry-strategy: no_retry
@@ -142,15 +149,8 @@ paths:
       x-cortrix-auth-scope: "tenant:admin"
       x-cortrix-side-effects: destructive
       responses:
-        '202':
-          description: Deletion accepted (asynchronous)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  namespace: { type: string }
-                  status: { type: string, enum: [deleting] }
+        '204':
+          description: Namespace soft-deleted. The response has no body.
         '401': { $ref: '../components/errors.yaml#/components/responses/ErrorResponseV1' }
         '403': { $ref: '../components/errors.yaml#/components/responses/ErrorResponseV1' }
         '404': { $ref: '../components/errors.yaml#/components/responses/ErrorResponseV1' }

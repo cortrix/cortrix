@@ -59,7 +59,7 @@ def test_update_patch(api_base: str, client: Cortrix) -> None:
 @respx.mock
 def test_delete(api_base: str, client: Cortrix) -> None:
     route = respx.delete(api_base + "/namespaces/contracts").mock(
-        return_value=httpx.Response(202, json={"namespace": "contracts", "status": "deleting"})
+        return_value=httpx.Response(204)
     )
     client.namespaces.delete("contracts")
     assert route.calls.last.request.method == "DELETE"

@@ -33,6 +33,14 @@ With authentication on, a read-write key gets `403` from `/gc/restore`. Hand the
 - `POST /api/v1/gc/run` runs the cleanup now. `POST /api/v1/gc/purge` permanently removes soft-deleted documents without waiting for the window, and can't be undone. Both need ADMIN permission and the header `X-Ops-Confirm: true`.
 - `GET /api/v1/gc/status` needs ADMIN permission and reports `soft_deleted_count`.
 
+## Deleting a namespace
+
+`DELETE /api/v1/namespaces/{name}` needs ADMIN permission and returns `204` with no body. The namespace disappears from listings, reads and queries. This is different from deleting a document:
+
+- No endpoint restores a deleted namespace, and `/gc/restore` can't restore documents in it.
+- Its data stays on disk. The background cleanup, `/gc/run` and `/gc/purge` do not process deleted namespaces.
+- Its name can't be reused. Creating a namespace with the same name returns `409` with `CX_ERR_NS_ALREADY_EXISTS`.
+
 ## Documents imported from watched directories
 
 Documents imported by a directory watcher follow their source files. Deleting a file from the watched folder deletes its document outright, without the retention window; to get it back, restore the file in the folder. Removing the whole watcher (`DELETE /api/v1/watch/{id}` or `DELETE /api/v1/connector/watchers/{id}`) permanently deletes every document it imported, and `/gc/restore` can't bring them back. To stop syncing one namespace and keep its documents, unsubscribe that namespace with `DELETE /api/v1/connector/watchers/{id}/namespaces/{ns}`, which needs ADMIN permission.

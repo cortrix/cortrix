@@ -102,7 +102,10 @@ class Namespaces(SyncResource):
         )
 
     def delete(self, name: str) -> Any:
-        """Delete a namespace and all data. ``DELETE /namespaces/{ns}`` -> 202."""
+        """Soft-delete a namespace. ``DELETE /namespaces/{ns}`` -> 204.
+
+        No endpoint restores it, its data stays on disk, and its name cannot be reused.
+        """
         return self._client._request("DELETE", PATH_NAMESPACE.format(ns=name))
 
     def set_permission(self, name: str, grantee_tenant_id: str, *, permission: str) -> Any:
