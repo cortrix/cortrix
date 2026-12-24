@@ -15,6 +15,7 @@
 #include "cortrix/server/http_server.h"
 #include "cortrix/agent_friendly/error.h"
 #include "cortrix/common/json_depth.h"  // metadata depth guard (DoS: deep-JSON dump)
+#include "cortrix/common/utf8_utils.h"  // sanitize stored names that are not UTF-8
 #include "cortrix/id/ulid.h"
 #include "cortrix/logging/logging.h"
 
@@ -55,13 +56,13 @@ nlohmann::json DocToSpecJson(const CortrixDoc& doc, const std::string& namespace
     nlohmann::json d;
     d["document_id"] = doc.doc_id;
     d["namespace"] = namespace_id;
-    d["filename"] = doc.source_path;
+    d["filename"] = common::SanitizeUtf8(doc.source_path);
     d["source_type"] = doc.source_type;
     // source_ref carries the external origin locator when one exists (watch_dir data
     // dir, S3 URI for connector-ingested docs, …); empty for managed uploads whose
     // canonical location is the Cortrix store itself. Surfaced so consumers (SDK /
     // agent / UI) can answer "where did this come from / how do I find the source".
-    d["source_ref"] = doc.source_ref;
+    d["source_ref"] = common::SanitizeUtf8(doc.source_ref);
     d["status"] = DocStatusToSpec(doc.status);
     d["content_hash"] = doc.content_hash;
     // The document metadata the caller supplied on upload / batch submit (or the

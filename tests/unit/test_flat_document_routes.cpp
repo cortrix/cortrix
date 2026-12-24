@@ -349,6 +349,32 @@ TEST_F(FlatDocumentRoutesTest, ListReturnsSpecShape) {
     EXPECT_EQ(j["documents"][0]["namespace"], "default");
 }
 
+TEST_F(FlatDocumentRoutesTest, ListAndGetSanitizeStoredNonUtf8Name) {
+    // Row stored with a non-UTF-8 name (older upload or watched directory).
+    const std::string bad_id = UploadDoc("default", "bad doc", "bad\xb1\xea.txt");
+    UploadDoc("default", "good doc", "good.txt");
+
+    httplib::Client cli("127.0.0.1", port_);
+    auto res = cli.Get("/api/v1/documents?namespace=default", ReadHeaders());
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    auto j = json::parse(res->body);
+    ASSERT_EQ(j["documents"].size(), 2u);
+    bool found = false;
+    for (const auto& d : j["documents"]) {
+        if (d["document_id"] == bad_id) {
+            found = true;
+            EXPECT_EQ(d["filename"], "bad\xEF\xBF\xBD\xEF\xBF\xBD.txt");
+        }
+    }
+    EXPECT_TRUE(found);
+
+    auto one = cli.Get("/api/v1/documents/" + bad_id + "?namespace=default", ReadHeaders());
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->status, 200) << one->body;
+    EXPECT_EQ(json::parse(one->body)["filename"], "bad\xEF\xBF\xBD\xEF\xBF\xBD.txt");
+}
+
 // ---------------------------------------------------------------------------
 // GET /documents/{id}
 // ---------------------------------------------------------------------------
