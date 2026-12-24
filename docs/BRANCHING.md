@@ -43,7 +43,7 @@ Delete a topic branch after its pull request is merged or closed. A remote branc
 3. Run the relevant local checks and include a `Signed-off-by` trailer in every new commit.
 4. Push the topic branch and open a pull request against `main` or the intended release line.
 5. Resolve review conversations and obtain an approval on the current head commit. A new commit invalidates an older approval.
-6. Let the pull request author merge after required checks and review gates pass.
+6. Let the pull request author merge after required checks and review gates pass. Contributors have no merge permission, so a Cortrix Core Maintainer merges their pull requests.
 7. Delete the remote topic branch and remove local worktrees only after confirming that no uncommitted work remains.
 
 ## Release preparation

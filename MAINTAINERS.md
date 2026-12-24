@@ -1,5 +1,18 @@
 # Maintainers
 
+## Roles
+
+This repository has two roles. A role describes what a person does in the project. Only the Cortrix Core Maintainers role carries repository permissions.
+
+| Role | How it is earned | What it carries | Repository permissions |
+| --- | --- | --- | --- |
+| Contributor | A pull request you wrote is merged. Code, tests, documentation, and examples all count. | Public credit. You appear on the repository's [contributors page](https://github.com/cortrix/cortrix/graphs/contributors), and release notes name the contributors to each release. | None |
+| Cortrix Core Maintainer | By appointment. There is no application process. | Reviewing and merging pull requests, and publishing releases. | Merge and release |
+
+- Contributors need no access to this repository. They work from a personal fork and open pull requests as described in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Every change reaches `main` through a pull request approved by a Cortrix Core Maintainer other than its author. Reviews from anyone else are welcome, but they do not count as that approval.
+- The Contributor role does not expire, and it does not lead to the maintainer role automatically.
+
 ## Ownership and acknowledgment targets
 
 | Surface | Responsible role | Primary | Backup | Intake path | Acknowledgment target |
