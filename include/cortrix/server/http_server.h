@@ -116,6 +116,11 @@ void WriteJsonErrorWithData(httplib::Response& res, const Status& status,
 /// generic code of its status code. For a log entry that must name the same code
 /// as the response.
 std::string ResolvedErrorCode(const Status& status);
+/// Returns namespace route error data: `ns_id` for CX_ERR_NS_NOT_FOUND and
+/// CX_ERR_NS_ALREADY_EXISTS, `tenant_id` for CX_ERR_TENANT_NOT_FOUND when given,
+/// and an empty object otherwise.
+nlohmann::json NamespaceErrorData(const Status& status, const std::string& ns_id,
+                                 const std::string& tenant_id = "");
 /// Write an error whose code/category/retryable/retry_after_ms are already known
 /// (an AgentFriendlyError from a feature's error table) with the same
 /// request-scoped fields WriteJsonError adds: `error.request_id` plus the

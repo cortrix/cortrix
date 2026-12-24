@@ -12,6 +12,7 @@
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
 #include "cortrix/catalog/catalog_db.h"
+#include "cortrix/catalog/catalog_error.h"
 #include "cortrix/catalog/default_ns_router.h"
 #include "cortrix/catalog/i_ns_router.h"      // INSRouter + NSMetadata/UnitDescriptor/BatchResult (detail test)
 #include "cortrix/common/version.h"
@@ -152,6 +153,51 @@ TEST(WriteJsonErrorTest, StructuredDataIsAnEmptyObjectUnlessGiven) {
     EXPECT_EQ(body["error"]["code"], "CX_ERR_PHNSW_NOT_READY");
     EXPECT_EQ(body["error"]["request_id"], "req-2");
     EXPECT_EQ(with_data.status, 503);
+}
+
+TEST(WriteJsonErrorTest, NamespaceErrorDataNamesTheNamespaceOrTenant) {
+    using catalog::CatalogErrorCode;
+
+    catalog::CatalogDb catalog_db;
+    ASSERT_TRUE(catalog_db.Open(":memory:").ok());
+    catalog::DefaultINSRouter router(catalog_db.db());
+    catalog::NSMetadata meta;
+    meta.namespace_id = "duplicate-ns";
+    meta.name = meta.namespace_id;
+    meta.tenant_id = "default_tenant";
+    ASSERT_TRUE(router.CreateNamespace(meta).ok());
+
+    auto check_error = [](const Status& status, CatalogErrorCode code,
+                          const std::string& ns_id, const std::string& tenant_id,
+                          const json& expected_data) {
+        SCOPED_TRACE(status.message());
+        httplib::Response res;
+        WriteJsonErrorWithData(res, status, NamespaceErrorData(status, ns_id, tenant_id), "req-1");
+        const auto error = json::parse(res.body).at("error");
+        EXPECT_EQ(error.at("code"), catalog::CatalogErrorCodeString(code));
+        EXPECT_EQ(error.at("structured_data"), expected_data);
+        EXPECT_TRUE(catalog::HasRequiredStructuredData(code, error.at("structured_data")));
+    };
+
+    check_error(router.CreateNamespace(meta), CatalogErrorCode::kNsAlreadyExists,
+                meta.namespace_id, meta.tenant_id, {{"ns_id", meta.namespace_id}});
+
+    const std::string unknown_ns = "unknown-ns";
+    check_error(router.DeleteNamespace(unknown_ns), CatalogErrorCode::kNsNotFound,
+                unknown_ns, "", {{"ns_id", unknown_ns}});
+
+    meta.namespace_id = "new-ns";
+    meta.name = meta.namespace_id;
+    meta.tenant_id = "unknown-tenant";
+    const Status missing_tenant = router.CreateNamespace(meta);
+    check_error(missing_tenant, CatalogErrorCode::kTenantNotFound,
+                meta.namespace_id, meta.tenant_id, {{"tenant_id", meta.tenant_id}});
+
+    EXPECT_EQ(NamespaceErrorData(missing_tenant, meta.namespace_id), json::object());
+    EXPECT_EQ(NamespaceErrorData(catalog::CatalogStatus(CatalogErrorCode::kNsUnauthorized),
+                                 meta.namespace_id, meta.tenant_id), json::object());
+    EXPECT_EQ(NamespaceErrorData(Status::NotFound("missing"), meta.namespace_id, meta.tenant_id),
+              json::object());
 }
 
 // The code a log entry names is the code the response carries.
@@ -700,6 +746,92 @@ TEST(CatalogNamespaceHttpTest, AuthEnabledGetRejectsASoftDeletedNamespace) {
     ASSERT_TRUE(found);
     ASSERT_EQ(found->status, 403) << found->body;
     EXPECT_EQ(json::parse(found->body)["error"]["code"], "CX_ERR_NS_UNAUTHORIZED");
+}
+
+void ExpectNamespaceHttpError(const httplib::Result& result, int status, const char* code,
+                              const json& structured_data) {
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, status) << result->body;
+    const auto error = json::parse(result->body).at("error");
+    EXPECT_EQ(error.at("code"), code);
+    EXPECT_EQ(error.at("structured_data"), structured_data);
+}
+
+TEST(CatalogNamespaceHttpTest, NamespaceErrorsCarryTheNamespaceId) {
+    catalog::CatalogDb catalog_db;
+    ASSERT_TRUE(catalog_db.Open(":memory:").ok());
+    catalog::DefaultINSRouter router(catalog_db.db());
+    CortrixConfig config;
+    config.auth.enabled = false;
+    ApiKeyAuth auth;
+    NamespaceManager ns_mgr(config.ns.data_dir);
+    CortrixHttpServer server(config, auth, ns_mgr);
+    server.SetNamespaceRouter(&router);
+    server.RegisterRoutes();
+
+    CatalogNamespaceHttpListener listener(server.server());
+    ASSERT_GT(listener.port(), 0);
+    httplib::Client client("127.0.0.1", listener.port());
+    constexpr auto path = "/api/v1/namespaces/deleted-ns";
+    const json ns_data = {{"ns_id", "deleted-ns"}};
+    auto create = [&client] {
+        return client.Post("/api/v1/namespaces", R"({"name":"deleted-ns"})", "application/json");
+    };
+
+    auto created = create();
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    ExpectNamespaceHttpError(create(), 409, "CX_ERR_NS_ALREADY_EXISTS", ns_data);
+
+    auto deleted = client.Delete(path);
+    ASSERT_TRUE(deleted);
+    ASSERT_EQ(deleted->status, 204) << deleted->body;
+    ExpectNamespaceHttpError(create(), 409, "CX_ERR_NS_ALREADY_EXISTS", ns_data);
+
+    ExpectNamespaceHttpError(client.Get(path), 404, "CX_ERR_NS_NOT_FOUND", ns_data);
+    ExpectNamespaceHttpError(client.Delete(path), 404, "CX_ERR_NS_NOT_FOUND", ns_data);
+    ExpectNamespaceHttpError(client.Get("/api/v1/system/namespaces/deleted-ns/stats"),
+                             404, "CX_ERR_NS_NOT_FOUND", ns_data);
+}
+
+TEST(CatalogNamespaceHttpTest, AuthEnabledCreateErrorsCarryTheirIds) {
+    constexpr auto owner_key = "catalog-owner-key";
+    constexpr auto missing_tenant_key = "catalog-missing-tenant-key";
+    ApiKeyConfig owner;
+    owner.key_hash = ApiKeyAuth::HashKey(owner_key);
+    owner.tenant_id = "owner-tenant";
+    owner.permissions = kPermAdmin;
+    ApiKeyConfig missing_tenant = owner;
+    missing_tenant.key_hash = ApiKeyAuth::HashKey(missing_tenant_key);
+    missing_tenant.tenant_id = "missing-tenant";
+    ApiKeyAuth auth;
+    auth.LoadKeys({owner, missing_tenant});
+    test::NamespaceAuthzHarness authz(auth, nullptr, owner.tenant_id, {"existing-ns"});
+    catalog::DefaultINSRouter router(authz.catalog_db());
+    CortrixConfig config;
+    config.auth.enabled = true;
+    NamespaceManager ns_mgr(config.ns.data_dir);
+    CortrixHttpServer server(config, auth, ns_mgr);
+    server.SetNamespaceRouter(&router);
+    server.RegisterRoutes();
+
+    CatalogNamespaceHttpListener listener(server.server());
+    ASSERT_GT(listener.port(), 0);
+    httplib::Client client("127.0.0.1", listener.port());
+    constexpr auto path = "/api/v1/namespaces";
+    constexpr auto body = R"({"name":"new-ns"})";
+    const httplib::Headers owner_headers = {{"Authorization", std::string("Bearer ") + owner_key}};
+    const httplib::Headers missing_tenant_headers = {
+        {"Authorization", std::string("Bearer ") + missing_tenant_key}};
+
+    auto created = client.Post(path, owner_headers, body, "application/json");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201) << created->body;
+    ExpectNamespaceHttpError(client.Post(path, owner_headers, body, "application/json"),
+                             409, "CX_ERR_NS_ALREADY_EXISTS", {{"ns_id", "new-ns"}});
+    ExpectNamespaceHttpError(client.Post(path, missing_tenant_headers, R"({"name":"other-ns"})",
+                                         "application/json"),
+                             404, "CX_ERR_TENANT_NOT_FOUND", {{"tenant_id", missing_tenant.tenant_id}});
 }
 
 TEST_F(HttpServerTest, DeleteDefaultNamespaceReturns400) {
