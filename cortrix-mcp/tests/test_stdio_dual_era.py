@@ -19,7 +19,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).with_name("stdio_test_server.py")
 # list_interactions permits an omitted user_id and describes the server's scope.
 # Schema titles are excluded; see _without_titles.
-BASELINE_MANIFEST_SHA256 = "35ddf339838824587fda9ddc76559a26cc2fae1e4063b64035482ad4c298c1f2"
+BASELINE_MANIFEST_SHA256 = "fa62298ad6de57a96ac9449712b94cc73b0729f1f1cb8b40cfb8477a9054d447"
 
 
 def _parameters(*, harness: bool = False, scenario: str = "success") -> StdioServerParameters:

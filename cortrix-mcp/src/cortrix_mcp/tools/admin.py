@@ -29,7 +29,7 @@ def register(mcp) -> None:
         connection_ref: Optional[str] = None,
         description: Optional[str] = None,
     ) -> dict:
-        """Register a database connection credential (F16a D1; admin only).
+        """Register a database connection credential (admin only).
 
         Stores the secret in the encrypted secret store and returns a ref_id handle for
         later imports (the plaintext secret is never echoed back).
@@ -65,11 +65,11 @@ def register(mcp) -> None:
         filter: Optional[dict[str, Any]] = None,
         sql: Optional[str] = None,
     ) -> dict:
-        """Trigger a database import run (F16a D2; admin only).
+        """Trigger a database import run (admin only).
 
         Two modes (mutually exclusive):
           * table + filter — import rows from ``table`` matching an optional ``filter``.
-          * sql            — import the result set of a raw ``sql`` query.
+          * sql — import the result set of a raw ``sql`` query.
 
         Args:
             connection_ref: a credential previously registered via the register tool.

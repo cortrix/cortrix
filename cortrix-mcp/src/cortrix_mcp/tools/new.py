@@ -29,7 +29,7 @@ def register(mcp) -> None:
         messages: list[dict],
         namespace: str = "",
     ) -> dict:
-        """Extract memories from a conversation in one shot (MEM02; POST /memory/extract).
+        """Extract memories from a conversation in one shot (POST /memory/extract).
 
         Args:
             messages: conversation turns, each {role, content}.
@@ -45,12 +45,12 @@ def register(mcp) -> None:
 
     @mcp.tool()
     def cortrix_task_status(task_id: str) -> dict:
-        """Query async upload task progress (F42; GET /documents/tasks/{task_id}/progress)."""
+        """Query async upload task progress (GET /documents/tasks/{task_id}/progress)."""
         return request("GET", f"/documents/tasks/{task_id}/progress", timeout=10.0)
 
     @mcp.tool()
     def cortrix_cancel_task(task_id: str) -> dict:
-        """Cancel an async upload task (F42; DELETE /documents/tasks/{task_id}).
+        """Cancel an async upload task (DELETE /documents/tasks/{task_id}).
 
         Returns 409 (passed through) if the task already finished and cannot be cancelled.
         """
@@ -65,9 +65,9 @@ def register(mcp) -> None:
     ) -> dict:
         """Semantic search with explain enabled (POST /query?explain=true).
 
-        Surfaces Class-A data-integrity fields (coverage_ratio / namespaces_failed) and the
-        Class-B LLM-path explain section (ARCH section 1.6 phased rollout) into
-        structured_data, so an agent can reason about retrieval quality.
+        Surfaces the data-integrity fields (coverage_ratio / namespaces_failed) and the
+        explain section for the LLM stages into structured_data, so an agent can reason
+        about retrieval quality.
         """
         ns = namespaces if namespaces else [CORTRIX_NAMESPACE]
         body = {"query": query, "namespaces": ns, "top_k": top_k, "rerank": rerank}

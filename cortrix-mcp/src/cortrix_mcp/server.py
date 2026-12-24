@@ -50,7 +50,7 @@ _SEARCH_FIRST = (
 )
 
 _ENVELOPE_NOTE = (
-    "Every tool returns a GEN-Agent envelope: {data, meta:{retryable, category, "
+    "Every tool returns the same envelope: {data, meta:{retryable, category, "
     "retry_after_ms, structured_data}}; tool failures return a model-visible "
     "structured error result with the same retry and correlation fields."
 )
