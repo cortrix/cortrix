@@ -11,6 +11,7 @@
 #include "cortrix/common/status.h"
 #include "cortrix/server/http_server.h"
 #include "cortrix/server/routes/agent_proxy_routes.h"
+#include "support/free_port.h"
 
 // Error-path coverage for the retrieval-chain (F48) and pgcortrix (F14) error
 // identities that the GEN-Agent error envelope surfaces via the sec.3 SoT map
@@ -121,7 +122,7 @@ TEST(ErrPathAgentUpstreamTest, UnreachableUpstreamReturnsAgentUpstream) {
     httplib::Server svr;
     RegisterAgentProxyRoutes(svr, dead_upstream);
 
-    const int port = 19800 + (getpid() % 200);
+    const int port = cortrix::test::PickFreePort();
     std::thread th([&] { svr.listen("127.0.0.1", port); });
     for (int i = 0; i < 50 && !svr.is_running(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

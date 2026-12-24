@@ -53,6 +53,7 @@
 #include "cortrix/upload/upload_handler.h"
 
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -142,8 +143,7 @@ protected:
         using ::testing::Return;
         ON_CALL(ns_router_, CreateNamespace(_)).WillByDefault(Return(Status::Ok()));
 
-        static int port_seed = 0;
-        port_ = 19120 + ((getpid() + port_seed++) % 300);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterFlatDocumentRoutes(*server_, harness_->ipool(), *handler_,
                                    *batch_service_, *task_handler_, *auth_);
@@ -574,8 +574,7 @@ protected:
         task_handler_ = std::make_unique<async::DocumentTaskHandler>(
             scheduler_.get(), &task_mgr_, /*pool=*/nullptr, &cfg_);
 
-        static int port_seed = 0;
-        port_ = 19450 + ((getpid() + port_seed++) % 200);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterFlatDocumentRoutes(*server_, harness_->ipool(), *handler_,
                                    *batch_service_, *task_handler_, *auth_);

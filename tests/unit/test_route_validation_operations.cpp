@@ -28,6 +28,7 @@
 #include "cortrix/observability/operation_log_schema.h"
 #include "cortrix/observability/operation_logger_impl.h"
 #include "cortrix/server/routes/operations_routes.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -69,7 +70,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterOperationsRoutes(*server_, *logger_, *auth_);
-        port_ = 18450 + (getpid() % 300);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

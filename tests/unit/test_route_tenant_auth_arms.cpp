@@ -16,7 +16,6 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -43,16 +42,12 @@
 #include "cortrix/tenant/permission_service.h"
 #include "cortrix/tenant/quota_service.h"
 #include "cortrix/tenant/tenant_service.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
 
 using json = nlohmann::json;
-
-int ArmsPort2(int base) {
-    static std::atomic<unsigned> ctr{0};
-    return base + ((getpid() + ctr.fetch_add(1)) % 200);
-}
 
 static ApiKeyConfig MakeKey2(const std::string& plaintext, const std::string& tenant, int perms) {
     ApiKeyConfig k;
@@ -97,7 +92,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterTenantRoutes(*server_, *tenant_svc_, *perm_svc_, *quota_svc_, *auth_);
-        port_ = ArmsPort2(19150);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
 
         httplib::Client cli("127.0.0.1", port_);
@@ -245,7 +240,7 @@ protected:
         handler_ = std::make_unique<auth::BootstrapHandler>(pdb_.db(), keys_.get());
         server_ = std::make_unique<httplib::Server>();
         RegisterBootstrapRoutes(*server_, *handler_);
-        port_ = ArmsPort2(19170);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -288,7 +283,7 @@ protected:
         auth_->LoadKeys({MakeKey2(admin_key_, kOwner, kPermRead | kPermWrite | kPermAdmin)});
         server_ = std::make_unique<httplib::Server>();
         RegisterApiKeyRoutes(*server_, *keys_, *auth_);
-        port_ = ArmsPort2(19190);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -342,7 +337,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterAdminUsersRoutes(*server_, *users_, *auth_, logger_.get());
-        port_ = ArmsPort2(19210);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this] { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }

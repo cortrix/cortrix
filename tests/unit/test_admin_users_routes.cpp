@@ -16,6 +16,7 @@
 #include "cortrix/auth/pbkdf2_password_hasher.h"
 #include "cortrix/auth/platform_db.h"
 #include "cortrix/server/routes/auth_routes.h"
+#include "support/free_port.h"
 
 // FA1 R11 coverage: the P08 §2.13-bis admin/users 5 endpoints over a real httplib
 // server backed by an in-memory platform.db (migrated with the P08 schema) and a
@@ -51,7 +52,7 @@ protected:
         server_ = std::make_unique<httplib::Server>();
         // logger == nullptr: the operation_log write is a no-op (covered separately).
         RegisterAdminUsersRoutes(*server_, *service_, *auth_, /*logger=*/nullptr);
-        port_ = 19300 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

@@ -10,6 +10,7 @@
 #include "cortrix/auth/api_key_auth.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -45,7 +46,7 @@ protected:
         rkc.expires_at = 0;
         config_.auth.api_keys.push_back(rkc);
 
-        port_ = 18180 + (getpid() % 1000);
+        port_ = cortrix::test::PickFreePort();
         config_.server.port = port_;
 
         ns_mgr_ = std::make_unique<NamespaceManager>(config_.ns.data_dir);

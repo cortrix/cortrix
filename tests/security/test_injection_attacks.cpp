@@ -31,6 +31,7 @@
 #include "cortrix/spc/spc_manager.h"
 #include "cortrix/upload/upload_handler.h"
 #include "cortrix/server/routes/document_routes.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -258,7 +259,7 @@ protected:
                              *embedder_, *classifier_, *fusion_,
                              config_.memory);
 
-        port_ = 19100 + (getpid() % 500);
+        port_ = cortrix::test::PickFreePort();
         svr_thread_ = std::thread([this] { svr_->listen("127.0.0.1", port_); });
 
         // Wait for server

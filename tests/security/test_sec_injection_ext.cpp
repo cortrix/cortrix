@@ -45,6 +45,7 @@
 #include "cortrix/upload/upload_handler.h"
 #include "unit/namespace_authz_test_helper.h"
 #include "unit/ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -253,7 +254,7 @@ protected:
         RegisterQueryRoutes(*svr_, *auth_, harness_->ipool(), *embedder_,
                             *classifier_, *fusion_);
 
-        port_ = 19500 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         svr_thread_ = std::thread([this] { svr_->listen("127.0.0.1", port_); });
 
         httplib::Client cli("127.0.0.1", port_);

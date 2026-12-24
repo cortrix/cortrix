@@ -40,6 +40,7 @@
 #include "cortrix/config/config.h"
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -93,8 +94,7 @@ protected:
         write_kc.expires_at = 0;
         config_.auth.api_keys.push_back(write_kc);
 
-        // Distinct port band from test_auth_bypass.cpp (19200+) to avoid collision.
-        port_ = 19700 + (getpid() % 250);
+        port_ = cortrix::test::PickFreePort();
         config_.server.port = port_;
 
         ns_mgr_ = std::make_unique<NamespaceManager>(config_.ns.data_dir);

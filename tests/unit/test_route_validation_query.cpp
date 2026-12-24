@@ -34,6 +34,7 @@
 
 #include "ns_pool_test_helper.h"
 #include "unit/namespace_authz_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -432,7 +433,7 @@ protected:
         auth_ = std::make_unique<ApiKeyAuth>();
         auth_->set_enabled(false);
 
-        port_ = 18900 + (getpid() % 200);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterConnectorRoutes(*server_, connector_state_, harness_->ipool(), ns_router_,
                                 *spc_, *auth_);

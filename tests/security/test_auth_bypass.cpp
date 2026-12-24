@@ -20,6 +20,7 @@
 #include "cortrix/namespace/namespace_manager.h"
 #include "cortrix/server/http_server.h"
 #include "unit/namespace_authz_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -70,7 +71,7 @@ protected:
         nkc.expires_at = 0;
         config_.auth.api_keys.push_back(nkc);
 
-        port_ = 19200 + (getpid() % 500);
+        port_ = cortrix::test::PickFreePort();
         config_.server.port = port_;
 
         ns_mgr_ = std::make_unique<NamespaceManager>(config_.ns.data_dir);

@@ -41,6 +41,7 @@
 
 #include "mock_spc_manager.h"
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -88,7 +89,7 @@ protected:
         harness_ = std::make_unique<cortrix::test::NsPoolHarness>(tmp_dir_ + "/pool");
         ASSERT_TRUE(harness_->Admit("default").ok());
 
-        port_ = 19280 + (getpid() % 1000);
+        port_ = cortrix::test::PickFreePort();
 
         embedder_ = std::make_unique<OnnxEmbedder>("", 128);
         embedder_->Init();

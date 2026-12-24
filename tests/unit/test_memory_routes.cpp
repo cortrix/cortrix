@@ -28,6 +28,7 @@
 #include "cortrix/spc/onnx_embedder.h"
 #include "ns_pool_test_helper.h"  // cortrix::test::NsPoolHarness (real F05 pool)
 #include "mock_spc_manager.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -100,7 +101,7 @@ protected:
         ASSERT_TRUE(harness_->Admit("default").ok());
 
         // Find a free port
-        port_ = 19080 + (getpid() % 1000);
+        port_ = cortrix::test::PickFreePort();
 
         // Create real instances for embedder, classifier, fusion
         // After Phase 2 fix, the search handler uses these for semantic search
@@ -1668,7 +1669,7 @@ TEST_F(MemoryRoutesTest, AdminRevokeWiredRestoresActive) {
     httplib::Server wired_svr;
     RegisterMemoryRoutes(wired_svr, auth_, harness_->ipool(), mock_spc_,
                          *embedder_, *classifier_, *fusion_, config_.memory, services);
-    int wired_port = 19080 + ((getpid() + 7) % 1000);
+    int wired_port = cortrix::test::PickFreePort();
     std::thread wired_thread([&] { wired_svr.listen("127.0.0.1", wired_port); });
     for (int i = 0; i < 50 && !wired_svr.is_running(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -2123,7 +2124,7 @@ TEST_F(MemoryRoutesTest, SoftDeleteMemorySuccessReturnsInvalidated) {
 TEST_F(MemoryRoutesTest, ListMemoriesMEM05NonAdminCrossUserMaskReturnsEmpty) {
     // Stand up a second in-process server with a non-admin key (permissions = read|write
     // but NO admin bit) to exercise the !is_admin() branch.
-    const int na_port = port_ + 100;
+    const int na_port = cortrix::test::PickFreePort();
     ApiKeyAuth na_auth;
     ApiKeyConfig na_kc;
     na_kc.key_hash = ApiKeyAuth::HashKey("non-admin-key-xyz");

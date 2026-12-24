@@ -18,6 +18,7 @@
 #include "cortrix/common/version.h"
 #include "cortrix/observability/operation_logger.h"
 #include "namespace_authz_test_helper.h"
+#include "support/free_port.h"
 
 #include <memory>
 #include <mutex>
@@ -263,7 +264,7 @@ protected:
         system(("mkdir -p " + tmp_dir_).c_str());
 
         config_.server.host = "127.0.0.1";
-        config_.server.port = 19100 + (getpid() % 500);
+        config_.server.port = cortrix::test::PickFreePort();
         config_.server.thread_count = 2;
         config_.auth.enabled = false;
         config_.ns.data_dir = tmp_dir_;
@@ -855,7 +856,7 @@ protected:
 
         test_key_ = "auth-test-key";
         config_.server.host = "127.0.0.1";
-        config_.server.port = 19200 + (getpid() % 500);
+        config_.server.port = cortrix::test::PickFreePort();
         config_.server.thread_count = 2;
         config_.auth.enabled = true;
         config_.ns.data_dir = tmp_dir_;

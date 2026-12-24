@@ -45,6 +45,7 @@
 
 #include "ns_pool_test_helper.h"
 #include "unit/namespace_authz_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -100,8 +101,7 @@ protected:
         spc_ = std::make_unique<FailableSPC>();
         handler_ = std::make_unique<UploadHandler>(config_.upload, *spc_);
 
-        static int port_seed = 0;
-        port_ = 18900 + ((getpid() + port_seed++) % 300);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterDocumentRoutes(*server_, *handler_, harness_->ipool(), *auth_);
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });

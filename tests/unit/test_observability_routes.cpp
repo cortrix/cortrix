@@ -21,6 +21,7 @@
 #include "cortrix/catalog/schema_provider.h"
 #include "cortrix/common/i_global_config.h"
 #include "cortrix/server/routes/observability_routes.h"
+#include "support/free_port.h"
 
 // F13 §8 HTTP route layer (observability_routes): the 3 GET endpoints over a real
 // httplib server (mirrors test_batch_routes' real-server pattern) — auth + happy
@@ -113,7 +114,7 @@ protected:
         });
 
         // Real server with the routes + CORS (listed origin = https://app.example.com).
-        port_ = 19200 + (getpid() % 500);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterObservabilityRoutes(*server_, *traces_, *inter_, *auth_);
         InstallCors(*server_, {"https://app.example.com"});

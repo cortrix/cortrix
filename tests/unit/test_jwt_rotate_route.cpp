@@ -14,6 +14,7 @@
 #include "cortrix/auth/jwt_secret_service.h"
 #include "cortrix/auth/platform_db.h"
 #include "cortrix/server/routes/auth_routes.h"
+#include "support/free_port.h"
 
 // FA1 R11 coverage: the P08 §2.11 POST /api/v1/admin/auth/rotate-jwt-secret route.
 // The rotation mechanics are unit-tested in test_jwt_secret_rotate.cpp; here we
@@ -47,7 +48,7 @@ protected:
 
         server_ = std::make_unique<httplib::Server>();
         RegisterJwtRotateRoute(*server_, *jwt_, *auth_);
-        port_ = 19700 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }

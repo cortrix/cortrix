@@ -44,6 +44,7 @@
 #include "cortrix/logging/logging.h"
 #include "cortrix/async/task_manager.h"
 #include "cortrix/server/bootstrap.h"
+#include "support/free_port.h"
 
 extern char** environ;
 
@@ -64,7 +65,7 @@ protected:
         data_dir_ = base_ + "/data";
         log_file_ = base_ + "/server.log";
         config_path_ = base_ + "/config.yaml";
-        port_ = 18000 + (getpid() % 10000);
+        port_ = cortrix::test::PickFreePort();
         std::system(("rm -rf " + base_ + " && mkdir -p " + data_dir_).c_str());
 
         std::ofstream cfg(config_path_);

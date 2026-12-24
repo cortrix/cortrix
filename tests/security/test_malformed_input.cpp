@@ -24,6 +24,7 @@
 #include "cortrix/query/rrf_fusion.h"
 #include "cortrix/spc/onnx_embedder.h"
 #include "cortrix/spc/spc_manager.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -79,7 +80,7 @@ protected:
                              *embedder_, *classifier_, *fusion_,
                              config_.memory);
 
-        port_ = 19400 + (getpid() % 500);
+        port_ = cortrix::test::PickFreePort();
         svr_thread_ = std::thread([this] { svr_->listen("127.0.0.1", port_); });
 
         httplib::Client cli("127.0.0.1", port_);

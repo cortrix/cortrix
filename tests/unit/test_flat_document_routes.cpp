@@ -34,6 +34,7 @@
 // real F05 NsPoolHarness; the task paths run over a real DocumentTaskHandler. Mirrors
 // the test_document_routes / test_batch_routes real-httplib-server pattern.
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -122,7 +123,7 @@ protected:
         watch_dir_ = temp_dir_ / "watched";
         fs::create_directories(watch_dir_);
 
-        port_ = 19900 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterFlatDocumentRoutes(*server_, harness_->ipool(), *handler_,
                                    *batch_service_, *task_handler_, *auth_);

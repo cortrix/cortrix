@@ -32,6 +32,7 @@
 #include "cortrix/auth/platform_db.h"
 #include "cortrix/common/i_global_config.h"
 #include "cortrix/server/routes/system_config_routes.h"
+#include "support/free_port.h"
 
 namespace cortrix {
 namespace {
@@ -138,7 +139,7 @@ protected:
             MakeKey(admin_key_, "root", kPermRead | kPermWrite | kPermAdmin),  // admin
         });
 
-        port_ = 19700 + (getpid() % 250);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         // DefaultGlobalConfig: IGlobalConfig has concrete GetAgentLlmConfig /
         // SetAgentLlmConfig; only the 4 GUC getters are pure-virtual.

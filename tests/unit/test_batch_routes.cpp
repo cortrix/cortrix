@@ -19,6 +19,7 @@
 #include "cortrix/server/batch_submit_service.h"
 #include "cortrix/server/i_task_submitter.h"
 #include "cortrix/server/routes/batch_routes.h"
+#include "support/free_port.h"
 
 // TD-F42-BULK coverage: the POST /api/v1/documents/batch route — auth (Write+),
 // JSON body parsing + request-level validation (malformed JSON / missing fields /
@@ -75,7 +76,7 @@ protected:
         submitter_ = std::make_unique<StubTaskSubmitter>();
         service_ = std::make_unique<BatchSubmitService>(submitter_.get());
 
-        port_ = 19800 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         server_ = std::make_unique<httplib::Server>();
         RegisterBatchRoutes(*server_, *service_, *auth_);
         server_thread_ = std::thread([this]() { server_->listen("127.0.0.1", port_); });

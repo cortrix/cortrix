@@ -17,6 +17,7 @@
 #include "cortrix/config/config.h"
 #include "cortrix/server/routes/observability_routes.h"
 #include "ns_pool_test_helper.h"
+#include "support/free_port.h"
 
 // [F13 TC4] The F13 read routes after the agent_trace global split:
 //   - GET /traces/:session_id is GLOBAL (RegisterTracesRoutesGlobal) — NO ?namespace=,
@@ -60,7 +61,7 @@ protected:
             ASSERT_TRUE(m.MigrateCatalog(global_db_).ok());
         }
 
-        port_ = 19550 + (getpid() % 400);
+        port_ = cortrix::test::PickFreePort();
         svr_ = std::make_unique<httplib::Server>();
         RegisterTracesRoutesGlobal(*svr_, global_db_, harness_->ipool(), global_config_, auth_);
         RegisterInteractionsRoutesPerNs(*svr_, harness_->ipool(), auth_);
