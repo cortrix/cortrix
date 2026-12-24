@@ -230,7 +230,7 @@ def register(mcp) -> None:
     ) -> dict:
         """Semantic search over conversation memory (POST /memory/search).
 
-        user_id ownership is enforced server-side (MEM05 isolation).
+        user_id ownership is enforced server-side.
         """
         ns = namespace or CORTRIX_NAMESPACE
         body = {"namespace": ns, "query": query, "top_k": top_k}
@@ -247,7 +247,7 @@ def register(mcp) -> None:
 
         Backed by POST /memory/sessions/{session_id}/interactions (memory_routes.cpp): the
         session id is carried in the URL path; the body holds namespace + query_text +
-        response_text (all required server-side). Append is gated by MEM05 session ownership.
+        response_text (all required server-side). Append is gated by session ownership.
         """
         ns = namespace or CORTRIX_NAMESPACE
         body = {

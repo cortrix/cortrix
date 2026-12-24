@@ -21,7 +21,7 @@ def register(mcp) -> None:
         top_k: int = 10,
         rerank: bool = True,
     ) -> dict:
-        """Query across multiple namespaces (F04; POST /query with a namespaces array).
+        """Query across multiple namespaces (POST /query with a namespaces array).
 
         Args:
             query: search query text.
@@ -42,7 +42,7 @@ def register(mcp) -> None:
         metadata: Optional[dict] = None,
         content_encoding: str = "",
     ) -> dict:
-        """Asynchronously upload a large document (F42; POST /documents -> task_id).
+        """Asynchronously upload a large document (POST /documents -> task_id).
 
         Always async: returns a DocumentTask with task_id; poll cortrix_task_status.
         For a binary file send its bytes in base64 with content_encoding="base64";
@@ -65,11 +65,11 @@ def register(mcp) -> None:
         namespace: str = "",
         top_k: int = 5,
     ) -> dict:
-        """Memory search filtered by memory type (MEM01/MEM05; POST /memory/search).
+        """Memory search filtered by memory type (POST /memory/search).
 
         Args:
             query: search query text.
-            memory_type: one of fact / preference / event (P04 memory enum).
+            memory_type: one of fact / preference / event.
             namespace: target namespace (uses default if empty).
             top_k: number of results (default 5).
         """
@@ -82,7 +82,7 @@ def register(mcp) -> None:
         namespace: str = "",
         session_id: str = "",
     ) -> dict:
-        """Manually trigger MEM02 memory extraction for a session (POST /memory/extract).
+        """Manually trigger memory extraction for a session (POST /memory/extract).
 
         Args:
             namespace: target namespace (uses default if empty).

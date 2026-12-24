@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import anyio
 import pytest
 
@@ -14,6 +16,31 @@ CLIENT_LIMIT = 2048
 
 def _tools():
     return {t.name: t for t in anyio.run(server.mcp.list_tools)}
+
+
+# Agents see descriptions and instructions as is. Omit maintainer labels and allow API error codes.
+def _internal_labels(text: str) -> list[str]:
+    text = re.sub(r"CX_(?:ERR|WARN)_[A-Z0-9_]+", "", text)
+    return re.findall(
+        r"\b(?:F\d{2}[a-z]?|MEM\d{2}|P\d{2}[a-z]?|M\d|D\d+(?:\.\d+)?|"
+        r"TD-[A-Z0-9-]+|GEN-[A-Za-z]+|ARCH|Class-[AB])\b|\btopic \d|§",
+        text,
+    )
+
+
+def test_tool_descriptions_have_no_internal_labels():
+    offenders = {
+        name: labels
+        for name, tool in _tools().items()
+        if (labels := _internal_labels(tool.description or ""))
+    }
+    assert not offenders, f"Internal labels in {len(offenders)} tool descriptions: {offenders}"
+
+
+@pytest.mark.parametrize("namespace", ["default", "*"])
+@pytest.mark.parametrize("read_only", [False, True])
+def test_instructions_have_no_internal_labels(namespace, read_only):
+    assert not _internal_labels(server.build_instructions(namespace, read_only))
 
 
 def test_server_publishes_the_instructions():

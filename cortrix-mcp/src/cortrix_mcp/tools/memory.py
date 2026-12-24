@@ -32,18 +32,17 @@ def register(mcp) -> None:
         namespace: str = "",
         limit: int = 50,
     ) -> dict:
-        """Query the memory audit log (MEM02; reuses the F18a operation_log).
+        """Query the memory audit log (kept in the operation log).
 
-        There is no dedicated /memory/audit endpoint; the audit trail lives in the F18a
-        operation_log. This maps to GET /operations filtered to the memory lifecycle
-        actions (memory_extract, memory_invalidate, memory_revoke) — the canonical pointer
-        the backend itself returns from /memory/invalidations.
+        There is no dedicated /memory/audit endpoint. This maps to GET /operations
+        filtered to the memory lifecycle actions (memory_extract, memory_invalidate,
+        memory_revoke).
 
         Args:
-            memory_id: optional. The operation_log query surface has no per-memory_id
-                filter (F18a OperationLogFilter exposes action/namespace_id/user_id/
-                resource_type/trace_id/time-range only), so this is applied client-side to
-                the returned rows' resource_id, not pushed to the backend.
+            memory_id: optional. The operation log has no per-memory filter (it filters by
+                action / namespace_id / user_id / resource_type / trace_id / time range only),
+                so this is applied client-side to the returned rows' resource_id, not pushed
+                to the backend.
             namespace: target namespace (uses default if empty); maps to namespace_id.
             limit: max entries to return (default 50, backend cap 200).
         """
@@ -65,10 +64,10 @@ def register(mcp) -> None:
         memory_id: str,
         namespace: str = "",
     ) -> dict:
-        """Self-service revoke of an auto-extracted fact (MEM02 D6).
+        """Undo the invalidation of a memory (POST /memory/invalidations/{id}/revoke).
 
-        Marks the fact auto_revoke_eligible; the physical row is retained (full-retention
-        model). D3.5 deferred: POST /memory/{id}/revoke not yet in api/paths/*.yaml — mock.
+        Restores an invalidated memory to active; its content was never deleted.
+        The backend requires an admin key; any other key gets a 403 error.
         """
         ns = namespace or CORTRIX_NAMESPACE
         body = {"namespace": ns}
@@ -84,7 +83,7 @@ def register(mcp) -> None:
         namespace: str = "",
         reason: str = "",
     ) -> dict:
-        """Per-session memory opt-out (and opt-out revoke), MEM04 D2 + D5 combined.
+        """Opt a session out of memory extraction, or revoke an earlier opt-out.
 
         Args:
             session_id: session to opt out of memory extraction.
@@ -92,10 +91,9 @@ def register(mcp) -> None:
             namespace: target namespace (uses default if empty).
             reason: optional free-text reason recorded with the opt-out / revoke.
 
-        Routes to the backend's MEM04 surface (memory_routes.cpp M5): the session id is
-        carried in the URL path, not the body. opt_out=True  -> POST
-        /memory/session/{id}/opt-out (write scope); opt_out=False -> POST
-        /memory/session/{id}/opt-out/revoke (admin scope).
+        The session id is carried in the URL path, not the body.
+        opt_out=True calls POST /memory/session/{id}/opt-out (write scope).
+        opt_out=False calls POST /memory/session/{id}/opt-out/revoke (admin scope).
         """
         ns = namespace or CORTRIX_NAMESPACE
         body: dict = {"namespace": ns}
@@ -112,17 +110,18 @@ def register(mcp) -> None:
         async_: bool = True,
         on_duplicate: str = "skip",
     ) -> dict:
-        """Submit up to 100 documents to a namespace in one batch (TD-F42-BULK).
+        """Submit up to 100 documents to a namespace in one batch.
 
         Args:
             namespace: target namespace.
             documents: up to 100 items, each {doc_id, content, metadata?}.
-            async_: must be True in V1 (topic 3).
-            on_duplicate: skip / overwrite / error (topic 2).
+            async_: must be True; batch submission is always asynchronous.
+            on_duplicate: skip / overwrite / error.
 
         Returns a results list (same order as documents) + structured_data
-        (succeeded / failed / total / coverage_ratio). A batch-level failure returns the
-        GEN-Agent error response. Backed by the live POST /documents/batch route.
+        (succeeded / failed / total / coverage_ratio).
+        A batch-level failure returns the structured error response.
+        Backed by the live POST /documents/batch route.
         """
         body = {
             "namespace": namespace,
@@ -147,13 +146,13 @@ def register(mcp) -> None:
         offset: int = 0,
         sort_order: str = "DESC",
     ) -> dict:
-        """Query the operation log (F18a; CE 30-day retention + 100K cap; GET /operations).
+        """Query the operation log (GET /operations; 30-day retention, 100K cap).
 
         Args:
             user_id: defaults to the current agent user_id when omitted (cross-user needs
                 an admin key, else CX_ERR_OPLOG_UNAUTHORIZED).
             namespace: filter by namespace (sent as namespace_id).
-            action: single F18a action enum value.
+            action: single action enum value.
             action_in: multi-select list of action enum values (joined as a CSV action_in).
             start_time / end_time: Unix-millisecond time range (sent as from_timestamp /
                 to_timestamp).
@@ -188,7 +187,7 @@ def register(mcp) -> None:
         limit: int = 50,
         offset: int = 0,
     ) -> dict:
-        """List the current user_id's memories (MEM03 endpoint 1; GET /memory).
+        """List the current user_id's memories (GET /memory).
 
         Args:
             namespace: defaults to the current user_id's namespace when omitted.
@@ -219,10 +218,10 @@ def register(mcp) -> None:
         memory_type: str,
         metadata: Optional[dict] = None,
     ) -> dict:
-        """Create a memory (MEM03 endpoint 2; POST /memory).
+        """Create a memory (POST /memory).
 
-        The POST path does not pass through LLM quality filtering (MEM03 topic 4 lock);
-        extraction_method is set to 'user_create' server-side.
+        The content is stored without LLM quality filtering; extraction_method is set to
+        'user_create' server-side.
 
         Errors pass through: CX_ERR_MEM03_USER_MISMATCH / CX_ERR_MEM03_INVALID_TYPE /
         CX_ERR_MEM03_CONTENT_TOO_LONG / CX_ERR_MEM03_QUOTA / CX_ERR_MEM03_CREATE_FAILED.
@@ -239,7 +238,7 @@ def register(mcp) -> None:
         content: Optional[str] = None,
         metadata: Optional[dict] = None,
     ) -> dict:
-        """Edit an existing memory's content / metadata (MEM03 endpoint 3; PATCH /memory/{id}).
+        """Edit an existing memory's content / metadata (PATCH /memory/{id}).
 
         metadata merge semantics (not replace); extraction_method is overwritten to
         'user_edit' server-side. Semantically a new user_edit memory + invalidation of the
@@ -263,11 +262,10 @@ def register(mcp) -> None:
         namespace: Optional[str] = None,
         reason: Optional[str] = None,
     ) -> dict:
-        """Soft-delete a memory (MEM03 endpoint 4; DELETE /memory/{id}).
+        """Soft-delete a memory (DELETE /memory/{id}).
 
         Sets status=invalidated + revoked_at + deleted_by_user_id; the physical row is
-        retained (never hard-deleted) per the MEM02 D9 full-retention model and the MEM03
-        transparency vision. ``reason`` is written to metadata_json.invalidation_reason.
+        retained, never hard-deleted. ``reason`` is written to metadata_json.invalidation_reason.
 
         Errors pass through: CX_ERR_MEM03_MEMORY_NOT_FOUND / CX_ERR_MEM03_USER_MISMATCH /
         CX_ERR_MEM03_ALREADY_INVALIDATED / CX_ERR_MEM03_INVALIDATE_FAILED / CX_ERR_MEM03_QUOTA.
