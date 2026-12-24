@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <future>
 #include <vector>
 
 #include "cortrix/reranker/reranker_thread_pool.h"
@@ -85,6 +86,54 @@ TEST(RerankerThreadPoolTest, SubmitWaitForTimesOutReturnsFalse) {
     });
     EXPECT_FALSE(ok);
     EXPECT_FLOAT_EQ(val, 0.0f);  // caller maps timeout → score=0 (S3.4)
+}
+
+TEST(RerankerThreadPoolTest, AwaitDoesNotChargeQueueTimeToTheTask) {
+    // One worker, five 60ms tasks, 150ms budget: the last one waits about 240ms in
+    // the queue, longer than the budget, yet each task runs well within it.
+    RerankerThreadPool<float> pool(1, 200, /*task_timeout_ms=*/150);
+    std::vector<RerankerThreadPool<float>::TrackedTask> tasks;
+    for (int i = 0; i < 5; ++i) {
+        tasks.push_back(pool.SubmitTracked([i] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            return static_cast<float>(i);
+        }));
+    }
+    auto [last, last_ok] = pool.Await(std::move(tasks[4]));  // the longest queue wait first
+    EXPECT_TRUE(last_ok);
+    EXPECT_FLOAT_EQ(last, 4.0f);
+    for (int i = 0; i < 4; ++i) {
+        auto [val, ok] = pool.Await(std::move(tasks[static_cast<size_t>(i)]));
+        EXPECT_TRUE(ok);
+        EXPECT_FLOAT_EQ(val, static_cast<float>(i));
+    }
+}
+
+TEST(RerankerThreadPoolTest, AwaitTimesOutRunningTask) {
+    RerankerThreadPool<float> pool(1, 200, /*task_timeout_ms=*/20);
+    auto task = pool.SubmitTracked([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return 1.0f;
+    });
+    auto [val, ok] = pool.Await(std::move(task));
+    EXPECT_FALSE(ok);
+    EXPECT_FLOAT_EQ(val, 0.0f);
+}
+
+TEST(RerankerThreadPoolTest, AwaitGivesUpOnQueuedTaskWhenPoolIsStuck) {
+    RerankerThreadPool<float> pool(1, 200, /*task_timeout_ms=*/30);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    auto stuck = pool.Submit([released] {
+        released.wait();
+        return 1.0f;
+    });
+    auto queued = pool.SubmitTracked([] { return 2.0f; });
+    auto [val, ok] = pool.Await(std::move(queued));  // must return, not hang
+    EXPECT_FALSE(ok);
+    EXPECT_FLOAT_EQ(val, 0.0f);
+    release.set_value();
+    EXPECT_FLOAT_EQ(stuck.get(), 1.0f);
 }
 
 TEST(RerankerThreadPoolTest, ShutdownIsIdempotentAndUnblocks) {
