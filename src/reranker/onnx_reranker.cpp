@@ -513,6 +513,9 @@ std::vector<float> OnnxReranker::ScoreBatch(const char* query,
         RerankerMetrics::Instance().SetQueueDepth(thread_pool_->QueueDepth());
     }
     while (!in_flight.empty()) settle_oldest();
+    if (thread_pool_) {
+        RerankerMetrics::Instance().SetQueueDepth(thread_pool_->QueueDepth());
+    }
     return scores;
 }
 

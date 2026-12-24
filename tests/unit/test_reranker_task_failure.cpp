@@ -283,6 +283,8 @@ TEST(RerankerTaskFailureTest, ScoreBatchRunsPassagesInParallelAndKeepsOrder) {
     }
     EXPECT_GT(r.max_running(), 1);
     EXPECT_LE(r.max_running(), 4);
+    // The gauge must not stay at the last queued count once the pool is idle.
+    EXPECT_EQ(RerankerMetrics::Instance().QueueDepth(), 0);
 }
 
 // --- concurrent queries share the pool instead of queueing behind each other ---
