@@ -31,7 +31,6 @@ this script reports MISSING_DEPENDENCY cleanly, and DoclingParser wrapper logic
 is unit-tested against a mock bridge. Real docling end-to-end is D3.5.
 """
 import argparse
-import difflib
 import json
 import os
 import re
@@ -105,11 +104,6 @@ def _markdown_title(raw):
     return ""
 
 
-# A heading matches the page's own <title> when a run of at least this share of its
-# letters and digits appears there.
-_PAGE_TITLE_MATCH = 0.6
-
-
 def _label_of(item):
     label = getattr(item, "label", "")
     return str(getattr(label, "value", label) or "").lower()
@@ -147,23 +141,21 @@ def _page_title(doc):
     return ""
 
 
-def _letters(text):
-    return re.sub(r"[\W_]+", "", text.lower())
+def _title_key(text):
+    """Text as it is compared with <title>: no whitespace, no case. A line break in a
+    heading reads as a space, which text without word spaces does not have in <title>."""
+    return "".join(text.split()).casefold()
 
 
 def _match_page_title(headings, page_title):
-    """The longest heading that matches the page's <title>, or "" when none does."""
-    page = _letters(page_title)
-    best = ""
+    """The longest heading contained in the page's <title>, or "" when none is. A
+    leading "Title:" label in the heading is not compared."""
+    page = _title_key(page_title)
+    best, best_len = "", 0
     for heading in headings:
-        own = _letters(heading)
-        if not own or not page:
-            continue
-        run = difflib.SequenceMatcher(None, own, page, autojunk=False).find_longest_match(
-            0, len(own), 0, len(page)
-        )
-        if run.size >= _PAGE_TITLE_MATCH * len(own) and len(own) > len(_letters(best)):
-            best = heading
+        key = _title_key(heading).removeprefix("title:")
+        if len(key) > best_len and key in page:
+            best, best_len = heading, len(key)
     return best
 
 
@@ -173,7 +165,7 @@ def _docling_title(doc, ext):
 
     - Word: consecutive ones are a title and its subtitle, joined in order; later ones
       are ignored.
-    - HTML: the h1 that matches the page's <title>, else the first.
+    - HTML: the longest h1 contained in the page's <title>, else the first.
     - Anything else (slides): the first.
 
     A failure here must not fail the parse."""

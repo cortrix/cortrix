@@ -130,8 +130,9 @@ components:
             on upload; when there is none, the title the parser found in the document's own
             content: the level-1 heading that opens a Markdown file, the text in the Title
             style of a Word document (consecutive Title paragraphs are joined, as in a title
-            and its subtitle), the h1 of an HTML page (of several, the one that matches the
-            page's title element, else the first), or the first slide title of a
+            and its subtitle), the h1 of an HTML page (of several, the longest one
+            contained in the page's title element, ignoring case, whitespace and a leading
+            "Title:" in the h1; when none is, the first), or the first slide title of a
             presentation. A title equal to the file name is reported as null. PDFs currently
             have no title unless the caller gives one.
             Documents ingested before this field existed are not backfilled. Reprocessing

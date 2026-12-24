@@ -211,10 +211,31 @@ def test_html_page_title_alone_is_not_a_title(bridge):
     assert _title(bridge, [_Item("text", "body")], ".html", "Home") == ""
 
 
-def test_html_partial_overlap_below_the_threshold_does_not_match(bridge):
-    items = _page("Overview", "abcdefghij")
-    assert _title(bridge, items, ".html", "abcde") == "Overview"
-    assert _title(bridge, items, ".html", "abcdef") == "abcdefghij"
+def test_html_match_ignores_case_and_whitespace(bridge):
+    items = _page("Overview", "FAST\n Joins  in Practice")
+    assert _title(bridge, items, ".html", " Fast joins in\tpractice - Docs") == "FAST Joins in Practice"
+
+
+def test_html_match_with_a_line_break_in_text_without_word_spaces(bridge):
+    items = _page("\u6982\u8ff0", "\u8bed\u4e49\ue000\u5b58\u50a8")
+    page = "\u8bed\u4e49\u5b58\u50a8 | Docs"
+    assert _title(bridge, items, ".html", page) == "\u8bed\u4e49 \u5b58\u50a8"
+
+
+def test_html_partly_contained_heading_does_not_match(bridge):
+    items = _page("Overview", "Fast Joins in Practice, Part 2")
+    assert _title(bridge, items, ".html", "Fast Joins in Practice") == "Overview"
+
+
+def test_html_heading_that_is_only_a_title_label_does_not_match(bridge):
+    items = _page("Overview", "Title:")
+    assert _title(bridge, items, ".html", "Fast Joins") == "Overview"
+
+
+def test_html_site_name_longer_than_the_heading_wins(bridge):
+    """Known limit of taking the longest match."""
+    items = _page("Intro", "Example Documentation")
+    assert _title(bridge, items, ".html", "Intro - Example Documentation") == "Example Documentation"
 
 
 # Slides: one title per slide
