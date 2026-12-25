@@ -46,6 +46,12 @@ public:
     /// once, after the pool is built + StartupLoadAll. nullptr = admission skipped.
     void SetPool(resource::INamespacePool* pool) { f05_pool_ = pool; }
 
+    /// Instance-wide cap on non-deleted namespaces (namespace.max_namespaces_per_instance).
+    /// CreateNamespace counts the catalog rows and refuses to insert past it, inside
+    /// the insert transaction, so concurrent creates cannot both take the last slot.
+    /// 0 (the default) = no cap. Call once at startup, before the first create.
+    void SetNamespaceLimit(size_t limit) { namespace_limit_ = limit; }
+
     Result<std::vector<UnitDescriptor>> LookupUnits(
         const std::string& namespace_id) const override;
     Result<UnitDescriptor> GetActiveUnit(
@@ -66,8 +72,9 @@ private:
     Result<std::string> ActiveUnitIdLocked(const std::string& ns_id) const;
     // The durable catalog write of CreateNamespace (INSERT ns + Unit + ns_units in
     // one txn). Extracted so the F05 admission/rollback (F13 §12.2) wraps it; takes
-    // mu_ itself.
-    Status InsertNamespaceCatalog(const NSMetadata& metadata);
+    // mu_ itself. When the namespace limit is reached nothing is inserted: the quota
+    // Status is returned and *quota_rejected (if given) is set.
+    Status InsertNamespaceCatalog(const NSMetadata& metadata, bool* quota_rejected = nullptr);
     // [F05 §5.1.bis] Compensation for a failed AdmitCreate: physically remove the
     // rows InsertNamespaceCatalog just wrote (the NS never became a successful
     // create). NOT the user-facing soft delete — that would block a same-name
@@ -76,6 +83,7 @@ private:
 
     sqlite3* db_;                    // borrowed, not owned
     resource::INamespacePool* f05_pool_;  // optional Layer-1 hook (may be null)
+    size_t namespace_limit_ = 0;     // 0 = no cap; set once at startup
     mutable std::mutex mu_;
     mutable TtlLruCache<std::string, NSMetadata> ns_cache_;
     mutable TtlLruCache<std::string, UnitDescriptor> unit_cache_;

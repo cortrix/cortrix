@@ -27,7 +27,9 @@ struct SqlitePragmas {
 /// F05Config directly and pass it to the pool, so F05 stays decoupled from the
 /// shared IGlobalConfig contract during D3.
 struct F05Config {
-    // topic 2 — NS count ceiling.
+    // topic 2 — NS count ceiling. Set from namespace.max_namespaces_per_instance
+    // (1 to 1024). The router enforces it against the catalog count when a namespace
+    // is created; the pool reports it in its stats.
     size_t max_namespaces_per_instance = 64;
 
     // topic 3 — memory budget admission (0 = disabled, the default).

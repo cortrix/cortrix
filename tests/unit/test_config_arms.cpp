@@ -69,15 +69,11 @@ TEST(ConfigArms, LoadNamespaceLoadTimeoutFromYaml) {
     std::string path = WriteTemp(R"(
 namespace:
   data_dir: "/data/ns"
-  max_active: 7
-  idle_timeout_s: 120
   load_timeout_ms_per_ns: 42000
 )",
                                  "ns.yaml");
     auto config = LoadConfig(path);
     EXPECT_EQ(config.ns.data_dir, "/data/ns");
-    EXPECT_EQ(config.ns.max_active, 7);
-    EXPECT_EQ(config.ns.idle_timeout_s, 120);
     EXPECT_EQ(config.ns.load_timeout_ms_per_ns, 42000);
     std::remove(path.c_str());
 }

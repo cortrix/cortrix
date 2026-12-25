@@ -31,6 +31,12 @@ services:
       CORTRIX_DISK_WARN_THRESHOLD: ${CORTRIX_DISK_WARN_THRESHOLD:-}
       CORTRIX_DISK_CRIT_THRESHOLD: ${CORTRIX_DISK_CRIT_THRESHOLD:-}
       CORTRIX_DISK_CHECK_INTERVAL_SEC: ${CORTRIX_DISK_CHECK_INTERVAL_SEC:-}
+      # Most namespaces one instance holds (1-1024, empty means the default of
+      # 64). Compose forwards only the keys listed in this map. Each namespace
+      # needs about 45 MiB of memory and 11 open files: with a limit above 64,
+      # set the container's nofile ulimit to at least 11 x limit + 256 (see the
+      # ulimits note below). docs/operations/namespace-limit.md has the sizing.
+      CORTRIX_NAMESPACE_MAX_NAMESPACES_PER_INSTANCE: ${CORTRIX_NAMESPACE_MAX_NAMESPACES_PER_INSTANCE:-}
       CORTRIX_HTTP_PORT: "8420"
       # The API listens on the container interface, while Compose publishes it
       # exclusively to host loopback above. Core rejects this exception unless
@@ -44,6 +50,13 @@ services:
       CORTRIX_EMBEDDING_EXECUTION_PROVIDER: cpu
       CORTRIX_RERANKER_EXECUTION_PROVIDER: cpu
       CORTRIX_SOURCE_REVISION: ${CORTRIX_SOURCE_REVISION:-local-source}
+    # Open files: the server raises its own soft limit up to the hard limit and
+    # refuses to start if 11 x namespace limit + 256 does not fit. The default of
+    # 64 needs 960. For a higher limit, uncomment and size it (1024 needs 11520):
+    # ulimits:
+    #   nofile:
+    #     soft: 16384
+    #     hard: 16384
     healthcheck:
       test: ["CMD", "/app/healthcheck.sh"]
       interval: 5s

@@ -31,8 +31,18 @@ struct LogConfig {
 
 struct NamespaceConfig {
     std::string data_dir = "./data";
-    int max_active = 20;
-    int idle_timeout_s = 300;
+    // Instance-wide cap on namespaces (resource::F05Config::max_namespaces_per_instance).
+    // Every admitted namespace stays resident, so this bounds the memory, file
+    // descriptors and startup-load work the process takes on. Range 1 to 1024, set
+    // by namespace.max_namespaces_per_instance or the environment variable
+    // CORTRIX_NAMESPACE_MAX_NAMESPACES_PER_INSTANCE; a change needs a restart.
+    int64_t max_namespaces_per_instance = 64;
+    // Set by LoadConfig when the environment variable above is not an integer.
+    // ValidateConfig reports it, so startup is refused like any invalid setting.
+    std::string max_namespaces_env_error;
+    // Legacy keys found in the configuration file (namespace.max_active,
+    // namespace.idle_timeout_s). They no longer do anything; startup warns.
+    std::vector<std::string> ignored_keys;
     // F05 per-NS startup-load timeout guard (§6.3 C1). A large-but-healthy namespace
     // (100MB+ store, big HNSW/sparse indexes) legitimately needs many seconds to load;
     // too small a value mis-classifies it as hung and leaves it un-admitted (invisible)
@@ -292,8 +302,7 @@ CortrixConfig LoadConfig(const std::string& config_path);
 ///   - server.thread_count >= 1
 ///   - server.max_payload_bytes > 0
 ///   - ns.data_dir non-empty
-///   - ns.max_active >= 1
-///   - ns.idle_timeout_s >= 0
+///   - ns.max_namespaces_per_instance in [1, 1024] (and the environment variable parses)
 ///   - embedding.dimension >= 1
 ///   - spc.worker_count >= 1
 ///   - spc.chunk_size >= 1

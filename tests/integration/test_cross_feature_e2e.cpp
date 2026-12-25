@@ -294,7 +294,6 @@ protected:
         fs::create_directories(tmp_dir_);
 
         config_.ns.data_dir = tmp_dir_.string();
-        config_.ns.max_active = 10;
         config_.embedding.dimension = 128;
         config_.upload.max_file_size = 100 * 1024 * 1024;
         config_.memory.inject_recent_turns = 3;
@@ -603,7 +602,6 @@ protected:
         fs::create_directories(tmp_dir_);
 
         config_.ns.data_dir = tmp_dir_.string();
-        config_.ns.max_active = 10;
         config_.embedding.dimension = 128;
         config_.upload.max_file_size = 100 * 1024 * 1024;
         config_.upload.large_file_threshold = 100 * 1024 * 1024;
@@ -844,7 +842,6 @@ protected:
         fs::create_directories(tmp_dir_);
 
         config_.ns.data_dir = tmp_dir_.string();
-        config_.ns.max_active = 10;
         config_.embedding.dimension = 128;
         config_.upload.max_file_size = 100 * 1024 * 1024;
         config_.upload.large_file_threshold = 100 * 1024 * 1024;

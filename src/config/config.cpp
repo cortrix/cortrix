@@ -13,6 +13,7 @@
 #include "cortrix/ml/execution_provider.h"
 #include "cortrix/chunker/chunker_guc.h"
 #include "cortrix/reranker/reranker_config.h"
+#include "cortrix/resource/ns_limit_preflight.h"
 
 namespace cortrix {
 
@@ -157,8 +158,12 @@ void LoadFromYaml(const std::string& path, CortrixConfig& config) {
     if (root["namespace"]) {
         auto n = root["namespace"];
         if (n["data_dir"]) config.ns.data_dir = n["data_dir"].as<std::string>();
-        if (n["max_active"]) config.ns.max_active = n["max_active"].as<int>();
-        if (n["idle_timeout_s"]) config.ns.idle_timeout_s = n["idle_timeout_s"].as<int>();
+        // Parsed, validated and then never used by anything: ignored with a warning.
+        if (n["max_active"]) config.ns.ignored_keys.push_back("namespace.max_active");
+        if (n["idle_timeout_s"]) config.ns.ignored_keys.push_back("namespace.idle_timeout_s");
+        if (n["max_namespaces_per_instance"])
+            config.ns.max_namespaces_per_instance =
+                n["max_namespaces_per_instance"].as<int64_t>();
         if (n["load_timeout_ms_per_ns"])
             config.ns.load_timeout_ms_per_ns = n["load_timeout_ms_per_ns"].as<int64_t>();
     }
@@ -428,6 +433,31 @@ void ApplyEnvOverrides(CortrixConfig& config) {
     val = GetEnv("CORTRIX_DATA_DIR");
     if (!val.empty()) config.ns.data_dir = val;
 
+    // namespace.max_namespaces_per_instance. Empty counts as not set. A value that is
+    // not an integer is recorded and refused by ValidateConfig; the range check also
+    // lives there, so the file and the variable fail the same way.
+    val = GetEnv(resource::kNamespaceLimitEnvVar);
+    if (!val.empty()) {
+        std::string parse_error;
+        try {
+            size_t used = 0;
+            const long long parsed = std::stoll(val, &used);
+            if (used == val.size()) {
+                config.ns.max_namespaces_per_instance = parsed;
+            } else {
+                parse_error = "trailing characters";
+            }
+        } catch (...) {
+            parse_error = "not an integer";
+        }
+        if (!parse_error.empty()) {
+            config.ns.max_namespaces_env_error =
+                std::string(resource::kNamespaceLimitEnvVar) + " must be an integer in range [" +
+                std::to_string(resource::kMinNamespaceLimit) + ", " +
+                std::to_string(resource::kMaxNamespaceLimit) + "], got '" + val + "'";
+        }
+    }
+
     val = GetEnv("CORTRIX_AUTH_ENABLED");
     if (!val.empty()) config.auth.enabled = GetEnvBool("CORTRIX_AUTH_ENABLED", config.auth.enabled);
 
@@ -522,13 +552,15 @@ std::vector<std::string> ValidateConfig(const CortrixConfig& config) {
     if (config.ns.data_dir.empty()) {
         errors.push_back("namespace.data_dir must not be empty");
     }
-    if (config.ns.max_active < 1) {
-        errors.push_back("namespace.max_active must be >= 1, got " +
-                         std::to_string(config.ns.max_active));
-    }
-    if (config.ns.idle_timeout_s < 0) {
-        errors.push_back("namespace.idle_timeout_s must be >= 0, got " +
-                         std::to_string(config.ns.idle_timeout_s));
+    if (!config.ns.max_namespaces_env_error.empty()) {
+        errors.push_back(config.ns.max_namespaces_env_error);
+    } else if (config.ns.max_namespaces_per_instance < resource::kMinNamespaceLimit ||
+               config.ns.max_namespaces_per_instance > resource::kMaxNamespaceLimit) {
+        errors.push_back("namespace.max_namespaces_per_instance must be in range [" +
+                         std::to_string(resource::kMinNamespaceLimit) + ", " +
+                         std::to_string(resource::kMaxNamespaceLimit) + "], got " +
+                         std::to_string(config.ns.max_namespaces_per_instance) + " (set in " +
+                         "the configuration file or by " + resource::kNamespaceLimitEnvVar + ")");
     }
 
     // Embedding validation

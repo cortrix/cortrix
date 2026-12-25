@@ -53,6 +53,11 @@ log:
 # -----------------------------------------------------------------------------
 namespace:
   data_dir: "./build/data"   # Data root directory (SQLite, vector index, Blob files)
+  # Most namespaces one instance holds. Allowed range: 1-1024; a change needs a restart.
+  # Each namespace stays loaded: about 45 MiB of memory and 11 open files each.
+  # Overridden by CORTRIX_NAMESPACE_MAX_NAMESPACES_PER_INSTANCE.
+  # See docs/operations/namespace-limit.md for sizing and the open-file limit.
+  max_namespaces_per_instance: 64
 
 # -----------------------------------------------------------------------------
 # embedding — semantic vector model (bge-m3 ONNX)
@@ -132,7 +137,8 @@ retrieval:
 # CPU reranking may need a higher ns_query_timeout_ms.
 # -----------------------------------------------------------------------------
 scatter:
-  max_namespaces_per_query: 100  # Allowed range: 1-1000
+  max_namespaces_per_query: 100  # Allowed range: 1-1000; raise it together with
+                                 # namespace.max_namespaces_per_instance above 100
   ns_query_timeout_ms: 5000      # Allowed range: 1000-60000
   total_timeout_ms: 30000        # Allowed range: 5000-300000
 

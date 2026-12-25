@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -85,10 +86,18 @@ public:
 
 class QuotaFakeIndexFactory : public IIndexFactory {
 public:
+    // Opening a unit directory whose path contains this text fails (a namespace
+    // that cannot be loaded).
+    std::string fail_open_containing;
+
     Result<std::unique_ptr<IIndex>> Create(const std::string&, const IndexConfig&) override {
         return Result<std::unique_ptr<IIndex>>(std::make_unique<QuotaFakeIndex>());
     }
-    Result<std::unique_ptr<IIndex>> Open(const std::string&) override {
+    Result<std::unique_ptr<IIndex>> Open(const std::string& path) override {
+        if (!fail_open_containing.empty() &&
+            path.find(fail_open_containing) != std::string::npos) {
+            return Status::Unavailable("simulated load failure");
+        }
         return Result<std::unique_ptr<IIndex>>(std::make_unique<QuotaFakeIndex>());
     }
 };
@@ -153,13 +162,24 @@ protected:
         cfg.data_root = (root_ / "units").string();
         std::filesystem::create_directories(cfg.data_root);
 
+        pool_cfg_ = cfg;
         router_ = std::make_unique<catalog::DefaultINSRouter>(catalog_.db());
+        router_->SetNamespaceLimit(kLimit);
         pool_ = std::make_unique<DefaultNamespacePool>(&index_factory_, MakeCoordFactory(),
                                                        router_.get(), nullptr, cfg);
         router_->SetPool(pool_.get());
-        for (const char* ns : {"ns-a", "ns-b", "ns-c"}) {
+        for (const char* ns : {"ns-a", "ns-b", "ns-c", "ns-d", "ns-e"}) {
             std::filesystem::create_directories(root_ / "units" / (std::string("unit-") + ns));
         }
+    }
+
+    // A new pool over the same catalog, as after a restart.
+    void RestartPool() {
+        router_->SetPool(nullptr);
+        pool_.reset();
+        pool_ = std::make_unique<DefaultNamespacePool>(&index_factory_, MakeCoordFactory(),
+                                                       router_.get(), nullptr, pool_cfg_);
+        router_->SetPool(pool_.get());
     }
 
     void TearDown() override {
@@ -209,6 +229,7 @@ protected:
     }
 
     std::filesystem::path root_;
+    F05Config pool_cfg_;
     catalog::CatalogDb catalog_;
     QuotaFakeIndexFactory index_factory_;
     std::unique_ptr<catalog::DefaultINSRouter> router_;
@@ -255,15 +276,106 @@ TEST_F(NsCreateQuotaTest, RejectedNameCanBeCreatedAfterFreeingASlot) {
     EXPECT_EQ(CountRows("namespaces", "ns_id='ns-c' AND status='active'"), 1);
 }
 
-TEST_F(NsCreateQuotaTest, QuotaStatusNamesLimitAndCountWithoutConfigHint) {
+TEST_F(NsCreateQuotaTest, QuotaStatusNamesLimitCountAndConfigKey) {
     FillPool();
     Status s = router_->CreateNamespace(MakeNs("ns-c"));
     ASSERT_FALSE(s.ok());
     EXPECT_NE(s.message().find("at most 2 namespaces"), std::string::npos) << s.message();
     EXPECT_NE(s.message().find("currently has 2"), std::string::npos) << s.message();
     EXPECT_NE(s.message().find("Delete a namespace"), std::string::npos) << s.message();
-    EXPECT_EQ(s.message().find("max_namespaces"), std::string::npos) << s.message();
-    EXPECT_EQ(s.message().find("config"), std::string::npos) << s.message();
+    EXPECT_NE(s.message().find("ask an administrator to raise namespace.max_namespaces_per_instance"),
+              std::string::npos)
+        << s.message();
+    // The machine-readable suffix the HTTP layer parses stays last and intact.
+    EXPECT_NE(s.message().find("(current_count=2, limit=2)"), std::string::npos) << s.message();
+    auto sd = resource::PoolStructuredDataFromStatus(s, "ns-c");
+    ASSERT_TRUE(sd.has_value());
+    EXPECT_EQ(sd->at("current_count"), 2);
+    EXPECT_EQ(sd->at("limit"), 2);
+}
+
+// ── the count lives in the catalog insert transaction ────────────────────────
+
+// Rejections are still counted and logged, even though the pool no longer makes
+// the decision.
+TEST_F(NsCreateQuotaTest, RejectedCreateIsCountedAndLogged) {
+    FillPool();
+    EXPECT_FALSE(router_->CreateNamespace(MakeNs("ns-c")).ok());
+    EXPECT_FALSE(router_->CreateNamespace(MakeNs("ns-d")).ok());
+
+    EXPECT_EQ(pool_->GetPoolStats().rejected_creates_total.ns_count_exceeded, 2u);
+    EXPECT_EQ(pool_->GetPoolStats().rejected_creates_total.memory_exceeded, 0u);
+    auto explain = pool_->GetExplainState();
+    ASSERT_EQ(explain.recent_rejections.size(), 2u);
+    EXPECT_EQ(explain.recent_rejections[0].namespace_id, "ns-c");
+    EXPECT_EQ(explain.recent_rejections[0].reason, "ns_count_exceeded");
+    EXPECT_EQ(explain.recent_rejections[1].namespace_id, "ns-d");
+}
+
+// The number compared with the limit is the catalog's, not the loaded count: with
+// the limit reached in the catalog and one namespace not loaded, a create is still
+// refused. (Otherwise the next restart would find one namespace too many.)
+TEST_F(NsCreateQuotaTest, CatalogCountDecidesWhenOneNamespaceDidNotLoad) {
+    FillPool();
+    index_factory_.fail_open_containing = "unit-ns-b";
+    RestartPool();
+    auto report = pool_->StartupLoadAll();
+    ASSERT_TRUE(report.ok());
+    EXPECT_EQ(report.value().loaded_successfully, 1u);
+    EXPECT_EQ(report.value().failed, 1u);
+    ASSERT_EQ(pool_->GetPoolStats().pool_size_current, 1u);  // fewer loaded than the limit
+    ASSERT_EQ(ListedCount(), kLimit);
+
+    Status s = router_->CreateNamespace(MakeNs("ns-c"));
+    ASSERT_FALSE(s.ok());
+    EXPECT_EQ(s.message().rfind("CX_ERR_NS_QUOTA_EXCEEDED", 0), 0u) << s.message();
+    auto sd = resource::PoolStructuredDataFromStatus(s, "ns-c");
+    ASSERT_TRUE(sd.has_value());
+    EXPECT_EQ(sd->at("current_count"), 2);  // the catalog's count, not the pool's 1
+    EXPECT_FALSE(Listed("ns-c"));
+}
+
+// Soft-deleted namespaces do not count; the freed slot is usable at once.
+TEST_F(NsCreateQuotaTest, DeletedNamespaceFreesItsSlot) {
+    FillPool();
+    ASSERT_TRUE(router_->DeleteNamespace("ns-a").ok());
+    EXPECT_TRUE(router_->CreateNamespace(MakeNs("ns-c")).ok());
+    EXPECT_FALSE(router_->CreateNamespace(MakeNs("ns-d")).ok());
+}
+
+// A name that exists keeps its AlreadyExists answer on a full instance.
+TEST_F(NsCreateQuotaTest, ExistingNameStaysAlreadyExistsWhenFull) {
+    FillPool();
+    Status s = router_->CreateNamespace(MakeNs("ns-a"));
+    ASSERT_FALSE(s.ok());
+    EXPECT_EQ(s.message().find("CX_ERR_NS_QUOTA_EXCEEDED"), std::string::npos) << s.message();
+    EXPECT_EQ(pool_->GetPoolStats().rejected_creates_total.ns_count_exceeded, 0u);
+}
+
+// Two creates race for the last slot: exactly one wins, the other gets the quota
+// error and leaves no row.
+TEST_F(NsCreateQuotaTest, ConcurrentCreatesForTheLastSlotYieldExactlyOne) {
+    ASSERT_TRUE(router_->CreateNamespace(MakeNs("ns-a")).ok());  // one slot left
+
+    std::vector<std::thread> threads;
+    std::vector<Status> results(2);
+    const char* names[2] = {"ns-b", "ns-c"};
+    std::atomic<bool> go{false};
+    for (int i = 0; i < 2; ++i) {
+        threads.emplace_back([&, i] {
+            while (!go.load()) std::this_thread::yield();
+            results[i] = router_->CreateNamespace(MakeNs(names[i]));
+        });
+    }
+    go.store(true);
+    for (auto& t : threads) t.join();
+
+    const int ok_count = static_cast<int>(results[0].ok()) + static_cast<int>(results[1].ok());
+    EXPECT_EQ(ok_count, 1) << results[0].message() << " / " << results[1].message();
+    const Status& loser = results[0].ok() ? results[1] : results[0];
+    EXPECT_EQ(loser.message().rfind("CX_ERR_NS_QUOTA_EXCEEDED", 0), 0u) << loser.message();
+    EXPECT_EQ(ListedCount(), kLimit);
+    EXPECT_EQ(CountRows("namespaces", "1=1"), static_cast<int>(kLimit));
 }
 
 // ── HTTP level ───────────────────────────────────────────────────────────────

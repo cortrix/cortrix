@@ -32,6 +32,10 @@ log:
 
 namespace:
   data_dir: /data
+  # Most namespaces one instance holds (1-1024). To change it without editing this
+  # file, set CORTRIX_NAMESPACE_MAX_NAMESPACES_PER_INSTANCE. About 45 MiB of memory
+  # and 11 open files per namespace; see docs/operations/namespace-limit.md.
+  max_namespaces_per_instance: 64
 
 embedding:
   # The image keeps model weights out of Git. The default quickstart profile

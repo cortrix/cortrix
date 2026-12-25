@@ -310,6 +310,7 @@ add_library(cortrix_core STATIC
     src/catalog/gc/document_gc_sweeper.cpp
     src/config/file_based_global_config.cpp
     src/resource/pool_error.cpp
+    src/resource/ns_limit_preflight.cpp
     src/resource/sqlite_conn.cpp
     src/resource/namespace_resource_bundle.cpp
     src/resource/namespace_pool.cpp

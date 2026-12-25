@@ -136,6 +136,9 @@ add_executable(cortrix_unit_tests
     unit/test_default_ns_router.cpp
     unit/test_ns_router_branches2.cpp
     unit/test_ns_create_quota.cpp
+    unit/test_ns_limit_preflight.cpp
+    unit/test_namespace_limit_config.cpp
+    unit/test_bootstrap_ns_limit.cpp
     unit/test_unit_router.cpp
     unit/test_content_ref_store.cpp
     unit/test_gc_manager.cpp

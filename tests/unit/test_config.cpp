@@ -102,8 +102,7 @@ log:
 
 namespace:
   data_dir: "/tmp/test_data"
-  max_active: 10
-  idle_timeout_s: 600
+  max_namespaces_per_instance: 200
 )");
 
     auto config = LoadConfig(yaml_path_);
@@ -121,8 +120,8 @@ namespace:
     EXPECT_EQ(config.log.format, "text");
     EXPECT_EQ(config.log.output, "stderr");
     EXPECT_EQ(config.ns.data_dir, "/tmp/test_data");
-    EXPECT_EQ(config.ns.max_active, 10);
-    EXPECT_EQ(config.ns.idle_timeout_s, 600);
+    EXPECT_EQ(config.ns.max_namespaces_per_instance, 200);
+    EXPECT_TRUE(config.ns.ignored_keys.empty());
 }
 
 // [D3.5 gap①] The two ingest-side LLM roles parse from yaml: enricher_llm (F03
@@ -511,28 +510,6 @@ TEST_F(ConfigTest, ValidateEmptyDataDir) {
     EXPECT_TRUE(found) << "empty data_dir should fail";
 }
 
-TEST_F(ConfigTest, ValidateMaxActiveZero) {
-    CortrixConfig config;
-    config.ns.max_active = 0;
-    auto errors = ValidateConfig(config);
-    bool found = false;
-    for (const auto& e : errors) {
-        if (e.find("max_active") != std::string::npos) { found = true; break; }
-    }
-    EXPECT_TRUE(found) << "max_active=0 should fail";
-}
-
-TEST_F(ConfigTest, ValidateIdleTimeoutNegative) {
-    CortrixConfig config;
-    config.ns.idle_timeout_s = -1;
-    auto errors = ValidateConfig(config);
-    bool found = false;
-    for (const auto& e : errors) {
-        if (e.find("idle_timeout_s") != std::string::npos) { found = true; break; }
-    }
-    EXPECT_TRUE(found) << "idle_timeout_s=-1 should fail";
-}
-
 TEST_F(ConfigTest, ValidateEmbeddingDimensionZero) {
     CortrixConfig config;
     config.embedding.dimension = 0;
@@ -905,8 +882,6 @@ log:
   format: "json"
 namespace:
   data_dir: "/data"
-  max_active: 20
-  idle_timeout_s: 300
 embedding:
   dimension: 1024
 spc:
@@ -1039,17 +1014,6 @@ TEST_F(ConfigTest, ValidateChunkOverlapLessThanChunkSizeValid) {
         }
     }
     EXPECT_FALSE(found_overlap) << "chunk_overlap=99 < chunk_size=100 should pass";
-}
-
-TEST_F(ConfigTest, ValidateMaxActiveNegative) {
-    CortrixConfig config;
-    config.ns.max_active = -1;
-    auto errors = ValidateConfig(config);
-    bool found = false;
-    for (const auto& e : errors) {
-        if (e.find("max_active") != std::string::npos) { found = true; break; }
-    }
-    EXPECT_TRUE(found) << "max_active=-1 should fail";
 }
 
 TEST_F(ConfigTest, ValidateEmbeddingDimensionNegative) {

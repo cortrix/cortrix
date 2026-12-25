@@ -129,7 +129,8 @@ Status PoolNsQuotaStatus(size_t current_count, size_t limit) {
         PoolErrorCode::kNsQuotaExceeded,
         "This instance allows at most " + std::to_string(limit) +
             " namespaces and currently has " + std::to_string(current_count) +
-            ". Delete a namespace you no longer need, then retry. (current_count=" +
+            ". Delete a namespace you no longer need, or ask an administrator to raise "
+            "namespace.max_namespaces_per_instance, then retry. (current_count=" +
             std::to_string(current_count) + ", limit=" + std::to_string(limit) + ")");
 }
 
