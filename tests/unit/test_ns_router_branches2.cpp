@@ -124,26 +124,35 @@ TEST_F(NsRouterBranch2Test, CreateWithPoolAdmitSuccess) {
 // ── F05 admission hook: failure arm → compensation ───────────────────────────
 
 // A failing AdmitCreate triggers the §5.1.bis compensation path: the admit Status
-// is returned to the caller and RemoveNamespaceCatalogRows runs (lines 256-260 +
-// 375-393). The catalog opens with foreign_keys=ON; the compensation deletes
-// units→ns_units→namespaces in one txn (its FK-ordering / self-heal semantics are
-// the product's own concern), so this test asserts on the propagated Status and
-// that the compensation executed, not on a specific committed row state.
+// is returned to the caller and RemoveNamespaceCatalogRows runs. The catalog opens
+// with foreign_keys=ON; the compensation deletes ns_units→units→namespaces in one
+// txn, which is the only order a foreign-key enforcing database accepts, so the
+// rows the INSERT just wrote must be gone afterwards.
 TEST_F(NsRouterBranch2Test, CreateWithPoolAdmitFailureReturnsAdmitStatus) {
     DefaultINSRouter router(catalog_.db(), &pool_);
     pool_.set_admit_result(
         cortrix::resource::PoolStatus(
             cortrix::resource::PoolErrorCode::kNsQuotaExceeded, "no room"));
 
+    // Foreign keys must be enforced on this connection, or the test proves nothing.
+    sqlite3_stmt* fk = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(catalog_.db(), "PRAGMA foreign_keys", -1, &fk, nullptr),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(fk), SQLITE_ROW);
+    ASSERT_EQ(sqlite3_column_int(fk, 0), 1);
+    sqlite3_finalize(fk);
+
     Status s = router.CreateNamespace(MakeNs("ns-evict"));
     EXPECT_FALSE(s.ok());
     EXPECT_NE(s.message().find("CX_ERR_NS_QUOTA_EXCEEDED"), std::string::npos);
     EXPECT_EQ(pool_.admit_calls(), 1);
+    EXPECT_EQ(CountWhere("namespaces", "ns_id='ns-evict'"), 0);
+    EXPECT_EQ(CountWhere("ns_units", "ns_id='ns-evict'"), 0);
+    EXPECT_EQ(CountWhere("units", "unit_id='unit-ns-evict'"), 0);
 }
 
-// The compensation actually removes the catalog rows when FK enforcement is OFF
-// (units-first delete then succeeds) — drives RemoveNamespaceCatalogRows to its
-// COMMIT arm (line 393 ok=true) and the cache Invalidate, and proves the hard
+// The compensation also removes the catalog rows when FK enforcement is OFF — drives
+// RemoveNamespaceCatalogRows to its COMMIT arm and the cache Invalidate, and proves the hard
 // removal is a clean undo (the namespaces row is gone, not merely soft-deleted).
 TEST_F(NsRouterBranch2Test, CompensationRemovesRowsWithFkOff) {
     ASSERT_EQ(sqlite3_exec(catalog_.db(), "PRAGMA foreign_keys=OFF",

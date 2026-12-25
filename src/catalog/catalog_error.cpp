@@ -181,8 +181,9 @@ StatusCode CatalogErrorToStatusCode(CatalogErrorCode code) {
         case CatalogErrorCode::kSchemaVersionMismatch:
         case CatalogErrorCode::kNotImplemented:
             return StatusCode::kInvalidArgument;
-        // quota → kPermissionDenied (closest coarse code; rich category=quota
-        // is preserved via the CX_ERR_ token + boundary MakeCatalogError).
+        // quota → kPermissionDenied (no coarser-grained quota StatusCode exists; the
+        // true category=quota and HTTP 429 for the two namespace quota codes are
+        // restored from the CX_ERR_ token at the HTTP boundary).
         case CatalogErrorCode::kTenantQuotaExceeded:
         case CatalogErrorCode::kNsQuotaExceeded:
         case CatalogErrorCode::kNsResourceBudgetExceeded:

@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "cortrix/catalog/catalog_error.h"
-#include "cortrix/logging/logging.h"           // CORTRIX_LOG_WARN (§3.1.bis evict-fail log)
+#include "cortrix/logging/logging.h"           // CORTRIX_LOG_WARN / CORTRIX_LOG_ERROR
 #include "cortrix/resource/namespace_pool.h"  // F13: complete INamespacePool for AdmitCreate/EvictForDelete
 
 namespace cortrix::catalog {
@@ -378,30 +378,78 @@ Status DefaultINSRouter::InsertNamespaceCatalog(const NSMetadata& metadata) {
 
 void DefaultINSRouter::RemoveNamespaceCatalogRows(const std::string& ns_id) {
     std::lock_guard<std::mutex> lock(mu_);
-    // Best-effort hard removal in one txn (units via the still-present mapping,
-    // then the mapping, then the ns row). A failure here leaves an orphan row
-    // that the next StartupLoadAll load attempt surfaces — same self-heal window
-    // as a crash between insert and admit.
+    // Hard removal in one txn. With foreign keys on, ns_units references both
+    // namespaces and units, so the mapping rows must go first: resolve the unit
+    // ids up front, then delete ns_units -> units -> namespaces. (Deleting units
+    // first fails the FK check on the still-present mapping row and rolls the
+    // whole txn back, which left an empty-shell namespace behind.) A failure is
+    // logged; the leftover row is then picked up like a crash between insert and
+    // admit (see CreateNamespace).
+    auto fail = [&](const char* step, const char* detail) {
+        CORTRIX_LOG_ERROR("F12.CreateNamespace",
+                          "rollback of catalog rows failed: ns={}, step={}, sqlite_error={}",
+                          ns_id, step, detail);
+    };
+
     char* err = nullptr;
     if (sqlite3_exec(db_, "BEGIN", nullptr, nullptr, &err) != SQLITE_OK) {
+        fail("begin", err ? err : sqlite3_errmsg(db_));
         sqlite3_free(err);
         return;
     }
-    const char* stmts[] = {
-        "DELETE FROM units WHERE unit_id IN (SELECT unit_id FROM ns_units WHERE ns_id = ?)",
-        "DELETE FROM ns_units WHERE ns_id = ?",
-        "DELETE FROM namespaces WHERE ns_id = ?",
-    };
+
     bool ok = true;
-    for (const char* sql : stmts) {
+    std::vector<std::string> unit_ids;
+    {
         sqlite3_stmt* stmt = nullptr;
-        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) { ok = false; break; }
-        BindText(stmt, 1, ns_id);
-        const int rc = sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        if (rc != SQLITE_DONE) { ok = false; break; }
+        if (sqlite3_prepare_v2(db_, "SELECT unit_id FROM ns_units WHERE ns_id = ?", -1, &stmt,
+                               nullptr) != SQLITE_OK) {
+            fail("select unit ids", sqlite3_errmsg(db_));
+            ok = false;
+        } else {
+            BindText(stmt, 1, ns_id);
+            int rc = SQLITE_OK;
+            while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) unit_ids.push_back(ColText(stmt, 0));
+            if (rc != SQLITE_DONE) {
+                fail("select unit ids", sqlite3_errmsg(db_));
+                ok = false;
+            }
+            sqlite3_finalize(stmt);
+        }
     }
-    sqlite3_exec(db_, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, nullptr);
+
+    auto run = [&](const char* step, const char* sql, const std::string& key) {
+        if (!ok) return;
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            fail(step, sqlite3_errmsg(db_));
+            ok = false;
+            return;
+        }
+        BindText(stmt, 1, key);
+        const int rc = sqlite3_step(stmt);
+        if (rc != SQLITE_DONE) {
+            fail(step, sqlite3_errmsg(db_));
+            ok = false;
+        }
+        sqlite3_finalize(stmt);
+    };
+
+    run("delete ns_units", "DELETE FROM ns_units WHERE ns_id = ?", ns_id);
+    for (const std::string& unit_id : unit_ids) {
+        run("delete units", "DELETE FROM units WHERE unit_id = ?", unit_id);
+    }
+    run("delete namespaces", "DELETE FROM namespaces WHERE ns_id = ?", ns_id);
+
+    if (ok) {
+        if (sqlite3_exec(db_, "COMMIT", nullptr, nullptr, &err) != SQLITE_OK) {
+            fail("commit", err ? err : sqlite3_errmsg(db_));
+            sqlite3_free(err);
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
+    } else {
+        sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
     ns_cache_.Invalidate(ns_id);
 }
 

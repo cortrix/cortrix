@@ -210,7 +210,13 @@ class LlmCircuitOpenError(ServiceUnavailableError):
 
 
 class QuotaExceededError(RateLimitError):
-    """429 — CX_ERR_QUOTA_* — per-tenant quota exceeded."""
+    """429 — a quota is exhausted; waiting does not help.
+
+    Raised for ``CX_ERR_QUOTA_*`` (per-tenant quota) and for the namespace
+    create refusals ``CX_ERR_NS_QUOTA_EXCEEDED`` (the instance holds its maximum
+    number of namespaces) and ``CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED`` (the
+    instance memory budget). ``structured_data`` carries the figures.
+    """
 
 
 class CsrfMismatchError(ForbiddenError):
@@ -225,6 +231,9 @@ CODE_EXCEPTION_MAP: dict[str, type[CortrixError]] = {
     # Namespace
     "CX_ERR_NAMESPACE_NOT_FOUND": NamespaceNotFoundError,
     "CX_ERR_NS_NOT_FOUND": NamespaceNotFoundError,
+    # Namespace create refused by the instance limits (429, not retryable).
+    "CX_ERR_NS_QUOTA_EXCEEDED": QuotaExceededError,
+    "CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED": QuotaExceededError,
     # Auth (11)
     "CX_ERR_AUTH_EMAIL_ALREADY_EXISTS": AuthEmailAlreadyExistsError,
     "CX_ERR_AUTH_INVALID_CREDENTIALS": AuthInvalidCredentialsError,

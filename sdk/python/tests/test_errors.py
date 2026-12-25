@@ -142,6 +142,35 @@ def test_quota_prefix_maps_to_quota_exceeded(api_base: str) -> None:
     c.close()
 
 
+@pytest.mark.parametrize(
+    "code,data",
+    [
+        ("CX_ERR_NS_QUOTA_EXCEEDED", {"current_count": 64, "limit": 64, "namespace_id": "ns"}),
+        (
+            "CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED",
+            {"budget_used": 900, "budget_limit": 1000, "estimated_size": 200, "namespace_id": "ns"},
+        ),
+    ],
+)
+@respx.mock
+def test_namespace_limit_codes_map_to_quota_exceeded(api_base: str, code: str, data: dict) -> None:
+    route = respx.post(api_base + PROBE).mock(
+        return_value=httpx.Response(
+            429, json=_err(code, category="quota", retryable=False, structured_data=data)
+        )
+    )
+    c = Cortrix(base_url="http://testserver:9090", max_retries=3)
+    with pytest.raises(QuotaExceededError) as ei:
+        c._request("POST", PROBE)
+    # Still a RateLimitError, so existing handlers keep working.
+    assert isinstance(ei.value, RateLimitError)
+    assert ei.value.error_code == code
+    assert ei.value.retryable is False
+    assert ei.value.structured_data == data
+    assert route.call_count == 1  # retryable false: not retried
+    c.close()
+
+
 @respx.mock
 def test_non_json_error_body_preserved(api_base: str) -> None:
     respx.get(api_base + PROBE).mock(
