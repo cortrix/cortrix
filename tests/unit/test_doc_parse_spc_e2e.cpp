@@ -22,6 +22,14 @@
 // thread writes the Unit store concurrently, so reads need no WAL-lock dance.
 #include <nlohmann/json.hpp>
 #include "cortrix/async/document_task_handler.h"
+#include "cortrix/auth/api_key_auth.h"
+#include "cortrix/config/config.h"
+#include "cortrix/server/batch_submit_service.h"
+#include "cortrix/server/i_task_submitter.h"
+#include "cortrix/server/routes/flat_document_routes.h"
+#include "cortrix/upload/upload_handler.h"
+#include "httplib.h"
+#include "support/free_port.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -32,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <sqlite3.h>
@@ -174,12 +183,13 @@ protected:
     }
 
     // Create a doc on the test-ns store via a scoped façade and return its (D-I6) ULID.
-    std::string SeedDoc(const std::string& title = "") {
+    std::string SeedDoc(const std::string& title = "",
+                        const std::string& source_path = "/spc/b3_doc_parse.pdf") {
         resource::NamespaceFacade f(harness_->ipool(), "test-ns");
         EXPECT_TRUE(f.Acquire().ok());
         CortrixDoc doc;
         doc.source_type = "test";
-        doc.source_path = "/spc/b3_doc_parse.pdf";
+        doc.source_path = source_path;
         doc.title = title;
         EXPECT_EQ(f.store().doc_create(doc), 0);
         return doc.doc_id;
@@ -239,10 +249,11 @@ protected:
     }
 
     // Create a queued task, mark it processing (as the worker would), return it.
-    async::TaskInfo SeedProcessingTask(const std::string& doc_id) {
+    async::TaskInfo SeedProcessingTask(const std::string& doc_id,
+                                       const std::string& filename = "big.pdf") {
         async::TaskInfo t;
         t.namespace_id = "test-ns";
-        t.filename = "big.pdf";   // → SPCRouter::InferMimeType → application/pdf → kBlockFile
+        t.filename = filename;    // → SPCRouter::InferMimeType → application/pdf → kBlockFile
         t.filepath = filepath_;
         t.doc_id = doc_id;        // SPC writes under this doc_id (must match the seeded doc)
         t.content_hash = "h-b3";
@@ -335,9 +346,9 @@ TEST_F(DocParseSpcE2ETest, IndexesTheCallersFilenameNotTheParsedCopy) {
     sqlite3_finalize(st);
 }
 
-// The title the parser found in the content is stored on a document that has none,
-// and is what the document-level index holds. The chunks keep the parser's doc_title.
-TEST_F(DocParseSpcE2ETest, ContentTitleIsStoredAndIndexedWhenTheCallerGaveNone) {
+// The title the parser found in the content is stored on a document that has none. The
+// document-level index keeps the file name, and the chunks keep the parser's doc_title.
+TEST_F(DocParseSpcE2ETest, ContentTitleIsStoredButTheIndexKeepsTheFilename) {
     ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
     parsed.metadata.content_title = "Title From Content";
     parsed.metadata.doc_title = "parser_doc_title";
@@ -349,13 +360,13 @@ TEST_F(DocParseSpcE2ETest, ContentTitleIsStoredAndIndexedWhenTheCallerGaveNone) 
     ASSERT_TRUE(proc.ProcessTask(task).ok());
 
     EXPECT_EQ(TitleOf(doc_id), "Title From Content");
-    EXPECT_EQ(IndexTitleOf(doc_id), "Title From Content");
+    EXPECT_EQ(IndexTitleOf(doc_id), "big");
     for (const auto& b : BlocksOf(doc_id)) {
         EXPECT_EQ(b.metadata_json.find("Title From Content"), std::string::npos) << b.metadata_json;
     }
 }
 
-// A caller's title is never replaced, and the index holds it.
+// A caller's title is never replaced, and the index still holds the file name.
 TEST_F(DocParseSpcE2ETest, ContentTitleNeverOverwritesACallerTitle) {
     ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
     parsed.metadata.content_title = "Title From Content";
@@ -367,7 +378,114 @@ TEST_F(DocParseSpcE2ETest, ContentTitleNeverOverwritesACallerTitle) {
     ASSERT_TRUE(proc.ProcessTask(task).ok());
 
     EXPECT_EQ(TitleOf(doc_id), "Caller Title");
-    EXPECT_EQ(IndexTitleOf(doc_id), "Caller Title");
+    EXPECT_EQ(IndexTitleOf(doc_id), "big");
+}
+
+// The document-level index title is the file name without its extension whether the
+// real title was given by the caller or found in the content, non-ASCII titles included.
+// A real title in this column would change how default queries rank documents.
+TEST_F(DocParseSpcE2ETest, IndexTitleColumnStaysTheFilenameStemWhateverTheRealTitleIs) {
+    const std::string cjk_title = "\u5b63\u5ea6\u62a5\u544a Q1";
+    for (const char* caller_title : {"", "Caller Title", "\u5b63\u5ea6\u62a5\u544a Q1"}) {
+        ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+        parsed.metadata.content_title = cjk_title;
+        factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+
+        const std::string doc_id = SeedDoc(caller_title);
+        async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+        async::TaskInfo task = SeedProcessingTask(doc_id);
+        ASSERT_TRUE(proc.ProcessTask(task).ok());
+
+        // The document row (what the list reads) keeps the real title.
+        EXPECT_EQ(TitleOf(doc_id), *caller_title ? std::string(caller_title) : cjk_title);
+        // The index column does not.
+        EXPECT_EQ(IndexTitleOf(doc_id), "big") << "caller title: " << caller_title;
+    }
+}
+
+// A submitter the list route never calls (it is only needed to build the routes).
+class UnusedSubmitter : public server::ITaskSubmitter {
+public:
+    Result<async::TaskInfo> Submit(const async::SubmitRequest&) override {
+        return Result<async::TaskInfo>(Status(StatusCode::kInternal, "unused"));
+    }
+};
+
+// The title a document shows in the document list, and the document-level index title,
+// after the real ingest pipeline. The list is read through the real
+// GET /api/v1/documents route, so this checks the JSON clients get, not only the row.
+// The expected index values are literals: the file name minus its last extension.
+TEST_F(DocParseSpcE2ETest, ListShowsTheRealTitleWhileTheIndexTitleStaysTheFileNameStem) {
+    struct Case {
+        const char* filename;
+        const char* caller_title;   // "" = take the title from the content
+        const char* want_title;
+        const char* want_index_title;
+    };
+    const Case cases[] = {
+        {"x.pdf", "Caller Title", "Caller Title", "x"},
+        {"x.pdf", "", "Content Title", "x"},
+        {"a.b.v2.docx", "Caller Title", "Caller Title", "a.b.v2"},
+        {"a.b.v2.docx", "", "Content Title", "a.b.v2"},
+        {"README", "Caller Title", "Caller Title", "README"},
+        {"README", "", "Content Title", "README"},
+        {".gitignore", "Caller Title", "Caller Title", ".gitignore"},
+        {".gitignore", "", "Content Title", ".gitignore"},
+    };
+
+    // The list route over the same pool the pipeline wrote to.
+    ApiKeyAuth auth;
+    ApiKeyConfig rk;
+    rk.key_hash = ApiKeyAuth::HashKey("list-read-key");
+    rk.tenant_id = "t-read";
+    rk.permissions = kPermRead;
+    auth.LoadKeys({rk});
+    CortrixConfig config;
+    UploadHandler upload(config.upload, *spc_mgr_);
+    UnusedSubmitter submitter;
+    server::BatchSubmitService batch(&submitter);
+    async::TaskScheduler scheduler(&mgr_, &cfg_);
+    async::DocumentTaskHandler task_handler(&scheduler, &mgr_, /*pool=*/nullptr, &cfg_);
+    httplib::Server server;
+    RegisterFlatDocumentRoutes(server, harness_->ipool(), upload, batch, task_handler, auth);
+    const int port = test::PickFreePort();
+    std::thread server_thread([&] { server.listen("127.0.0.1", port); });
+    server.wait_until_ready();
+
+    std::vector<std::string> doc_ids;
+    for (const Case& c : cases) {
+        ParsedDoc parsed = MakeOnePageDoc("docling", 0.95f, LongBody());
+        parsed.metadata.content_title = "Content Title";
+        factory_->SetPrimaryParser(MakeDrivingStub(2, parsed));
+        const std::string doc_id = SeedDoc(c.caller_title, c.filename);
+        doc_ids.push_back(doc_id);
+        async::DocumentProcessor proc(&mgr_, factory_.get(), &cfg_, nullptr, spc_mgr_.get());
+        async::TaskInfo task = SeedProcessingTask(doc_id, c.filename);
+        ASSERT_TRUE(proc.ProcessTask(task).ok()) << c.filename;
+    }
+
+    httplib::Client cli("127.0.0.1", port);
+    auto res = cli.Get("/api/v1/documents?namespace=test-ns&limit=100",
+                       {{"Authorization", "Bearer list-read-key"}});
+    server.stop();
+    server_thread.join();
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const nlohmann::json list = nlohmann::json::parse(res->body);
+
+    for (size_t i = 0; i < doc_ids.size(); ++i) {
+        const Case& c = cases[i];
+        const nlohmann::json* listed = nullptr;
+        for (const auto& d : list["documents"]) {
+            if (d["document_id"] == doc_ids[i]) listed = &d;
+        }
+        ASSERT_NE(listed, nullptr) << c.filename;
+        EXPECT_EQ((*listed)["filename"], c.filename);
+        EXPECT_EQ((*listed)["title"], c.want_title)
+            << c.filename << " / caller title: " << c.caller_title;
+        EXPECT_EQ(IndexTitleOf(doc_ids[i]), c.want_index_title)
+            << c.filename << " / caller title: " << c.caller_title;
+    }
 }
 
 // A stored title that only repeats the file name is not a real title.

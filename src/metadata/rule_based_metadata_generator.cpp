@@ -155,9 +155,9 @@ nlohmann::json RuleBasedMetadataGenerator::DeriveDocFts5Columns(const GeneratorI
     nlohmann::json cols;
     cols["doc_id"] = input.doc_id;
     cols["filename"] = input.doc_metadata.filename;
-    cols["doc_title"] = input.document_title.empty()
-                            ? DeriveDocTitle(input.doc_metadata.filename)
-                            : input.document_title;
+    // Always the file name without its extension, never the document's real title:
+    // a real title here would change how default queries rank documents.
+    cols["doc_title"] = DeriveDocTitle(input.doc_metadata.filename);
     cols["topics_rule_extracted"] = JoinTags(input.file_info.tags, " ");
     // authors: business may self-fill custom_metadata.authors (D9 B' lock); else null.
     if (input.custom_metadata.is_object() && input.custom_metadata.contains("authors")) {

@@ -49,8 +49,8 @@ public:
                                             std::vector<std::string>* missing_fields);
 
     /// §9.quater.2 derivation rule for doc_fts5_index fields ← F08 fields (V1.0).
-    /// Pure mapping, no table dependency: {doc_id, filename, doc_title(=the document's real title,
-    /// else the filename without extension), topics_rule_extracted(=tags.join(' ')),
+    /// Pure mapping, no table dependency: {doc_id, filename, doc_title(=filename
+    /// without extension), topics_rule_extracted(=tags.join(' ')),
     /// authors(=custom_metadata.authors ?? null)}. SPCPipeline uses this as the
     /// sole product write source for the F41 doc-level FTS5 fallback row.
     static nlohmann::json DeriveDocFts5Columns(const GeneratorInput& input);

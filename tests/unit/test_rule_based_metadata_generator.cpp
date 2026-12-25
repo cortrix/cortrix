@@ -339,19 +339,6 @@ TEST(MetadataGeneratorTest, DeriveDocFts5Columns) {
     EXPECT_EQ(cols["authors"], "finance-team");
 }
 
-// The document's real title (the caller's, else the content title) is the index title;
-// without one the file name stem stays.
-TEST(MetadataGeneratorTest, DeriveDocFts5ColumnsUsesTheRealTitleWhenThereIsOne) {
-    GeneratorInput in = FullInput();
-    in.document_title = "Q1 Report";
-    nlohmann::json cols = RuleBasedMetadataGenerator::DeriveDocFts5Columns(in);
-    EXPECT_EQ(cols["doc_title"], "Q1 Report");
-    EXPECT_EQ(cols["filename"], "quarterly_report.pdf");
-    in.document_title.clear();
-    EXPECT_EQ(RuleBasedMetadataGenerator::DeriveDocFts5Columns(in)["doc_title"],
-              "quarterly_report");
-}
-
 // doc_title derivation edge cases: no-dot / leading-dot names returned unchanged.
 TEST(MetadataGeneratorTest, DeriveDocTitleEdgeCases) {
     GeneratorInput in = FullInput();

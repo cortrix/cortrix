@@ -136,7 +136,10 @@ components:
             presentation. A title equal to the file name is reported as null. The parser
             usually finds none in a PDF, so a PDF's title is null unless the caller gives one.
             Documents ingested before this field existed are not backfilled. Reprocessing
-            a document keeps the stored title.
+            a document keeps the stored title. The title is shown in lists and in query
+            results; document-level full-text search matches the file name, not the
+            title, so without a summary a document cannot be found by words that appear
+            only in its title.
           example: "Quarterly Report"
         one_liner:
           type: string
@@ -447,7 +450,11 @@ components:
             has them) and, when enabled, on document-level full-text search; the text
             returned is the document summary or, without one, its title, its source path
             or, when none of these exists, its internal document id; never passage text.
-            Any other value is rejected with 400.
+            Any other value is rejected with 400. Document-level full-text search matches
+            a document's file name, not its title, so in a namespace whose documents have
+            no summary (for example when `doc_summary_llm` is not configured),
+            document-level retrieval cannot find a document by words that appear only in
+            its title.
         include_parent:
           type: boolean
           default: false

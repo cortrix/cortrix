@@ -90,10 +90,6 @@ struct GeneratorInput {
     FileInfo file_info;                           ///< F08-owned DTO (source/tags/upload time)
     ProcessingStats stats;                        ///< F08-owned DTO (provenance/counts)
 
-    /// The document's real title (the caller's, else the one found in its content);
-    /// empty = none. Only the doc-level full-text index reads it.
-    std::string document_title;
-
     /// D9 B' lock: custom key-value set once by the business side at upload time (arbitrary JSON object). Empty object by default.
     nlohmann::json custom_metadata = nlohmann::json::object();
 };

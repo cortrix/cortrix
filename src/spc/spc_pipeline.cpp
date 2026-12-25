@@ -542,7 +542,6 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
         gin.doc_id = task.doc_id;
         gin.namespace_id = facade.namespace_id();
         gin.doc_metadata = in.metadata;
-        gin.document_title = real_title;
         gin.file_info.source_uri = task.source_path;
         gin.file_info.upload_time_ms = in.metadata.upload_timestamp;
         gin.stats.page_count = in.metadata.page_count;
