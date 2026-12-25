@@ -738,10 +738,7 @@ Status DefaultNamespacePool::AdmitCreate(const std::string& namespace_id,
         RecordRejection(namespace_id, "ns_count_exceeded",
                         /*budget_used=*/0, /*budget_limit=*/0,
                         estimated_size_bytes);
-        return PoolStatus(PoolErrorCode::kNsQuotaExceeded,
-                          "namespace count " +
-                              std::to_string(config_.max_namespaces_per_instance) +
-                              " reached");
+        return PoolNsQuotaStatus(bundles_.size(), config_.max_namespaces_per_instance);
     }
 
     // Gate 2 — memory budget, only when enabled (§5.1). Uses the live sum of
@@ -752,10 +749,7 @@ Status DefaultNamespacePool::AdmitCreate(const std::string& namespace_id,
             rejected_memory_count_.fetch_add(1, std::memory_order_relaxed);
             RecordRejection(namespace_id, "memory_exceeded", used,
                             config_.memory_budget_bytes, estimated_size_bytes);
-            return PoolStatus(PoolErrorCode::kNsResourceBudgetExceeded,
-                              "memory budget " +
-                                  std::to_string(config_.memory_budget_bytes) +
-                                  " bytes would be exceeded");
+            return PoolBudgetStatus(used, config_.memory_budget_bytes, estimated_size_bytes);
         }
     }
 

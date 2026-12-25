@@ -1,5 +1,8 @@
 #include "cortrix/resource/pool_error.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <string>
 #include <utility>
 
 namespace cortrix::resource {
@@ -81,9 +84,10 @@ AgentFriendlyError MakePoolError(PoolErrorCode code,
 
 StatusCode PoolErrorToStatusCode(PoolErrorCode code) {
     switch (code) {
-        // quota → kPermissionDenied (closest coarse code; rich category=quota is
-        // preserved via the CX_ERR_ token + boundary MakePoolError). Matches the
-        // catalog_error.cpp mapping for the same shared CX_ERR_NS_* codes.
+        // quota → kPermissionDenied (no coarser-grained quota StatusCode exists; the
+        // true category=quota and HTTP 429 are restored from the CX_ERR_ token at the
+        // HTTP boundary, see WriteJsonErrorWithData). Matches the catalog_error.cpp
+        // mapping for the same shared CX_ERR_NS_* codes.
         case PoolErrorCode::kNsQuotaExceeded:
         case PoolErrorCode::kNsResourceBudgetExceeded:
             return StatusCode::kPermissionDenied;
@@ -102,6 +106,68 @@ Status PoolStatus(PoolErrorCode code, const std::string& detail) {
     std::string msg = detail.empty() ? std::string(cx)
                                      : std::string(cx) + ": " + detail;
     return Status(PoolErrorToStatusCode(code), std::move(msg));
+}
+
+namespace {
+
+// Reads the unsigned integer that follows "<key>=" in `msg`. False if the key is
+// missing or not followed by a digit.
+bool ParseKeyedUint(const std::string& msg, const std::string& key, uint64_t* out) {
+    const std::string needle = key + "=";
+    const size_t pos = msg.rfind(needle);
+    if (pos == std::string::npos) return false;
+    const char* begin = msg.c_str() + pos + needle.size();
+    if (*begin < '0' || *begin > '9') return false;
+    *out = std::strtoull(begin, nullptr, 10);
+    return true;
+}
+
+}  // namespace
+
+Status PoolNsQuotaStatus(size_t current_count, size_t limit) {
+    return PoolStatus(
+        PoolErrorCode::kNsQuotaExceeded,
+        "This instance allows at most " + std::to_string(limit) +
+            " namespaces and currently has " + std::to_string(current_count) +
+            ". Delete a namespace you no longer need, then retry. (current_count=" +
+            std::to_string(current_count) + ", limit=" + std::to_string(limit) + ")");
+}
+
+Status PoolBudgetStatus(size_t budget_used, size_t budget_limit, size_t estimated_size) {
+    return PoolStatus(
+        PoolErrorCode::kNsResourceBudgetExceeded,
+        "The memory budget is " + std::to_string(budget_limit) + " bytes, " +
+            std::to_string(budget_used) + " bytes are in use, and this namespace is estimated at " +
+            std::to_string(estimated_size) +
+            " bytes. Delete namespaces you no longer need to free memory, then retry. "
+            "(budget_used=" + std::to_string(budget_used) +
+            ", budget_limit=" + std::to_string(budget_limit) +
+            ", estimated_size=" + std::to_string(estimated_size) + ")");
+}
+
+std::optional<nlohmann::json> PoolStructuredDataFromStatus(const Status& status,
+                                                           const std::string& namespace_id) {
+    const std::string& msg = status.message();
+    const std::string quota_token = PoolErrorCodeString(PoolErrorCode::kNsQuotaExceeded);
+    const std::string budget_token = PoolErrorCodeString(PoolErrorCode::kNsResourceBudgetExceeded);
+    uint64_t a = 0, b = 0, c = 0;
+    if (msg.rfind(quota_token + ":", 0) == 0) {
+        if (!ParseKeyedUint(msg, "current_count", &a) || !ParseKeyedUint(msg, "limit", &b)) {
+            return std::nullopt;
+        }
+        return nlohmann::json{{"current_count", a}, {"limit", b}, {"namespace_id", namespace_id}};
+    }
+    if (msg.rfind(budget_token + ":", 0) == 0) {
+        if (!ParseKeyedUint(msg, "budget_used", &a) || !ParseKeyedUint(msg, "budget_limit", &b) ||
+            !ParseKeyedUint(msg, "estimated_size", &c)) {
+            return std::nullopt;
+        }
+        return nlohmann::json{{"budget_used", a},
+                              {"budget_limit", b},
+                              {"estimated_size", c},
+                              {"namespace_id", namespace_id}};
+    }
+    return std::nullopt;
 }
 
 }  // namespace cortrix::resource

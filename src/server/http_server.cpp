@@ -6,6 +6,7 @@
 #include "cortrix/catalog/i_ns_router.h"        // F12 INSRouter (F13 create path)
 #include "cortrix/catalog/catalog_types.h"      // NSMetadata
 #include "cortrix/resource/namespace_facade.h"  // per-request façade over F05 pool
+#include "cortrix/resource/pool_error.h"        // quota structured_data from the pool Status
 #include "cortrix/logging/logging.h"
 #include "cortrix/common/version.h"                       // [P5] version SoT
 #include "cortrix/observability/operation_logger.h"       // F18a ns_* operation_log
@@ -93,6 +94,12 @@ const std::unordered_map<std::string, std::pair<ErrorCategory, bool>>& Sdk3Map()
         // sec.3.7 MEM02 extraction
         {"CX_ERR_MEM02_EXTRACT_LLM_TIMEOUT", {ErrorCategory::kTimeout, true}},
         {"CX_ERR_MEM02_EXTRACT_BUDGET_EXCEEDED", {ErrorCategory::kQuota, false}},
+        // F05 admission rejections of a namespace create. They coarsen onto
+        // kPermissionDenied (403 / auth) in Status; the HTTP answer is 429 / quota
+        // (see HttpStatusFor). Not retryable: the same request keeps failing until
+        // the caller frees a namespace or memory.
+        {"CX_ERR_NS_QUOTA_EXCEEDED", {ErrorCategory::kQuota, false}},
+        {"CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED", {ErrorCategory::kQuota, false}},
         // sec.3.1 Namespace (NotFoundError -> permanent/false)
         {"CX_ERR_NAMESPACE_NOT_FOUND", {ErrorCategory::kPermanent, false}},
         // Catalog schema codes (catalog error registry: permanent / not retryable).
@@ -321,6 +328,17 @@ ResolvedError ResolveError(const Status& status) {
             StatusCodeRetryable(status.code())};
 }
 
+// HTTP status for a resolved error. Status::http_status() is the default; the two
+// namespace admission codes override it with 429 because their coarse StatusCode
+// (kPermissionDenied) would otherwise answer 403, which reads as an auth failure.
+int HttpStatusFor(const Status& status, const ResolvedError& resolved) {
+    if (resolved.code == "CX_ERR_NS_QUOTA_EXCEEDED" ||
+        resolved.code == "CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED") {
+        return 429;
+    }
+    return status.http_status();
+}
+
 }  // namespace
 
 std::string ResolvedErrorCode(const Status& status) { return ResolveError(status).code; }
@@ -337,6 +355,10 @@ nlohmann::json NamespaceErrorData(const Status& status, const std::string& ns_id
     }
     if (!tenant_id.empty() && code == CatalogErrorCodeString(CatalogErrorCode::kTenantNotFound)) {
         return {{"tenant_id", tenant_id}};
+    }
+    if (code == CatalogErrorCodeString(CatalogErrorCode::kNsQuotaExceeded) ||
+        code == CatalogErrorCodeString(CatalogErrorCode::kNsResourceBudgetExceeded)) {
+        if (auto data = resource::PoolStructuredDataFromStatus(status, ns_id)) return *data;
     }
     return nlohmann::json::object();
 }
@@ -438,7 +460,7 @@ void WriteJsonErrorWithData(httplib::Response& res, const Status& status,
     AddErrorRequestFields(res, body, request_id);
     ApplyBaselineSecurityHeaders(res);
     res.set_content(body.dump(), "application/json");
-    res.status = status.http_status();
+    res.status = HttpStatusFor(status, resolved);
 }
 
 void WriteJsonResponse(httplib::Response& res, int http_status, const nlohmann::json& body,
@@ -939,7 +961,7 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                          if (ns_router_) {
                              // F13: route creation through the F12 catalog (single SoT). The
                              // router's Status carries the CX_ERR_NS_* token, so already-exists
-                             // → 409 / quota → 403 follow from the router's Status.
+                             // → 409 / quota → 429 follow from the router's Status.
                              cortrix::catalog::NSMetadata meta;
                              meta.namespace_id = name;
                              meta.name = name;
@@ -1016,7 +1038,7 @@ void CortrixHttpServer::RegisterNamespaceRoutes() {
                 if (ns_router_) {
                     // F13: route creation through the F12 catalog (single SoT). The
                     // router's Status carries the CX_ERR_NS_* token, so already-exists
-                    // → 409 / quota → 403 follow from the router's Status.
+                    // → 409 / quota → 429 follow from the router's Status.
                     cortrix::catalog::NSMetadata meta;
                     meta.namespace_id = name;
                     meta.name = name;

@@ -451,8 +451,16 @@ TEST_F(NamespacePoolTest, AdmitRejectsBeyondMaxNamespaces) {
     Status s = pool->AdmitCreate("ns-overflow", 100);
     ASSERT_FALSE(s.ok());
     EXPECT_NE(s.message().find("CX_ERR_NS_QUOTA_EXCEEDED"), std::string::npos);
-    // Quota is permanent (non-retryable) → coarse kPermissionDenied.
+    // Quota is permanent (non-retryable) → coarse kPermissionDenied (the HTTP layer
+    // restores 429 / category=quota from the CX_ERR_ token).
     EXPECT_EQ(s.code(), StatusCode::kPermissionDenied);
+    // The figures the HTTP body needs ride in the message.
+    auto sd = PoolStructuredDataFromStatus(s, "ns-overflow");
+    ASSERT_TRUE(sd.has_value()) << s.message();
+    EXPECT_EQ((*sd)["current_count"], 3);
+    EXPECT_EQ((*sd)["limit"], 3);
+    EXPECT_EQ((*sd)["namespace_id"], "ns-overflow");
+    EXPECT_TRUE(HasRequiredStructuredData(PoolErrorCode::kNsQuotaExceeded, *sd));
     // The pool stayed at the ceiling; the rejected NS is not resident.
     EXPECT_EQ(pool->GetPoolStats().pool_size_current, 3u);
     EXPECT_FALSE(pool->Acquire("ns-overflow").ok());
@@ -471,6 +479,11 @@ TEST_F(NamespacePoolTest, AdmitRejectsOverMemoryBudget) {
     Status s = pool->AdmitCreate("ns-1", 6000);
     ASSERT_FALSE(s.ok());
     EXPECT_NE(s.message().find("CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED"), std::string::npos);
+    auto sd = PoolStructuredDataFromStatus(s, "ns-1");
+    ASSERT_TRUE(sd.has_value()) << s.message();
+    EXPECT_EQ((*sd)["budget_limit"], 10000);
+    EXPECT_EQ((*sd)["estimated_size"], 6000);
+    EXPECT_TRUE(HasRequiredStructuredData(PoolErrorCode::kNsResourceBudgetExceeded, *sd));
     EXPECT_EQ(pool->GetPoolStats().pool_size_current, 1u);
 }
 

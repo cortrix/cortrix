@@ -85,4 +85,21 @@ StatusCode PoolErrorToStatusCode(PoolErrorCode code);
 /// boundary, which re-inflates the full Agent-friendly body via MakePoolError().
 Status PoolStatus(PoolErrorCode code, const std::string& detail = "");
 
+/// CX_ERR_NS_QUOTA_EXCEEDED Status for a create rejected by the namespace-count
+/// gate. The message names the limit and the current count, says what to do next,
+/// and ends with a machine-readable "(current_count=N, limit=M)" suffix that
+/// PoolStructuredDataFromStatus() reads back at the HTTP boundary.
+Status PoolNsQuotaStatus(size_t current_count, size_t limit);
+
+/// CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED Status for a create rejected by the memory
+/// budget gate (all sizes in bytes). The suffix is
+/// "(budget_used=A, budget_limit=B, estimated_size=C)".
+Status PoolBudgetStatus(size_t budget_used, size_t budget_limit, size_t estimated_size);
+
+/// Rebuild the structured_data object for a Status produced by PoolNsQuotaStatus()
+/// or PoolBudgetStatus(), with `namespace_id` added. Returns nullopt for any other
+/// Status (or one whose suffix cannot be read), so callers keep their own default.
+std::optional<nlohmann::json> PoolStructuredDataFromStatus(const Status& status,
+                                                           const std::string& namespace_id);
+
 }  // namespace cortrix::resource
