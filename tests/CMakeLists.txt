@@ -238,6 +238,7 @@ add_executable(cortrix_unit_tests
     unit/test_bootstrap_disk_monitor_wiring.cpp
     unit/test_directory_importer.cpp
     unit/test_http_transport_unit.cpp
+    unit/test_http_high_fd.cpp
     unit/test_flat_document_routes.cpp
     unit/test_namespace_pool.cpp
     unit/test_namespace_pool_branches.cpp

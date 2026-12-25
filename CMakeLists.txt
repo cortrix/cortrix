@@ -432,8 +432,15 @@ add_library(cortrix_core STATIC
 target_include_directories(cortrix_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+# CPPHTTPLIB_USE_POLL makes cpp-httplib wait on sockets with poll() instead of
+# select(). select() cannot handle descriptors numbered FD_SETSIZE (1024) or
+# higher, so the library closes those connections without a response.
+# Descriptors held for the life of the process push newly accepted sockets
+# past that limit. This is PUBLIC so that the library and every test target
+# see the same definition.
 target_compile_definitions(cortrix_core PUBLIC
     CPPHTTPLIB_OPENSSL_SUPPORT
+    CPPHTTPLIB_USE_POLL
 )
 target_link_libraries(cortrix_core PUBLIC
     httplib
