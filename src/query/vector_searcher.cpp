@@ -60,7 +60,8 @@ RouteResult VectorSearcher::Search(const std::string& query_text, int top_k, int
 
 RouteResult VectorSearcher::SearchWidening(
     const std::string& query_text, int top_k, int64_t timeout_us,
-    const std::function<bool(uint64_t block_id)>& accept, int want, int max_search_k) {
+    const std::function<int(const std::vector<std::pair<uint64_t, float>>& hits)>& count_accepted,
+    int want, int max_search_k) {
     RouteResult result;
     result.route_name = "vector";
     const auto start = std::chrono::steady_clock::now();
@@ -87,10 +88,7 @@ RouteResult VectorSearcher::SearchWidening(
     std::vector<std::pair<uint64_t, float>> hits;
     for (;;) {
         hits = vec_index_.Search(embedding.vector.data(), search_k);
-        int accepted = 0;
-        for (const auto& hit : hits) {
-            if (accept(hit.first)) ++accepted;
-        }
+        const int accepted = count_accepted(hits);
         if (accepted >= want || hits.size() < static_cast<size_t>(search_k) ||
             search_k >= max_search_k || elapsed_us() > timeout_us) break;
         search_k += std::min(search_k, max_search_k - search_k);

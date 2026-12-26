@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 #include "cortrix/common/block_types.h"
 #include "cortrix/id/hash.h"
 #include "cortrix/query/live_single_unit_executor.h"
@@ -38,13 +39,15 @@ protected:
     }
     // A chunk row as the executor resolves it: block_id is the child_id's hash.
     uint64_t SeedChunk(const std::string& doc_id, const std::string& child_id,
-                       const std::string& text) {
+                       const std::string& text, bool create_doc = true) {
         const uint64_t block_id = id::HashChildIdToBlockId(child_id);
         harness_->WithStore(kNs, [&](CortrixStore& store) {
-            CortrixDoc doc;
-            doc.doc_id = doc_id;
-            doc.source_type = "test";
-            store.doc_create(doc);  // a later chunk of the same document: harmless
+            if (create_doc) {
+                CortrixDoc doc;
+                doc.doc_id = doc_id;
+                doc.source_type = "test";
+                store.doc_create(doc);  // a later chunk of the same document: harmless
+            }
             CortrixBlock b;
             b.block_id = block_id;
             b.doc_id = doc_id;
@@ -128,6 +131,31 @@ protected:
             EXPECT_LE(std::string(chunk.child_id), "c19");
         }
     }
+    void AppendChunks(Hits& hits, const std::string& doc_id, int count, bool create_doc = true) {
+        for (int i = 0; i < count; ++i) {
+            const auto child_id = doc_id + "-chunk-" + std::to_string(i);
+            hits.emplace_back(SeedChunk(doc_id, child_id, "chunk text", create_doc && i == 0),
+                              static_cast<float>(hits.size() + 1));
+        }
+    }
+    void SeedSoftDeletedChunks(int hidden_count, int live_count) {
+        Hits hits;
+        AppendChunks(hits, "doc-old", hidden_count);
+        AppendChunks(hits, "doc", live_count);
+        harness_->WithStore(kNs, [](CortrixStore& store) {
+            ASSERT_EQ(store.doc_soft_delete("doc-old", /*now_ms=*/1), 0);
+        });
+        harness_->fake_index()->set_search_result(std::move(hits));
+    }
+    void CheckSoftDeletedChunks(const std::string& route) {
+        SeedSoftDeletedChunks(60, 20);
+        const auto result = Run(route);
+        EXPECT_EQ(harness_->fake_index()->search_ks(), std::vector<int>({45, 90}));
+        ASSERT_EQ(result.chunks.size(), 5u);
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(std::string(result.chunks[i].child_id), "doc-chunk-" + std::to_string(i));
+        }
+    }
     std::filesystem::path root_;
     std::unique_ptr<DiscoveryPoolHarness> harness_;
     OnnxEmbedder embedder_{""};
@@ -139,6 +167,58 @@ TEST_F(ChunkOnlyDenseDepth, SimpleRouteKeepsChunkHitsWhenEnrichedPointsCrowdTheP
 }
 TEST_F(ChunkOnlyDenseDepth, ChatRouteKeepsChunkHitsWhenEnrichedPointsCrowdThePool) {
     CheckCrowded("chat");
+}
+TEST_F(ChunkOnlyDenseDepth, SoftDeletedChunksDoNotCrowdOutLiveOnesOnSimple) {
+    CheckSoftDeletedChunks("simple");
+}
+TEST_F(ChunkOnlyDenseDepth, SoftDeletedChunksDoNotCrowdOutLiveOnesOnChat) {
+    CheckSoftDeletedChunks("chat");
+}
+TEST_F(ChunkOnlyDenseDepth, ReplacedVersionDoesNotCrowdOutTheLiveOne) {
+    auto create_version = [&](const std::string& doc_id, DocStatus status, const char* created_at) {
+        harness_->WithStore(kNs, [&](CortrixStore& store) {
+            CortrixDoc doc;
+            doc.doc_id = doc_id;
+            doc.source_type = "http_upload";
+            doc.source_path = "a.md";
+            doc.status = status;
+            ASSERT_EQ(store.doc_create(doc), 0);
+            const std::string sql = std::string("UPDATE documents SET created_at = '") +
+                                    created_at + "' WHERE doc_id = '" + doc_id + "'";
+            ASSERT_EQ(sqlite3_exec(store.db_handle(), sql.c_str(), nullptr, nullptr, nullptr),
+                      SQLITE_OK);
+        });
+    };
+    create_version("doc-v1", DocStatus::kReady, "2026-10-01T00:00:00.000Z");
+    create_version("doc-v2", DocStatus::kProcessing, "2026-10-02T00:00:00.000Z");
+    Hits hits;
+    AppendChunks(hits, "doc-v1", 60, /*create_doc=*/false);
+    AppendChunks(hits, "doc-v2", 20, /*create_doc=*/false);
+    harness_->WithStore(kNs, [](CortrixStore& store) {
+        int64_t retired = 0;
+        ASSERT_EQ(store.doc_publish_version("doc-v2", /*now_ms=*/1, &retired), 0);
+        ASSERT_EQ(retired, 1);
+    });
+    harness_->fake_index()->set_search_result(std::move(hits));
+
+    const auto result = Run();
+    EXPECT_EQ(harness_->fake_index()->search_ks(), std::vector<int>({45, 90}));
+    ASSERT_EQ(result.chunks.size(), 5u);
+    for (const auto& chunk : result.chunks) {
+        EXPECT_EQ(chunk.metadata.at("doc_id"), "doc-v2");
+    }
+}
+TEST_F(ChunkOnlyDenseDepth, HiddenChunksDoNotWidenWhenEnoughAreVisible) {
+    SeedSoftDeletedChunks(20, 30);
+    EXPECT_EQ(Run().chunks.size(), 5u);
+    EXPECT_EQ(harness_->fake_index()->search_ks(), std::vector<int>({45}));
+}
+TEST_F(ChunkOnlyDenseDepth, OnlyHiddenChunksStopAtTheCap) {
+    SeedSoftDeletedChunks(2000, 0);
+    const auto result = Run();
+    EXPECT_TRUE(result.chunks.empty());
+    EXPECT_TRUE(result.error_code.empty());
+    EXPECT_EQ(harness_->fake_index()->search_ks(), std::vector<int>({45, 90, 180, 360, 720}));
 }
 TEST_F(ChunkOnlyDenseDepth, FirstPassAlreadyEnough) {
     SeedCrowded(/*chunks_first=*/true);

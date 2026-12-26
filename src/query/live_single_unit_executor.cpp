@@ -547,27 +547,49 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteChunkRetrieval(
         std::unordered_set<uint64_t> chunk_only_rejected;
         if (ctx.enable_vector) {
             VectorSearcher vec_searcher(facade.vec_index(), embedder_);
-            // Simple/chat widen until candidate_k chunk hits are found, the index
+            // Simple/chat widen until candidate_k visible chunk hits are found, the index
             // is exhausted, candidate_k*3*16 points are fetched, or time runs out.
             // Complex keeps the mixed ANN pool, including auxiliary votes.
             if (chunk_only_route) {
-                auto accept = [&](uint64_t block_id) {
-                    if (chunk_only_dense.count(block_id)) return true;
-                    if (chunk_only_rejected.count(block_id)) return false;
-                    CortrixBlock block;
-                    std::string child;
-                    if (store.block_get(block_id, block) == 0 &&
-                        ClassifyVectorHit(block.block_type, block.child_id,
-                                          block.metadata_json, &child) == VectorHitPath::kDense) {
-                        chunk_only_dense.emplace(block_id,
-                                                 std::make_pair(std::move(block), std::move(child)));
-                        return true;
+                std::unordered_set<std::string> checked_doc_ids;
+                std::unordered_set<std::string> hidden_doc_ids;
+                auto count_accepted = [&](const std::vector<std::pair<uint64_t, float>>& hits) {
+                    std::vector<std::string> new_doc_ids;
+                    for (const auto& hit : hits) {
+                        const uint64_t block_id = hit.first;
+                        if (chunk_only_dense.count(block_id) ||
+                            chunk_only_rejected.count(block_id)) {
+                            continue;
+                        }
+                        CortrixBlock block;
+                        std::string child;
+                        if (store.block_get(block_id, block) == 0 &&
+                            ClassifyVectorHit(block.block_type, block.child_id,
+                                              block.metadata_json, &child) == VectorHitPath::kDense) {
+                            if (!block.doc_id.empty() &&
+                                checked_doc_ids.insert(block.doc_id).second) {
+                                new_doc_ids.push_back(block.doc_id);
+                            }
+                            chunk_only_dense.emplace(
+                                block_id, std::make_pair(std::move(block), std::move(child)));
+                        } else {
+                            chunk_only_rejected.insert(block_id);
+                        }
                     }
-                    chunk_only_rejected.insert(block_id);
-                    return false;
+                    if (!new_doc_ids.empty()) {
+                        auto hidden = cortrix::store::LoadHiddenDocIds(store.db_handle(), new_doc_ids);
+                        // Treat a failed batch as visible. The pre-fusion filter checks again.
+                        if (hidden.ok()) hidden_doc_ids.merge(hidden.value());
+                    }
+                    return static_cast<int>(std::count_if(
+                        hits.begin(), hits.end(), [&](const auto& hit) {
+                            const auto dense = chunk_only_dense.find(hit.first);
+                            return dense != chunk_only_dense.end() &&
+                                   !hidden_doc_ids.count(dense->second.first.doc_id);
+                        }));
                 };
                 vector_result = vec_searcher.SearchWidening(
-                    ctx.query, candidate_k, kRouteTimeoutUs, accept,
+                    ctx.query, candidate_k, kRouteTimeoutUs, count_accepted,
                     /*want=*/candidate_k, /*max_search_k=*/candidate_k * 3 * 16);
             } else {
                 vector_result = vec_searcher.Search(ctx.query, candidate_k * 3, kRouteTimeoutUs);
