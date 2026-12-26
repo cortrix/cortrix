@@ -35,9 +35,9 @@ PROF="$BUILD/prof"
 CORE_BRANCH_MIN=80
 # Pinned cortrix_core source universe; scripts/ci/check_core_universe.py
 # checks it against CMakeLists.txt on every PR.
-CORE_TARGET_TU_EXPECTED=327
-CORE_MAPPED_TU_EXPECTED=324
-CORE_TARGET_SOURCE_SHA256_EXPECTED="4be8ce289927f7213d5bdd1ab014c33b4469282e2ba63ffca73850a6cce11a6f"
+CORE_TARGET_TU_EXPECTED=328
+CORE_MAPPED_TU_EXPECTED=325
+CORE_TARGET_SOURCE_SHA256_EXPECTED="90a3c00160c2b0694b8a1dc0cbb3a30df76bdaa4f8a0846697a923cd967bc4a4"
 
 CORE_DIRS=(
   src/store src/reranker src/spc src/query src/resource src/async

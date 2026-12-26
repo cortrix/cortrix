@@ -40,7 +40,6 @@ protected:
         fs::create_directories(tmp_dir_);
 
         config_.ns.data_dir = tmp_dir_.string();
-        config_.ns.max_active = 10;
         config_.embedding.dimension = 128;
         config_.memory.inject_recent_turns = 3;
         config_.memory.inject_max_tokens = 2000;

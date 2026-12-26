@@ -126,14 +126,20 @@ public:
     virtual ~INamespacePool() = default;
 
     // —— Create path (admission control) ——
-    /// Called by F12.INSRouter.CreateNamespace before the catalog INSERT (F12-N
-    /// reverse hook, §5.1). Checks the NS-count gate, then the memory-budget gate
-    /// (if enabled), then loads the new NS into the pool. On success the NS is
-    /// resident and Acquire will hit. Errors (as Status w/ CX_ERR_NS_* token):
-    /// CX_ERR_NS_QUOTA_EXCEEDED / CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED /
-    /// CX_ERR_NS_LOAD_FAILED. Wiring this into the real INSRouter is D3.5.
+    /// Called by F12.INSRouter.CreateNamespace after the catalog INSERT. Checks
+    /// the memory-budget gate (if enabled), then loads the new NS into the pool.
+    /// On success the NS is resident and Acquire will hit.
+    /// The NS-count limit is not checked here: the router counts the catalog rows
+    /// inside the insert transaction and reports a rejection through
+    /// RecordNsCountRejection. Errors (as Status w/ CX_ERR_NS_* token):
+    /// CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED / CX_ERR_NS_LOAD_FAILED.
     virtual Status AdmitCreate(const std::string& namespace_id,
                                size_t estimated_size_bytes) = 0;
+
+    /// Records a create that the router refused because the namespace count
+    /// reached the limit (rejected_creates_total.ns_count_exceeded and the
+    /// rejection log). The default does nothing.
+    virtual void RecordNsCountRejection(const std::string& namespace_id) { (void)namespace_id; }
 
     // —— Access path ——
     /// Borrow a resident NS's bundle (Phase 1 always hot → O(1) hit) and take a
@@ -250,6 +256,7 @@ public:
 
     Status AdmitCreate(const std::string& namespace_id,
                        size_t estimated_size_bytes) override;
+    void RecordNsCountRejection(const std::string& namespace_id) override;
     Result<NamespaceResourceBundle*> Acquire(const std::string& namespace_id) override;
     void Release(const std::string& namespace_id) override;
     Result<StartupReport> StartupLoadAll() override;

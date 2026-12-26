@@ -717,29 +717,29 @@ NamespaceLoadFailure DefaultNamespacePool::RecordLoadFailure(
 
 // ── admission control (§5) ───────────────────────────────────────────────────
 
+void DefaultNamespacePool::RecordNsCountRejection(const std::string& namespace_id) {
+    rejected_ns_count_.fetch_add(1, std::memory_order_relaxed);
+    RecordRejection(namespace_id, "ns_count_exceeded",
+                    /*budget_used=*/0, /*budget_limit=*/0,
+                    /*estimated_size=*/0);
+}
+
 Status DefaultNamespacePool::AdmitCreate(const std::string& namespace_id,
                                          size_t estimated_size_bytes) {
     std::unique_lock<std::shared_mutex> lock(pool_mutex_);
 
-    // Gate 1 — NS count (§5.1). Re-admitting an already-resident NS is not a quota
-    // hit (idempotent create from a retried catalog op): only a *new* NS counts.
-    // A slot still marked pending_delete (a DeleteNamespace racing this create) is
-    // treated as NOT resident: we cancel the pending reap and reload below, so the
-    // recreate wins with fresh resources rather than aliasing a being-torn-down
-    // slot. (On the live path the catalog PK on the soft-deleted row blocks a
-    // same-name recreate before reaching here, so this is a belt-and-suspenders
-    // guard.)
+    // The NS-count gate is no longer here: the router counts the catalog rows inside
+    // the insert transaction (one count for create and startup). Re-admitting an
+    // already-resident NS is idempotent. A slot still marked pending_delete (a
+    // DeleteNamespace racing this create) is treated as NOT resident: we cancel the
+    // pending reap and reload below, so the recreate wins with fresh resources
+    // rather than aliasing a being-torn-down slot. (On the live path the catalog PK
+    // on the soft-deleted row blocks a same-name recreate before reaching here, so
+    // this is a belt-and-suspenders guard.)
     auto resident_it = bundles_.find(namespace_id);
     const bool already_resident =
         resident_it != bundles_.end() &&
         !resident_it->second.pending_delete.load(std::memory_order_acquire);
-    if (!already_resident && bundles_.size() + 1 > config_.max_namespaces_per_instance) {
-        rejected_ns_count_.fetch_add(1, std::memory_order_relaxed);
-        RecordRejection(namespace_id, "ns_count_exceeded",
-                        /*budget_used=*/0, /*budget_limit=*/0,
-                        estimated_size_bytes);
-        return PoolNsQuotaStatus(bundles_.size(), config_.max_namespaces_per_instance);
-    }
 
     // Gate 2 — memory budget, only when enabled (§5.1). Uses the live sum of
     // resident bundles plus the caller's estimate for the new NS.
@@ -898,13 +898,9 @@ Result<StartupReport> DefaultNamespacePool::StartupLoadAll() {
     }
     std::vector<std::string> ns_list = list_res.value().results;
 
-    // Startup admission backstop (§6.2): never load past the NS-count ceiling.
-    if (ns_list.size() > config_.max_namespaces_per_instance) {
-        LogEvent(obs::LogLevel::kError, "F05_POOL_STARTUP_TRUNCATED",
-                 {{"catalog_ns_count", ns_list.size()},
-                  {"max_namespaces", config_.max_namespaces_per_instance}});
-        ns_list.resize(config_.max_namespaces_per_instance);
-    }
+    // No truncation: startup refuses to run when the catalog holds more namespaces
+    // than the limit (see resource::CheckCatalogWithinLimit), so every namespace in
+    // the catalog is loaded here.
     report.total_namespaces = ns_list.size();
 
     // Eager concurrent load on the shared bounded-queue thread pool (§6.2). The

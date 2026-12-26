@@ -13,7 +13,8 @@ paths:
         When the instance already holds its maximum number of namespaces, the call returns 429
         `CX_ERR_NS_QUOTA_EXCEEDED` with `category` `quota` and `retryable` false;
         `structured_data` carries `current_count`, `limit` and `namespace_id`. Delete a namespace
-        you no longer need and retry. A create refused because the memory budget would be exceeded
+        you no longer need, or ask an administrator to raise `namespace.max_namespaces_per_instance`,
+        and retry. A create refused because the memory budget would be exceeded
         returns 429 `CX_ERR_NS_RESOURCE_BUDGET_EXCEEDED` with `budget_used`, `budget_limit`,
         `estimated_size` (bytes) and `namespace_id`. A refused create leaves no namespace behind.
       x-cortrix-agent-workflow: admin

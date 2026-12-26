@@ -216,7 +216,6 @@ protected:
         config_.server.thread_count = 2;
         config_.auth.enabled = true;
         config_.ns.data_dir = (tmp_dir_ / "nsmgr").string();
-        config_.ns.max_active = 10;
         config_.embedding.dimension = 128;
         config_.auth.api_keys = {a_cfg, c_cfg};
 

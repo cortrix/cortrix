@@ -437,19 +437,23 @@ TEST_F(NamespacePoolTest, AcquireUnknownNamespaceNotFound) {
     EXPECT_NE(acq.status().message().find("CX_ERR_NS_NOT_FOUND"), std::string::npos);
 }
 
-// ── UT4 — the (max+1)-th NS create is rejected with NS_QUOTA_EXCEEDED ────────
+// ── UT4 — the quota Status carries the figures the HTTP body needs ────────────
+// The namespace-count limit is enforced by the router in the catalog insert
+// transaction (see test_ns_create_quota.cpp); the pool's admission no longer
+// counts namespaces, so it admits past max_namespaces_per_instance.
 
-TEST_F(NamespacePoolTest, AdmitRejectsBeyondMaxNamespaces) {
-    config_.max_namespaces_per_instance = 3;  // small ceiling for the test
+TEST_F(NamespacePoolTest, QuotaStatusCarriesFiguresAndAdmitDoesNotCount) {
+    config_.max_namespaces_per_instance = 3;
     auto pool = MakePool();
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         std::string ns = "ns-" + std::to_string(i);
         MakeUnitDir(ns + "-u");
         ASSERT_TRUE(pool->AdmitCreate(ns, 100).ok()) << ns;
     }
-    MakeUnitDir("ns-overflow-u");
-    Status s = pool->AdmitCreate("ns-overflow", 100);
-    ASSERT_FALSE(s.ok());
+    EXPECT_EQ(pool->GetPoolStats().pool_size_current, 4u);
+    EXPECT_EQ(pool->GetPoolStats().rejected_creates_total.ns_count_exceeded, 0u);
+
+    Status s = PoolNsQuotaStatus(3, 3);
     EXPECT_NE(s.message().find("CX_ERR_NS_QUOTA_EXCEEDED"), std::string::npos);
     // Quota is permanent (non-retryable) → coarse kPermissionDenied (the HTTP layer
     // restores 429 / category=quota from the CX_ERR_ token).
@@ -461,9 +465,6 @@ TEST_F(NamespacePoolTest, AdmitRejectsBeyondMaxNamespaces) {
     EXPECT_EQ((*sd)["limit"], 3);
     EXPECT_EQ((*sd)["namespace_id"], "ns-overflow");
     EXPECT_TRUE(HasRequiredStructuredData(PoolErrorCode::kNsQuotaExceeded, *sd));
-    // The pool stayed at the ceiling; the rejected NS is not resident.
-    EXPECT_EQ(pool->GetPoolStats().pool_size_current, 3u);
-    EXPECT_FALSE(pool->Acquire("ns-overflow").ok());
 }
 
 // ── UT5 — memory_budget enabled + over budget → RESOURCE_BUDGET_EXCEEDED ─────
@@ -520,11 +521,10 @@ TEST_F(NamespacePoolTest, EvictForDeleteUndoesPoolAdd) {
 // ── UT8 — rejection log keeps the most recent 50 events (ring buffer) ────────
 
 TEST_F(NamespacePoolTest, RejectionLogIsBoundedRingOf50) {
-    config_.max_namespaces_per_instance = 0;  // every create is rejected
     auto pool = MakePool();
+    // The router reports each count-limit rejection through this hook.
     for (int i = 0; i < 60; ++i) {
-        Status s = pool->AdmitCreate("ns-rej-" + std::to_string(i), 100);
-        ASSERT_FALSE(s.ok());
+        pool->RecordNsCountRejection("ns-rej-" + std::to_string(i));
     }
     auto explain = pool->GetExplainState();
     EXPECT_EQ(explain.recent_rejections.size(), 50u);  // capped at 50
@@ -934,9 +934,11 @@ TEST_F(NamespacePoolTest, StartupPartialFailureDoesNotBlockOthers) {
     EXPECT_FALSE(pool->Acquire("bad-3").ok());
 }
 
-// ── UT12 — catalog NS count > max → load only the first max, log a warning ───
+// ── UT12 — catalog NS count > max → every NS is still loaded ─────────────────
+// Startup refuses to run before this point when the catalog is over the limit
+// (resource::CheckCatalogWithinLimit); the pool itself never truncates.
 
-TEST_F(NamespacePoolTest, StartupTruncatesToMaxNamespaces) {
+TEST_F(NamespacePoolTest, StartupLoadsEveryCatalogNamespace) {
     config_.max_namespaces_per_instance = 3;
     config_.load_timeout_ms_per_ns = 5000;
     std::vector<std::string> ids = {"a", "b", "c", "d", "e"};  // 5 > max(3)
@@ -946,14 +948,11 @@ TEST_F(NamespacePoolTest, StartupTruncatesToMaxNamespaces) {
 
     auto rep = pool->StartupLoadAll();
     ASSERT_TRUE(rep.ok());
-    EXPECT_EQ(rep.value().total_namespaces, 3u);  // truncated
-    EXPECT_EQ(rep.value().loaded_successfully, 3u);
-    EXPECT_EQ(pool->GetPoolStats().pool_size_current, 3u);
-    // First three loaded; the overflow two were never attempted.
+    EXPECT_EQ(rep.value().total_namespaces, 5u);
+    EXPECT_EQ(rep.value().loaded_successfully, 5u);
+    EXPECT_EQ(pool->GetPoolStats().pool_size_current, 5u);
     EXPECT_TRUE(pool->Acquire("a").ok());
-    EXPECT_TRUE(pool->Acquire("c").ok());
-    EXPECT_FALSE(pool->Acquire("d").ok());
-    EXPECT_FALSE(pool->Acquire("e").ok());
+    EXPECT_TRUE(pool->Acquire("e").ok());
 }
 
 // ── UT15 — ReloadNamespace retries a previously-failed NS (success path) ─────

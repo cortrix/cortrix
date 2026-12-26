@@ -38,6 +38,7 @@
 #include "cortrix/server/gc_cli.h"
 #include "cortrix/server/routes/gc_routes.h"
 #include "cortrix/resource/namespace_pool.h"
+#include "cortrix/resource/ns_limit_preflight.h"
 #include "cortrix/store/iindex_factory.h"
 #include "cortrix/store/fts5_cjk_tokenizer.h"
 #include "cortrix/spc/onnx_embedder.h"
@@ -264,6 +265,26 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     cortrix::InitLogging(config.log);
     CORTRIX_LOG_INFO("main", "Cortrix server starting...");
 
+    // Namespace limit: the settings that make a limit unusable are refused here,
+    // before any model is loaded, so the operator sees the reason at once. Inside a
+    // container a refusal only ends this process; the supervisor restarts it, so the
+    // message is written whole to stderr and the log (see docs/operations/namespace-limit.md).
+    const size_t namespace_limit = static_cast<size_t>(config.ns.max_namespaces_per_instance);
+    for (const auto& key : config.ns.ignored_keys) {
+        CORTRIX_LOG_WARN("main", "{}", cortrix::resource::IgnoredNamespaceKeyWarning(key));
+    }
+    {
+        const auto preflight = cortrix::resource::RunNamespaceLimitPreflight(namespace_limit);
+        for (const auto& line : preflight.info) CORTRIX_LOG_INFO("main", "{}", line);
+        for (const auto& line : preflight.warnings) CORTRIX_LOG_WARN("main", "{}", line);
+        if (!preflight.ok) {
+            CORTRIX_LOG_ERROR("main", "Refusing to start: {}", preflight.error);
+            std::cerr << "[config] ERROR: " << preflight.error << '\n';
+            return 1;
+        }
+    }
+    CORTRIX_LOG_INFO("main", "namespace.max_namespaces_per_instance = {}", namespace_limit);
+
     // [F20] Load log sanitization rules + validate admin access config.
     // ValidateConfigOrAbort() is the V3-E-06 hard-fail: CORTRIX_ADMIN_BIND=0.0.0.0
     // without CORTRIX_ALLOW_PUBLIC_ADMIN=true aborts startup here.
@@ -371,6 +392,15 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     }
     cortrix::catalog::DefaultINSRouter ns_router(catalog_db.db(), /*f05_pool=*/nullptr);
     cortrix::catalog::DefaultUnitRouter unit_router(catalog_db.db());
+    ns_router.SetNamespaceLimit(namespace_limit);
+    // A catalog with more namespaces than the limit allows is refused here, before
+    // any namespace or model is loaded.
+    if (auto within = cortrix::resource::CheckCatalogWithinLimit(ns_router, namespace_limit);
+        !within.ok()) {
+        CORTRIX_LOG_ERROR("main", "Refusing to start: {}", within.message());
+        std::cerr << "[config] ERROR: " << within.message() << '\n';
+        return 1;
+    }
 
     // [OPEN-2] GC layer 1 — catalog.db / blob_gc_queue. The Stage 3 sink resolves
     // the content-addressed blob_uri ({hash[0:2]}/{hash}, F25 layer) under the blob
@@ -397,6 +427,7 @@ int RunServer(int argc, char* argv[], const ServerExtensions& extensions) {
     cortrix::resource::F05Config f05_config;
     f05_config.data_root = config.ns.data_dir + "/units";  // per-Unit layout root
     f05_config.load_timeout_ms_per_ns = config.ns.load_timeout_ms_per_ns;  // configurable startup-load guard
+    f05_config.max_namespaces_per_instance = namespace_limit;
     cortrix::resource::DefaultNamespacePool ns_pool(
         &index_factory, std::move(wc_factory), &ns_router, &unit_router, f05_config);
     {

@@ -9,6 +9,7 @@
 
 #include "cortrix/catalog/catalog_error.h"
 #include "cortrix/logging/logging.h"           // CORTRIX_LOG_WARN / CORTRIX_LOG_ERROR
+#include "cortrix/resource/pool_error.h"      // PoolNsQuotaStatus
 #include "cortrix/resource/namespace_pool.h"  // F13: complete INamespacePool for AdmitCreate/EvictForDelete
 
 namespace cortrix::catalog {
@@ -252,12 +253,21 @@ Status DefaultINSRouter::CreateNamespace(const NSMetadata& metadata) {
     // one-way), and compensate with DeleteNamespace on rejection — symmetric to
     // the §5.2 EvictForDelete pattern. A crash between the two self-heals:
     // StartupLoadAll picks the orphan row up on the next boot.
-    Status catalog = InsertNamespaceCatalog(metadata);
-    if (!catalog.ok()) return catalog;
+    // The namespace-count limit is checked inside that insert transaction (count,
+    // then insert), so a rejected create leaves no row and concurrent creates cannot
+    // both take the last slot. The pool's admission no longer counts namespaces.
+    bool quota_rejected = false;
+    Status catalog = InsertNamespaceCatalog(metadata, &quota_rejected);
+    if (!catalog.ok()) {
+        if (quota_rejected && f05_pool_ != nullptr) {
+            f05_pool_->RecordNsCountRejection(metadata.namespace_id);
+        }
+        return catalog;
+    }
 
     if (f05_pool_ != nullptr) {
         Status admit = f05_pool_->AdmitCreate(metadata.namespace_id, /*estimated_size_bytes=*/0);
-        if (!admit.ok()) {  // CX_ERR_NS_QUOTA_EXCEEDED / RESOURCE_BUDGET / LOAD_FAILED
+        if (!admit.ok()) {  // CX_ERR_NS_RESOURCE_BUDGET / LOAD_FAILED
             RemoveNamespaceCatalogRows(metadata.namespace_id);
             return admit;
         }
@@ -267,7 +277,8 @@ Status DefaultINSRouter::CreateNamespace(const NSMetadata& metadata) {
 
 // §12.2②: INSERT the namespace row + its sole Unit + the 1:1 ns_units mapping in
 // one txn. Extracted from CreateNamespace so the F05 admission/rollback wraps it.
-Status DefaultINSRouter::InsertNamespaceCatalog(const NSMetadata& metadata) {
+Status DefaultINSRouter::InsertNamespaceCatalog(const NSMetadata& metadata,
+                                                bool* quota_rejected) {
     std::lock_guard<std::mutex> lock(mu_);
 
     char* err = nullptr;
@@ -275,6 +286,45 @@ Status DefaultINSRouter::InsertNamespaceCatalog(const NSMetadata& metadata) {
         std::string m = err ? err : "begin failed";
         sqlite3_free(err);
         return CatalogStatus(CatalogErrorCode::kTransactionRetry, m);
+    }
+
+    // Namespace-count limit: count the non-deleted rows first, then insert, in this
+    // one transaction. The catalog is the single count, so the number agrees with
+    // what startup checks. A name that already exists keeps its AlreadyExists answer
+    // even when the instance is full.
+    if (namespace_limit_ > 0) {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM namespaces WHERE status != 'deleted'",
+                               -1, &stmt, nullptr) != SQLITE_OK) {
+            std::string m = sqlite3_errmsg(db_);
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            return CatalogStatus(CatalogErrorCode::kInternalError, "prepare count ns: " + m);
+        }
+        int64_t current = 0;
+        const bool counted = sqlite3_step(stmt) == SQLITE_ROW;
+        if (counted) current = sqlite3_column_int64(stmt, 0);
+        sqlite3_finalize(stmt);
+        if (!counted) {  // without a count the limit cannot be enforced: do not insert
+            std::string m = sqlite3_errmsg(db_);
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            return CatalogStatus(CatalogErrorCode::kInternalError, "count ns: " + m);
+        }
+        if (current >= static_cast<int64_t>(namespace_limit_)) {
+            bool exists = false;
+            if (sqlite3_prepare_v2(db_, "SELECT 1 FROM namespaces WHERE ns_id = ?", -1, &stmt,
+                                   nullptr) == SQLITE_OK) {
+                BindText(stmt, 1, metadata.namespace_id);
+                exists = sqlite3_step(stmt) == SQLITE_ROW;
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            if (exists) {
+                return CatalogStatus(CatalogErrorCode::kNsAlreadyExists,
+                                     "namespace '" + metadata.namespace_id + "'");
+            }
+            if (quota_rejected != nullptr) *quota_rejected = true;
+            return resource::PoolNsQuotaStatus(static_cast<size_t>(current), namespace_limit_);
+        }
     }
 
     const int64_t now = WallMs();
