@@ -37,10 +37,12 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <sqlite3.h>
@@ -66,6 +68,7 @@
 #include "cortrix/spc/spc_pipeline.h"
 #include "cortrix/spc_enricher.h"               // F03 NullEnricher (IsAvailable()==false)
 #include "cortrix/store/cortrix_store.h"
+#include "cortrix/upload/upload_handler.h"
 
 #include "ns_pool_test_helper.h"               // test::NsPoolHarness (F05 pool + FakeIndex)
 #include "parser_stub.h"                        // spc::test::StubParser / MakeOnePageDoc
@@ -546,6 +549,96 @@ TEST_F(DocParseSpcE2ETest, EmptyDocumentStillGetsItsContentTitle) {
 
     EXPECT_EQ(BlocksOf(doc_id).size(), 0u) << "the document must have taken the empty path";
     EXPECT_EQ(TitleOf(doc_id), "Title Of An Empty Document");
+}
+
+TEST_F(DocParseSpcE2ETest, UploadNamesWithPathSeparatorsAreProcessed) {
+    struct ParsedUpload {
+        std::filesystem::path path;
+        std::string bytes;
+    };
+    struct ParserCapture {
+        std::mutex mutex;
+        ParsedUpload upload;
+    };
+    auto capture = std::make_shared<ParserCapture>();
+    auto stub = std::make_unique<StubParser>("docling", std::vector<std::string>{"md"});
+    stub->SetResult(MakeOnePageDoc("docling", 0.95f, LongBody()));
+    stub->SetOnParse([capture](const std::string& path, const ParserOptions&) {
+        std::ifstream file(path, std::ios::binary);
+        std::lock_guard<std::mutex> lock(capture->mutex);
+        capture->upload = {path, std::string(std::istreambuf_iterator<char>(file), {})};
+    });
+    factory_->SetPrimaryParser(std::move(stub));
+
+    struct UploadCase {
+        std::string name;
+        std::string body;
+        UploadResult result;
+        ParsedUpload parsed;
+    };
+    const std::vector<std::string> names = {
+        "terms/a.md", "/abs/b.md", "../../up/c.md", std::string(240, 'x') + ".md", ".md",
+    };
+    std::vector<UploadCase> uploads;
+    UploadHandler handler(UploadConfig{}, *spc_mgr_);
+    spc_mgr_->Start();
+    for (const auto& name : names) {
+        SCOPED_TRACE(name);
+        auto& upload = uploads.emplace_back(UploadCase{name, "Body for " + name + "\n", {}, {}});
+        UploadRequest req;
+        req.namespace_name = "test-ns";
+        req.filename = name;
+        req.mime_type = "text/markdown";
+        req.file_data = upload.body.data();
+        req.file_size = upload.body.size();
+        {
+            resource::NamespaceFacade f(harness_->ipool(), req.namespace_name);
+            ASSERT_TRUE(f.Acquire().ok());
+            const auto status = handler.HandleUpload(req, f.store(), f.blob(), &upload.result);
+            ASSERT_TRUE(status.ok()) << status.message();
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (spc_mgr_->HasActiveTask(upload.result.doc_id) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_FALSE(spc_mgr_->HasActiveTask(upload.result.doc_id)) << "Upload did not finish";
+        std::lock_guard<std::mutex> lock(capture->mutex);
+        std::swap(upload.parsed, capture->upload);
+    }
+    spc_mgr_->Stop();  // Join the worker before reading the store.
+
+    resource::NamespaceFacade f(harness_->ipool(), "test-ns");
+    ASSERT_TRUE(f.Acquire().ok());
+    for (const auto& upload : uploads) {
+        SCOPED_TRACE(upload.name);
+        const auto& doc_id = upload.result.doc_id;
+        CortrixDoc row;
+        ASSERT_EQ(f.store().doc_get(doc_id, row), 0);
+        EXPECT_EQ(row.source_path, upload.name);
+        EXPECT_EQ(row.status, DocStatus::kReady) << row.error_message;
+        if (row.status != DocStatus::kReady) continue;
+
+        std::vector<CortrixBlock> blocks;
+        ASSERT_EQ(f.store().block_get_by_doc(doc_id, blocks), 0);
+        EXPECT_FALSE(blocks.empty());
+        EXPECT_EQ(upload.parsed.bytes, upload.body);
+        EXPECT_EQ(upload.parsed.path.parent_path(), "/tmp");
+        EXPECT_EQ(upload.parsed.path.filename(), "cortrix_spc_" + doc_id + ".md");
+        EXPECT_FALSE(std::filesystem::exists(upload.parsed.path));
+
+        if (upload.name == "terms/a.md") {
+            sqlite3_stmt* st = nullptr;
+            ASSERT_EQ(sqlite3_prepare_v2(f.store().db_handle(),
+                                         "SELECT filename FROM doc_fts5_index WHERE doc_id = ?",
+                                         -1, &st, nullptr), SQLITE_OK);
+            std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(st, sqlite3_finalize);
+            ASSERT_EQ(sqlite3_bind_text(st, 1, doc_id.c_str(), -1, SQLITE_TRANSIENT), SQLITE_OK);
+            ASSERT_EQ(sqlite3_step(st), SQLITE_ROW);
+            EXPECT_STREQ(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)), "a.md");
+        }
+    }
 }
 
 // A parse that dropped pages past the page limit publishes the document ready with

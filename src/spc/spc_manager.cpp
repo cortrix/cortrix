@@ -1,7 +1,10 @@
 #include <cstdint>
+#include "cortrix/spc/parser_factory.h"
 #include "cortrix/spc/spc_manager.h"
 #include "cortrix/spc/spc_pipeline.h"
 #include "cortrix/resource/namespace_facade.h"  // D3.5 wire⑤: per-task NamespaceFacade
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <cstdio>
@@ -11,6 +14,22 @@
 namespace cortrix {
 
 namespace {
+
+std::string UploadTempPath(const std::string& doc_id, const std::string& filename) {
+    const auto separator = filename.find_last_of("/\\");
+    const auto last_component = separator == std::string::npos
+        ? filename : filename.substr(separator + 1);
+    // Keep extension-only names such as .md recognizable to the parser.
+    const auto extension = spc::DocumentParserFactory::ExtractExtension("_" + last_component);
+    std::string path = "/tmp/cortrix_spc_" + doc_id;
+    if (!extension.empty() && extension.size() <= 16 &&
+        std::all_of(extension.begin(), extension.end(), [](unsigned char c) {
+            return std::isalnum(c) != 0;
+        })) {
+        path += "." + extension;
+    }
+    return path;
+}
 
 // Ends one running task for doc_id when it goes out of scope, however the work ends.
 class RunningTaskGuard {
@@ -264,7 +283,9 @@ void SPCManager::WorkerLoop() {
             }
             // Index the uploaded file's own name, not the temp copy's.
             if (task->original_filename.empty()) task->original_filename = task->source_path;
-            temp_path = "/tmp/cortrix_spc_" + task->doc_id + "_" + task->source_path;
+            // Keep the upload name out of the temp path because it may contain
+            // path separators or exceed the filesystem's name limit.
+            temp_path = UploadTempPath(task->doc_id, task->source_path);
             std::ofstream ofs(temp_path, std::ios::binary);
             if (!ofs.is_open()) {
                 task->stage = SPCStage::kError;
