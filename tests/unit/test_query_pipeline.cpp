@@ -24,6 +24,7 @@ class FakeStore : public CortrixStore {
 public:
     std::vector<SearchResult> fulltext_results;
     int fulltext_rc = 0;
+    int fulltext_searches = 0;
     // blocks keyed by block_id (uint64); docs keyed by doc_id (ULID string)
     std::unordered_map<int64_t, CortrixBlock> blocks;
     std::unordered_map<std::string, CortrixDoc> docs;
@@ -54,6 +55,7 @@ public:
     int block_delete_by_doc(const std::string&) override { return 0; }
     int block_count(int64_t*) override { return 0; }
     int search_fulltext(const std::string&, int, std::vector<SearchResult>& results) override {
+        ++fulltext_searches;
         results = fulltext_results;
         return fulltext_rc;
     }
@@ -290,9 +292,41 @@ protected:
     }
 
     std::unique_ptr<OnnxEmbedder> embedder_;
-    cortrix::test::FakeIndex fake_vec_;
+    class CountingIndex : public cortrix::test::FakeIndex {
+    public:
+        int searches = 0;
+
+        std::vector<std::pair<uint64_t, float>> Search(
+            const float* query, int k, int ef,
+            const observability::TraceContext* trace) override {
+            ++searches;
+            return FakeIndex::Search(query, k, ef, trace);
+        }
+    };
+    CountingIndex fake_vec_;
     FakeStore fake_store_;
 };
+
+TEST_F(QueryPipelineExecuteTest, ExecuteWithoutPredicateSearchesEachRouteOnce) {
+    fake_vec_.set_search_result({{301, 0.1f}, {302, 0.2f}, {303, 0.3f}});
+    fake_store_.fulltext_results = {{301, "doc", 3.0, ""}, {302, "doc", 2.0, ""},
+                                    {303, "doc", 1.0, ""}};
+    VectorSearcher vector(fake_vec_, *embedder_);
+    BM25Searcher bm25(fake_store_);
+    RRFFusion fusion;
+    IntentClassifier classifier(LlmConfig{});
+    PostFilter filter(fake_store_);
+    DegradationManager degradation;
+    SqlExecutorStub sql;
+    QueryPipeline pipeline(vector, bm25, fusion, classifier, filter, degradation, sql);
+    auto request = MakeRequest();
+    request.top_k = 1;
+    const auto response = pipeline.Execute(request);
+    EXPECT_FALSE(response.has_error);
+    EXPECT_TRUE(response.results.empty());
+    EXPECT_EQ(fake_vec_.searches, 1);
+    EXPECT_EQ(fake_store_.fulltext_searches, 1);
+}
 
 // --- Hybrid query: both vector + BM25 enabled ---
 

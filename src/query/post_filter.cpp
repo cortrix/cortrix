@@ -15,85 +15,69 @@ std::vector<ResultItem> PostFilter::Apply(
     std::vector<ResultItem> results;
     results.reserve(std::min(static_cast<size_t>(top_k), blocks.size()));
 
-    bool has_filter = !filter.block_types.empty() ||
-                      !filter.exclude_types.empty() ||
-                      !filter.source_path.empty() ||
-                      !filter.created_after.empty();
-
     for (const auto& sb : blocks) {
         if (static_cast<int>(results.size()) >= top_k) break;
 
-        // Load block details
-        CortrixBlock block;
-        int rc = store_.block_get(sb.block_id, block);
-        if (rc != 0) {
-            // Block may have been deleted during query; skip it
-            continue;
-        }
-
-        // Load doc details
-        CortrixDoc doc;
-        rc = store_.doc_get(block.doc_id, doc);
-        if (rc != 0) {
-            // Doc may have been deleted; skip
-            continue;
-        }
-        // [OPEN-2] A soft-deleted doc (Stage 1) is invisible to retrieval: its
-        // blocks stay in the index (restore is free) but must not surface in
-        // results until it is restored or hard-deleted by Stage 2.
-        if (doc.status == DocStatus::kDeleted) {
-            continue;
-        }
-
-        // Apply filter if present
-        if (has_filter && !MatchFilter(block, doc, filter)) {
-            continue;
-        }
-
-        // Build ResultItem
         ResultItem item;
-        item.block_id = sb.block_id;
-        item.doc_id = block.doc_id;
-        item.score = sb.rrf_score;
-        item.source_path = doc.source_path;
-        item.block_type = BlockTypeToString(block.block_type);
-        item.chunk_text = block.content_text;
-        // item.metadata is the retrieval UNIT's metadata. Start from the doc-level
-        // metadata, then overlay the BLOCK-level metadata so block-specific fields
-        // win. Critical for MEM02 memory blocks: their identity fields
-        // (user_id / memory_type / interaction_id) live in the block metadata, while
-        // the synthetic __cortrix_memory__ doc carries none. The MEM05 scope filter
-        // and the unified memory read pipeline both read item.metadata, so without the
-        // block metadata every extracted fact is dropped as "no user_id".
-        item.metadata = json::object();
-        if (!doc.metadata_json.empty()) {
-            try {
-                item.metadata = json::parse(doc.metadata_json);
-            } catch (...) {
-                // Invalid doc metadata JSON; ignore, fall through to block metadata
-            }
+        if (LoadCandidate(sb, filter, &item)) {
+            results.push_back(std::move(item));
         }
-        if (!block.metadata_json.empty()) {
-            try {
-                json bm = json::parse(block.metadata_json);
-                if (bm.is_object()) {
-                    for (auto it = bm.begin(); it != bm.end(); ++it) {
-                        item.metadata[it.key()] = it.value();  // block overrides doc
-                    }
-                }
-            } catch (...) {
-                // Invalid block metadata JSON; keep doc-level metadata only
-            }
-        }
-        item.related_blocks_count = sb.hit_count();
-        item.hit_routes = sb.hit_routes;
-        item.vector_score = sb.vector_score;
-        item.bm25_score = sb.bm25_score;
-
-        results.push_back(std::move(item));
     }
 
     return results;
+}
+
+bool PostFilter::LoadCandidate(const ScoredBlock& sb, const QueryFilter& filter,
+                               ResultItem* item) {
+    CortrixBlock block;
+    if (store_.block_get(sb.block_id, block) != 0) return false;
+
+    CortrixDoc doc;
+    if (store_.doc_get(block.doc_id, doc) != 0) return false;
+
+    // Soft-deleted documents remain indexed so they can be restored.
+    if (doc.status == DocStatus::kDeleted || !MatchFilter(block, doc, filter)) {
+        return false;
+    }
+
+    item->block_id = sb.block_id;
+    item->doc_id = block.doc_id;
+    item->score = sb.rrf_score;
+    item->source_path = doc.source_path;
+    item->block_type = BlockTypeToString(block.block_type);
+    item->chunk_text = block.content_text;
+    // item.metadata is the retrieval UNIT's metadata. Start from the doc-level
+    // metadata, then overlay the BLOCK-level metadata so block-specific fields
+    // win. Critical for extracted memory blocks: their identity fields
+    // (user_id / memory_type / interaction_id) live in the block metadata, while
+    // the synthetic __cortrix_memory__ doc carries none. The MEM05 scope filter
+    // and the unified memory read pipeline both read item.metadata, so without the
+    // block metadata every extracted fact is dropped as "no user_id".
+    item->metadata = json::object();
+    if (!doc.metadata_json.empty()) {
+        try {
+            item->metadata = json::parse(doc.metadata_json);
+        } catch (...) {
+            // Invalid doc metadata JSON; ignore, fall through to block metadata
+        }
+    }
+    if (!block.metadata_json.empty()) {
+        try {
+            json bm = json::parse(block.metadata_json);
+            if (bm.is_object()) {
+                for (auto it = bm.begin(); it != bm.end(); ++it) {
+                    item->metadata[it.key()] = it.value();  // block overrides doc
+                }
+            }
+        } catch (...) {
+            // Invalid block metadata JSON; keep doc-level metadata only
+        }
+    }
+    item->related_blocks_count = sb.hit_count();
+    item->hit_routes = sb.hit_routes;
+    item->vector_score = sb.vector_score;
+    item->bm25_score = sb.bm25_score;
+    return true;
 }
 
 bool PostFilter::MatchFilter(const CortrixBlock& block,

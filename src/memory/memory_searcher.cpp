@@ -117,59 +117,23 @@ MemorySearchResponse MemorySearcher::Search(const MemorySearchRequest& request) 
     QueryRequest qr = ToQueryRequest(request);
 
     // 3. Execute via QueryPipeline
-    QueryResponse qresp = pipeline_.Execute(qr);
+    QueryResponse qresp = pipeline_.Execute(
+        qr, [&](const ResultItem& item) { return IsReturnable(item, request); }, request.top_k);
 
     response.degraded = qresp.meta.degraded;
 
-    // 4. Post-filter: scope + TTL. Collect all surviving rows first (no early
-    //    top_k cut) — MEM01 re-ranks by final_score below, so truncation must
-    //    happen after scoring, not in pipeline (raw RRF) order.
+    // Collect the eligible pool for decay ranking before cutting to top_k.
     std::vector<MemorySearchResultItem> kept;
     std::vector<MemoryCandidate> candidates;  // parallel to `kept` (scorer path)
     kept.reserve(qresp.results.size());
     candidates.reserve(qresp.results.size());
 
     for (const auto& item : qresp.results) {
-        // 4a. Scope filter (MEM05: always applied — items without user_id in
-        //     metadata, including null metadata, fail the user_id check and are
-        //     excluded. MatchScope handles null/missing metadata via contains()).
-        if (!MatchScope(item.metadata, request)) {
-            continue;
-        }
-
-        // 4b. TTL expiry check
-        std::string meta_str = item.metadata.is_null() ? "" : item.metadata.dump();
-        bool expired = IsExpired(meta_str);
-        if (expired && !request.include_expired) {
-            continue;
-        }
-
-        // 5. Convert to MemorySearchResultItem
         MemorySearchResultItem result = ToMemoryResult(item);
-        result.expired = expired;
+        result.expired = IsExpired(result.metadata_json);
         // Default (null-scorer / no-decay): final_score mirrors the raw RRF score
         // so the field is always meaningful and ordering is unchanged.
         result.final_score = static_cast<double>(result.score);
-
-        // Keep interaction rows (interaction_id) AND MEM02 fact/preference/event
-        // blocks (content). A result with neither is a non-memory row that slipped
-        // the MEMORY block_type filter — drop it.
-        if (result.interaction_id.empty() && result.content.empty()) {
-            continue;
-        }
-
-        // A raw interaction row lives only as long as its interaction_log row. Deleting
-        // a session removes those rows but not the indexed block; a write still being
-        // processed lands its block after the delete; and a client may create a session
-        // with the deleted session's id again. The log row's id is minted on insert, so
-        // checking it, rather than the session id, keeps a deleted conversation out in
-        // all three cases. A failed lookup drops the row.
-        if (!result.interaction_id.empty()) {
-            bool exists = false;
-            if (!memory_store_.InteractionExists(result.interaction_id, &exists).ok() || !exists) {
-                continue;
-            }
-        }
 
         // 5b. MEM01 (scorer path only): build the scoring candidate parallel to
         //     `kept`. block_id is repurposed as a back-correlation index into
@@ -228,6 +192,35 @@ MemorySearchResponse MemorySearcher::Search(const MemorySearchRequest& request) 
     return response;
 }
 
+bool MemorySearcher::IsReturnable(const ResultItem& item,
+                                  const MemorySearchRequest& request) const {
+    // Every candidate must match the caller's scope. Missing user metadata
+    // also fails the check, including when the entire metadata value is null.
+    if (!MatchScope(item.metadata, request)) return false;
+    if (!request.include_expired && IsExpired(item.metadata.dump())) return false;
+
+    const auto interaction = item.metadata.find("interaction_id");
+    if (interaction != item.metadata.end() && interaction->is_string() &&
+        !interaction->get_ref<const std::string&>().empty()) {
+        // A raw interaction row lives only as long as its interaction_log row. Deleting
+        // a session removes those rows but not the indexed block; a write still being
+        // processed lands its block after the delete; and a client may create a session
+        // with the deleted session's id again. The log row's id is minted on insert, so
+        // checking it, rather than the session id, keeps a deleted conversation out in
+        // all three cases. A failed lookup drops the row.
+        bool exists = false;
+        if (!memory_store_.InteractionExists(interaction->get_ref<const std::string&>(),
+                                             &exists).ok() || !exists) {
+            return false;
+        }
+    } else if (item.chunk_text.empty()) {
+        return false;
+    }
+
+    return scorer_ == nullptr || request.include_invalidated ||
+           ExtractStatus(item.metadata) != "invalidated";
+}
+
 // ---------------------------------------------------------------------------
 // ToQueryRequest
 // ---------------------------------------------------------------------------
@@ -236,7 +229,7 @@ QueryRequest MemorySearcher::ToQueryRequest(const MemorySearchRequest& request) 
     QueryRequest qr;
     qr.query = request.query;
     qr.namespace_name = request.namespace_name;
-    qr.top_k = request.top_k * 2;  // oversample for TTL filter
+    qr.top_k = request.top_k * 2;  // candidate pool for decay ranking
     qr.timeout_ms = request.timeout_ms;
     qr.filters.block_types = {"MEMORY"};
     qr.search_config.enable_sql = false;

@@ -1,7 +1,10 @@
 #include <cstdint>
 #include "cortrix/query/query_pipeline.h"
+#include <algorithm>
 #include <future>
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
 
 namespace cortrix {
 
@@ -24,6 +27,18 @@ QueryPipeline::QueryPipeline(VectorSearcher& vec_searcher,
 }
 
 QueryResponse QueryPipeline::Execute(const QueryRequest& request) {
+    return ExecuteImpl(request, {}, 0);
+}
+
+QueryResponse QueryPipeline::Execute(const QueryRequest& request,
+                                     const std::function<bool(const ResultItem&)>& accept,
+                                     int want) {
+    return ExecuteImpl(request, accept, want);
+}
+
+QueryResponse QueryPipeline::ExecuteImpl(const QueryRequest& request,
+                                         const std::function<bool(const ResultItem&)>& accept,
+                                         int want) {
     auto start = std::chrono::steady_clock::now();
 
     // Fast path: doc_id pre-filter — bypass HNSW/BM25 entirely.
@@ -50,16 +65,43 @@ QueryResponse QueryPipeline::Execute(const QueryRequest& request) {
 
     int64_t route_timeout_us = CalculateRouteTimeout(request.timeout_ms) * 1000;
 
+    const int max_search_k = accept ? request.top_k * 3 * 16 : 0;
+    std::mutex candidate_mutex;
+    std::unordered_map<uint64_t, bool> accepted_blocks;
+    auto accept_block = [&](uint64_t block_id) {
+        std::lock_guard<std::mutex> lock(candidate_mutex);
+        auto [entry, inserted] = accepted_blocks.try_emplace(block_id, false);
+        if (inserted) {
+            ScoredBlock block;
+            block.block_id = block_id;
+            ResultItem item;
+            entry->second = filter_.LoadCandidate(block, request.filters, &item) && accept(item);
+        }
+        return entry->second;
+    };
+    auto count_accepted = [&](const std::vector<std::pair<uint64_t, float>>& hits) {
+        return static_cast<int>(std::count_if(
+            hits.begin(), hits.end(), [&](const auto& hit) { return accept_block(hit.first); }));
+    };
+
     // Step 1: Launch three tasks in parallel
     auto vector_future = std::async(std::launch::async, [&]() -> RouteResult {
         if (!request.search_config.enable_vector)
             return RouteResult{"vector", RouteStatus::kSkipped, "", 0, {}};
+        if (accept) {
+            return vec_searcher_.SearchWidening(request.query, request.top_k, route_timeout_us,
+                                                count_accepted, want, max_search_k);
+        }
         return vec_searcher_.Search(request.query, request.top_k, route_timeout_us);
     });
 
     auto bm25_future = std::async(std::launch::async, [&]() -> RouteResult {
         if (!request.search_config.enable_bm25)
             return RouteResult{"bm25", RouteStatus::kSkipped, "", 0, {}};
+        if (accept) {
+            return bm25_searcher_.SearchWidening(request.query, request.top_k, route_timeout_us,
+                                                 accept_block, want, max_search_k);
+        }
         return bm25_searcher_.Search(request.query, request.top_k, route_timeout_us);
     });
 
@@ -114,6 +156,11 @@ QueryResponse QueryPipeline::Execute(const QueryRequest& request) {
     // Step 4: RRF fusion (only successful routes contribute scores)
     std::vector<RouteResult> routes = {vector_result, bm25_result};
     auto scored_blocks = fusion_.Merge(routes);
+    if (accept) {
+        auto rejected = std::remove_if(scored_blocks.begin(), scored_blocks.end(),
+            [&](const ScoredBlock& block) { return !accepted_blocks.at(block.block_id); });
+        scored_blocks.erase(rejected, scored_blocks.end());
+    }
 
     // Step 5: Post-filter + load details
     auto results = filter_.Apply(scored_blocks, request.filters, request.top_k);
