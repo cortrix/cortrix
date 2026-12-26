@@ -8,6 +8,7 @@
 #include <ctime>
 
 #include "cortrix/id/ulid.h"
+#include "cortrix/memory/iso_time.h"
 #include "cortrix/memory/mem03_metrics.h"
 
 namespace cortrix::memory::transparency {
@@ -349,6 +350,7 @@ Result<std::string> MemoryTransparency::Create(const MemoryCreateRequest& req,
         {"status", ToString(MemoryStatus::kActive)},
         {"extraction_method", "explicit"},
         {"user_id", req.user_id},
+        {"created_at", FormatIso8601Utc(now_ms)},
         {"extracted_at", now_ms},
         {"last_modified_at", now_ms},
     });
@@ -440,6 +442,7 @@ Result<MemoryEditResult> MemoryTransparency::Edit(const MemoryEditRequest& req,
         {"status", ToString(MemoryStatus::kActive)},
         {"extraction_method", "user_edit"},  // issue-2 B new value (free string, no enum change)
         {"user_id", old_block.user_id},
+        {"created_at", FormatIso8601Utc(now_ms)},
         {"extracted_at", now_ms},
         {"last_modified_at", now_ms},
     });

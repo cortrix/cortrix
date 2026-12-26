@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "cortrix/memory/iso_time.h"
 #include "cortrix/memory/mem05_metrics.h"
 
 namespace cortrix {
@@ -355,6 +356,16 @@ MemorySearchResultItem MemorySearcher::ToMemoryResult(const ResultItem& item) co
             result.block_id = m["block_id"].get<std::string>();
         if (m.contains("created_at") && m["created_at"].is_string())
             result.created_at = m["created_at"].get<std::string>();
+        // Older explicit memories carry only extracted_at.
+        if (result.created_at.empty()) {
+            const auto extracted_at = m.find("extracted_at");
+            if (extracted_at != m.end() && extracted_at->is_number_integer()) {
+                const auto epoch_ms = extracted_at->get<int64_t>();
+                if (epoch_ms > 0) {
+                    result.created_at = memory::FormatIso8601Utc(epoch_ms);
+                }
+            }
+        }
         result.metadata_json = m.dump();
     }
 

@@ -30,7 +30,7 @@ protected:
     void SetUp() override {
         store_ = std::make_unique<CortrixStoreSqlite>(":memory:");
         ASSERT_EQ(store_->Open(), 0);
-        adapter_ = std::make_unique<MemoryBlockAdapter>(*store_, nullptr, nullptr);
+        adapter_ = std::make_shared<MemoryBlockAdapter>(*store_, nullptr, nullptr);
     }
 
     MemoryBlockRecord MakeRec(const std::string& id, const std::string& user,
@@ -44,7 +44,7 @@ protected:
     }
 
     std::unique_ptr<CortrixStoreSqlite> store_;
-    std::unique_ptr<MemoryBlockAdapter> adapter_;
+    std::shared_ptr<MemoryBlockAdapter> adapter_;
 };
 
 TEST_F(MemoryBlockAdapterTest, InsertAndGetRoundTrip) {
@@ -121,6 +121,26 @@ TEST_F(MemoryBlockAdapterTest, ListByUserFiltersByOwnerAndOrdersNewestFirst) {
     ASSERT_TRUE(bob.ok());
     ASSERT_EQ(bob.value().size(), 1u);
     EXPECT_EQ(bob.value()[0].content, "in Beijing");
+}
+
+TEST_F(MemoryBlockAdapterTest, ExplicitMemorySortsByCreationTime) {
+    ASSERT_TRUE(adapter_->InsertMemoryBlock(MakeRec(
+        "01MEMOLD", "alice", "Works in London",
+        FactMeta("alice", "fact", "active", "2026-06-12T09:00:00Z", 0.9))).ok());
+    transparency::MemoryTransparency service(adapter_, adapter_, nullptr);
+    const auto created = service.Create({"alice", "Works in Paris", "fact"}, "alice");
+    ASSERT_TRUE(created.ok());
+
+    const auto listed = adapter_->ListByUser("alice");
+    ASSERT_TRUE(listed.ok());
+    ASSERT_EQ(listed.value().size(), 2u);
+    EXPECT_EQ(listed.value().front().block_id, created.value());
+
+    const auto facts = QueryUserFacts(*store_, "alice", 1);
+    ASSERT_TRUE(facts.ok());
+    ASSERT_EQ(facts.value().size(), 1u);
+    EXPECT_EQ(facts.value().front().content, "Works in Paris");
+    EXPECT_FALSE(facts.value().front().created_at.empty());
 }
 
 TEST_F(MemoryBlockAdapterTest, UpdateStampsInvalidation) {
