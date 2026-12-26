@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "httplib.h"
 #include <nlohmann/json.hpp>
@@ -165,9 +166,104 @@ TEST_F(MemoryRoutesTransparencyTest, ListMemoriesReturnsCreated) {
       found = true;
       EXPECT_EQ(m.value("content", ""), "user lives in Berlin");
       EXPECT_EQ(m.value("status", ""), "active");
+      ASSERT_TRUE(m.contains("metadata"));
+      EXPECT_EQ(m.at("metadata"), json::object());
     }
   }
   EXPECT_TRUE(found) << "created memory not in list: " << j.dump();
+}
+
+TEST_F(MemoryRoutesTransparencyTest, CallerMetadataRoundTripsThroughCreateAndEdit) {
+  httplib::Client cli("127.0.0.1", port_);
+  const char* list_path = "/api/v1/memory?ns=default";
+  const json initial_metadata = {{"case", "1"}, {"group", "test"}};
+  const json create_body = {{"ns", "default"}, {"content", "original"},
+                            {"metadata", initial_metadata}};
+  auto created = cli.Post("/api/v1/memory", AuthHeaders(), create_body.dump(), "application/json");
+  ASSERT_TRUE(created);
+  ASSERT_EQ(created->status, 201) << created->body;
+  const auto ack = json::parse(created->body);
+  EXPECT_FALSE(ack.contains("metadata"));
+  std::string id = ack.at("memory_id").get<std::string>();
+  ASSERT_FALSE(id.empty());
+
+  auto expect_list_item = [&](const std::string& content, const json& metadata) {
+    auto res = cli.Get(list_path, AuthHeaders());
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const auto listed = json::parse(res->body);
+    const auto& memories = listed.at("memories");
+    ASSERT_EQ(memories.size(), 1u) << res->body;
+    const auto& item = memories.at(0);
+    EXPECT_EQ(item.at("memory_id"), id);
+    EXPECT_EQ(item.at("content"), content);
+    EXPECT_EQ(item.at("metadata"), metadata);
+  };
+  expect_list_item("original", initial_metadata);
+
+  auto edit = [&](const json& body) {
+    auto res = cli.Patch("/api/v1/memory/" + id, AuthHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const auto result = json::parse(res->body);
+    EXPECT_EQ(result.at("invalidated_memory_id"), id);
+    id = result.at("new_memory_id").get<std::string>();
+    ASSERT_FALSE(id.empty());
+  };
+  ASSERT_NO_FATAL_FAILURE(edit({{"ns", "default"}, {"content", "updated"}}));
+  expect_list_item("updated", initial_metadata);
+
+  ASSERT_NO_FATAL_FAILURE(edit({{"ns", "default"}, {"metadata", {{"case", "2"}, {"added", true}}}}));
+  expect_list_item("updated", {{"case", "2"}, {"group", "test"}, {"added", true}});
+
+  ASSERT_NO_FATAL_FAILURE(edit({{"ns", "default"}, {"content", nullptr},
+                                {"metadata", {{"case", "3"}}}}));
+  expect_list_item("updated", {{"case", "3"}, {"group", "test"}, {"added", true}});
+}
+
+TEST_F(MemoryRoutesTransparencyTest, CreateRejectsNonObjectAndReservedMetadata) {
+  httplib::Client cli("127.0.0.1", port_);
+  json body = {{"ns", "default"}, {"content", "original"}, {"metadata", "text"}};
+  auto invalid = cli.Post("/api/v1/memory", AuthHeaders(), body.dump(), "application/json");
+  ASSERT_TRUE(invalid);
+  ASSERT_EQ(invalid->status, 400) << invalid->body;
+  EXPECT_EQ(json::parse(invalid->body).at("error").at("message"),
+            "metadata must be a JSON object");
+
+  body["metadata"] = {{"user_id", "someone-else"}};
+  auto reserved = cli.Post("/api/v1/memory", AuthHeaders(), body.dump(), "application/json");
+  ASSERT_TRUE(reserved);
+  ASSERT_EQ(reserved->status, 400) << reserved->body;
+  EXPECT_EQ(json::parse(reserved->body).at("error").at("message"),
+            "metadata key 'user_id' is reserved");
+}
+
+TEST_F(MemoryRoutesTransparencyTest, CreateRejectsOverDeepMetadata) {
+  httplib::Client cli("127.0.0.1", port_);
+  json metadata = "leaf";
+  for (int i = 0; i < 65; ++i) metadata = {{"nested", std::move(metadata)}};
+  const json body = {{"ns", "default"}, {"content", "original"}, {"metadata", metadata}};
+  auto res = cli.Post("/api/v1/memory", AuthHeaders(), body.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 422) << res->body;
+  EXPECT_EQ(json::parse(res->body).at("error").at("code"), "CX_ERR_METADATA_TOO_DEEP");
+}
+
+TEST_F(MemoryRoutesTransparencyTest, EditRequiresContentOrNonEmptyMetadata) {
+  const std::string id = CreateMemory("original");
+  ASSERT_FALSE(id.empty());
+  httplib::Client cli("127.0.0.1", port_);
+  const json invalid_bodies[] = {
+      {{"ns", "default"}},
+      {{"metadata", {{"case", "1"}}}},
+      {{"ns", "default"}, {"content", nullptr}, {"metadata", json::object()}},
+      {{"ns", "default"}, {"content", ""}, {"metadata", {{"case", "1"}}}},
+  };
+  for (const auto& body : invalid_bodies) {
+    auto res = cli.Patch("/api/v1/memory/" + id, AuthHeaders(), body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+  }
 }
 
 // GET /api/v1/memory?explain=true → list with the MEM03 provenance fields surfaced

@@ -785,6 +785,7 @@ components:
         metadata:
           type: object
           additionalProperties: true
+          description: "Caller-defined metadata stored with the memory and returned by the list endpoint. System-owned keys such as user_id, status, and created_at are rejected with HTTP 400. Nesting is limited to 64 levels."
 
     Memory:
       type: object
@@ -816,6 +817,10 @@ components:
           type: number
           format: float
           nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+          description: "Caller-supplied metadata. The list endpoint returns an empty object when none was supplied."
 
     # ============ Import domain (F16a Database Import) ============
     # Shapes mirror the live CE implementation:

@@ -8,7 +8,14 @@ import httpx
 import respx
 
 from cortrix import Cortrix
-from cortrix.types import MemoryCreateAck, MemoryDeleteAck, MemoryEditAck, MemoryList, MemorySearchResponse
+from cortrix.types import (
+    Memory,
+    MemoryCreateAck,
+    MemoryDeleteAck,
+    MemoryEditAck,
+    MemoryList,
+    MemorySearchResponse,
+)
 
 _MEM = {"memory_id": "m1", "content": "x", "memory_type": "fact", "status": "active"}
 _SEARCH = {
@@ -83,6 +90,19 @@ def test_list_params(api_base: str, client: Cortrix) -> None:
     assert len(out) == 1
     p = route.calls.last.request.url.params
     assert p["namespace"] == "ns" and p["include_invalidated"] == "true" and p["memory_type"] == "fact"
+
+
+@respx.mock
+def test_list_exposes_caller_metadata(api_base: str, client: Cortrix) -> None:
+    metadata = {"case": "1", "nested": {"labels": ["test"]}}
+    respx.get(api_base + "/memory").mock(
+        return_value=httpx.Response(
+            200, json={"memories": [{**_MEM, "metadata": metadata}], "total": 1}
+        )
+    )
+    (memory,) = client.memory.list(namespace="ns")
+    assert isinstance(memory, Memory)
+    assert memory.metadata == metadata
 
 
 @respx.mock

@@ -225,6 +225,133 @@ TEST_F(MemoryTransparencyTest, CreateAuditWithoutNamespaceLeavesItUnset) {
     EXPECT_FALSE(oplog_->LastWithAction("memory_create")->namespace_id.has_value());
 }
 
+TEST_F(MemoryTransparencyTest, CreateStoresAndListsCallerMetadata) {
+    MemoryCreateRequest req{kUser, "remember this", "fact"};
+    req.metadata = {{"case", "1"}};
+    auto created = mt_->Create(req, kUser);
+    ASSERT_TRUE(created.ok()) << created.status().message();
+    const auto* stored = store_->Get(created.value());
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(stored->metadata_json.value("case", ""), "1");
+    EXPECT_EQ(stored->metadata_json.at("extraction_method"), "explicit");
+
+    MemoryListFilter filter;
+    filter.user_id = kUser;
+    for (bool explain : {false, true}) {
+        auto listed = mt_->List(filter, kUser, explain);
+        ASSERT_TRUE(listed.ok());
+        ASSERT_EQ(listed.value().memories.size(), 1u);
+        const auto& item = listed.value().memories.front();
+        EXPECT_EQ(item.metadata, req.metadata);
+        EXPECT_EQ(item.extraction_method.has_value(), explain);
+    }
+}
+
+TEST_F(MemoryTransparencyTest, ListReturnsEmptyCallerMetadataByDefault) {
+    ASSERT_TRUE(mt_->Create({kUser, "remember this", "fact"}, kUser).ok());
+    MemoryListFilter filter;
+    filter.user_id = kUser;
+    auto listed = mt_->List(filter, kUser);
+    ASSERT_TRUE(listed.ok());
+    ASSERT_EQ(listed.value().memories.size(), 1u);
+    EXPECT_EQ(listed.value().memories.front().metadata, nlohmann::json::object());
+}
+
+TEST_F(MemoryTransparencyTest, CreateRejectsReservedMetadataKeys) {
+    for (const auto* key : {"user_id", "status", "block_id", "created_at"}) {
+        SCOPED_TRACE(key);
+        MemoryCreateRequest req{kUser, "remember this", "fact"};
+        req.metadata = {{key, "invalid override"}};
+        const auto created = mt_->Create(req, kUser);
+        ASSERT_FALSE(created.ok());
+        EXPECT_EQ(created.status().code(), StatusCode::kInvalidArgument);
+        EXPECT_NE(created.status().message().find(key), std::string::npos);
+    }
+    EXPECT_TRUE(store_->blocks_.empty());
+}
+
+TEST_F(MemoryTransparencyTest, CreateRejectsNonObjectMetadata) {
+    MemoryCreateRequest req{kUser, "remember this", "fact"};
+    req.metadata = nlohmann::json::array();
+    const auto created = mt_->Create(req, kUser);
+    ASSERT_FALSE(created.ok());
+    EXPECT_EQ(created.status().code(), StatusCode::kInvalidArgument);
+    EXPECT_EQ(created.status().message(), "metadata must be a JSON object");
+    EXPECT_TRUE(store_->blocks_.empty());
+}
+
+TEST_F(MemoryTransparencyTest, ContentOnlyEditPreservesCallerMetadata) {
+    auto old = MakeMemory("old", kUser, "original", "fact", "active");
+    const nlohmann::json metadata = {{"case", "1"}, {"group", "test"}};
+    old.metadata_json.update(metadata);
+    store_->Put(old);
+
+    MemoryEditRequest req;
+    req.memory_id = old.block_id;
+    req.new_content = "updated";
+    const auto edited = mt_->Edit(req, kUser);
+    ASSERT_TRUE(edited.ok()) << edited.status().message();
+
+    MemoryListFilter filter;
+    filter.user_id = kUser;
+    const auto listed = mt_->List(filter, kUser);
+    ASSERT_TRUE(listed.ok());
+    ASSERT_EQ(listed.value().memories.size(), 1u);
+    const auto& item = listed.value().memories.front();
+    EXPECT_EQ(item.memory_id, edited.value().new_memory_id);
+    EXPECT_EQ(item.content, "updated");
+    EXPECT_EQ(item.metadata, metadata);
+}
+
+TEST_F(MemoryTransparencyTest, MetadataOnlyEditShallowMergesAndKeepsContent) {
+    auto old = MakeMemory("old", kUser, "original", "fact", "active");
+    const nlohmann::json previous_case = {{"old", 1}, {"other", 2}};
+    old.metadata_json.update({{"case", previous_case}, {"group", "test"},
+                              {"source_session_id", "source"}});
+    store_->Put(old);
+
+    MemoryEditRequest req;
+    req.memory_id = old.block_id;
+    req.metadata = {{"case", {{"new", 3}}}, {"added", true}};
+    const auto edited = mt_->Edit(req, kUser);
+    ASSERT_TRUE(edited.ok()) << edited.status().message();
+
+    MemoryListFilter filter;
+    filter.user_id = kUser;
+    const auto listed = mt_->List(filter, kUser, /*explain=*/true);
+    ASSERT_TRUE(listed.ok());
+    ASSERT_EQ(listed.value().memories.size(), 1u);
+    const auto& item = listed.value().memories.front();
+    const nlohmann::json expected = {{"case", {{"new", 3}}}, {"group", "test"}, {"added", true}};
+    EXPECT_EQ(item.memory_id, edited.value().new_memory_id);
+    EXPECT_EQ(item.content, "original");
+    EXPECT_EQ(item.metadata, expected);
+    EXPECT_EQ(item.source_session_id, "source");
+    const auto* invalidated = store_->Get(old.block_id);
+    ASSERT_NE(invalidated, nullptr);
+    EXPECT_EQ(invalidated->metadata_json.at("status"), "invalidated");
+    EXPECT_EQ(invalidated->metadata_json.at("case"), previous_case);
+    EXPECT_EQ(invalidated->metadata_json.at("group"), "test");
+    EXPECT_FALSE(invalidated->metadata_json.contains("added"));
+}
+
+TEST_F(MemoryTransparencyTest, EditRejectsReservedMetadataWithoutChangingOldBlock) {
+    const auto old = MakeMemory("old", kUser, "original", "fact", "active");
+    store_->Put(old);
+    MemoryEditRequest req;
+    req.memory_id = old.block_id;
+    req.metadata = {{"status", "invalidated"}};
+
+    const auto edited = mt_->Edit(req, kUser);
+    ASSERT_FALSE(edited.ok());
+    EXPECT_EQ(edited.status().code(), StatusCode::kInvalidArgument);
+    EXPECT_NE(edited.status().message().find("status"), std::string::npos);
+    ASSERT_EQ(store_->blocks_.size(), 1u);
+    const auto* stored = store_->Get(old.block_id);
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(stored->metadata_json, old.metadata_json);
+}
+
 // ---------- List ----------
 
 TEST_F(MemoryTransparencyTest, ListUserIdMustMatchSession) {
