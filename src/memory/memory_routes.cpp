@@ -38,6 +38,23 @@ namespace cortrix {
 
 using json = nlohmann::json;
 
+static bool ReadMemoryMetadata(const json& body, json& metadata,
+                               httplib::Response& res, const std::string& request_id) {
+    const auto it = body.find("metadata");
+    if (it == body.end() || it->is_null()) return true;
+    const int depth = JsonMaxDepth(*it);
+    if (depth > kMaxMetadataDepth) {
+        WriteAgentFriendlyError(res, 422, MakeMetadataTooDeepError(depth), request_id);
+        return false;
+    }
+    if (!it->is_object()) {
+        WriteJsonError(res, Status::InvalidArgument("metadata must be a JSON object"), request_id);
+        return false;
+    }
+    metadata = *it;
+    return true;
+}
+
 // MEM05: resolve user_id from a non-empty query param, otherwise the caller's
 // principal, falling back to "default" only when the principal is empty.
 // Record default use only when the query param is omitted or empty and the
@@ -423,6 +440,7 @@ static void RegisterMemoryTransparencyRoutes(httplib::Server& svr, ApiKeyAuth& a
                 m["content"] = it.content;
                 m["memory_type"] = it.memory_type;
                 m["status"] = it.status;
+                m["metadata"] = it.metadata;
                 if (it.extracted_at) m["extracted_at"] = *it.extracted_at;
                 if (it.revoked_at) m["revoked_at"] = *it.revoked_at;
                 resp["memories"].push_back(m);
@@ -462,6 +480,8 @@ static void RegisterMemoryTransparencyRoutes(httplib::Server& svr, ApiKeyAuth& a
         if (!EnforceOwnUserId(rc, user_id, memory::Mem05Metrics::Action::kEdit)) {
             WriteJsonError(res, Status::NotFound("Cannot create memory for the requested user"), rc.request_id); return;
         }
+        memory::transparency::MemoryCreateRequest creq;
+        if (!ReadMemoryMetadata(body, creq.metadata, res, rc.request_id)) return;
         resource::NamespaceFacade facade(pool, ns);
         if (Status acq = facade.Acquire(); !acq.ok()) {
             WriteJsonError(res, Status::NotFound("Namespace '" + ns + "' not found"), rc.request_id); return;
@@ -469,7 +489,6 @@ static void RegisterMemoryTransparencyRoutes(httplib::Server& svr, ApiKeyAuth& a
         auto block_store = std::make_shared<memory::MemoryBlockAdapter>(
             facade.store(), &embedder, &facade.vec_index(), ns);
         memory::transparency::MemoryTransparency transparency(block_store, block_store, op_logger, ns);
-        memory::transparency::MemoryCreateRequest creq;
         creq.user_id = user_id;
         creq.content = content;
         creq.memory_type = body.value("memory_type", "fact");
@@ -489,9 +508,29 @@ static void RegisterMemoryTransparencyRoutes(httplib::Server& svr, ApiKeyAuth& a
             WriteJsonError(res, Status::InvalidArgument("invalid JSON body"), rc.request_id); return;
         }
         std::string ns = body.value("ns", body.value("namespace", ""));
-        std::string content = body.value("content", "");
-        if (ns.empty() || content.empty()) {
-            WriteJsonError(res, Status::InvalidArgument("ns + content are required"), rc.request_id); return;
+        constexpr const char* kRequiredFields =
+            "ns and at least one of content or metadata are required";
+        if (ns.empty()) {
+            WriteJsonError(res, Status::InvalidArgument(kRequiredFields), rc.request_id);
+            return;
+        }
+        memory::transparency::MemoryEditRequest ereq;
+        const auto content = body.find("content");
+        if (content != body.end() && !content->is_null()) {
+            if (!content->is_string()) {
+                WriteJsonError(res, Status::InvalidArgument("content must be a string"), rc.request_id);
+                return;
+            }
+            ereq.new_content = content->get<std::string>();
+        }
+        if (ereq.new_content && ereq.new_content->empty()) {
+            WriteJsonError(res, Status::InvalidArgument("content must not be empty"), rc.request_id);
+            return;
+        }
+        if (!ReadMemoryMetadata(body, ereq.metadata, res, rc.request_id)) return;
+        if (!ereq.new_content && ereq.metadata.empty()) {
+            WriteJsonError(res, Status::InvalidArgument(kRequiredFields), rc.request_id);
+            return;
         }
         // MEM05 L1: a non-admin may only edit memories under its own user_id; a
         // spoofed body user_id would let A invalidate+rewrite B's memory → 404-mask.
@@ -506,9 +545,7 @@ static void RegisterMemoryTransparencyRoutes(httplib::Server& svr, ApiKeyAuth& a
         auto block_store = std::make_shared<memory::MemoryBlockAdapter>(
             facade.store(), &embedder, &facade.vec_index(), ns);
         memory::transparency::MemoryTransparency transparency(block_store, block_store, op_logger, ns);
-        memory::transparency::MemoryEditRequest ereq;
         ereq.memory_id = mem_id;
-        ereq.new_content = content;
         auto r = transparency.Edit(ereq, user_id);
         if (!r.ok()) { WriteJsonError(res, r.status(), rc.request_id); return; }
         json resp;

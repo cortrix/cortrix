@@ -1,6 +1,7 @@
 #include "cortrix/memory/memory_transparency.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,43 @@ namespace cortrix::memory::transparency {
 namespace {
 
 using observability::OperationLogEntry;
+
+// These keys carry ownership, lifecycle, ranking, and expiry state in the same JSON object.
+constexpr std::array kSystemMetadataKeys = {
+    "block_id", "user_id", "memory_type", "status", "extraction_method",
+    "extracted_at", "created_at", "last_modified_at", "source_session_id",
+    "source_interaction_id", "confidence", "llm_model", "mention_count",
+    "first_mentioned_at", "immune", "invalidated_by_block_id", "invalidated_at",
+    "invalidation_reason", "invalidation_confidence", "invalidation_triggered_by",
+    "auto_revoke_eligible", "revoked_at", "revoked_by", "revoke_reason",
+    "deleted_by_user_id", "deleted_at", "session_id", "interaction_id", "query_type",
+    "turn", "result_source", "ttl_seconds", "queried_at",
+};
+
+Status ValidateCallerMetadata(const nlohmann::json& metadata) {
+    if (!metadata.is_object()) {
+        return Status::InvalidArgument("metadata must be a JSON object");
+    }
+    for (const auto* key : kSystemMetadataKeys) {
+        if (metadata.contains(key)) {
+            return Status::InvalidArgument(std::string("metadata key '") + key + "' is reserved");
+        }
+    }
+    return Status::Ok();
+}
+
+nlohmann::json ExtractCallerMetadata(const nlohmann::json& metadata) {
+    auto caller_metadata = nlohmann::json::object();
+    if (metadata.is_object()) {
+        for (const auto& [key, value] : metadata.items()) {
+            if (std::find(kSystemMetadataKeys.begin(), kSystemMetadataKeys.end(), key) ==
+                kSystemMetadataKeys.end()) {
+                caller_metadata[key] = value;
+            }
+        }
+    }
+    return caller_metadata;
+}
 
 /// Current wall clock as Unix epoch milliseconds — MEM03 §6.1 stamps revoked_at /
 /// deleted_at / last_modified_at as INTEGER epoch ms.
@@ -162,6 +200,7 @@ MemoryListItem MemoryTransparency::ProjectListItem(const MemoryBlockRecord& rec,
     item.content = rec.content;
     item.memory_type = ReadString(m, "memory_type");
     item.status = ReadString(m, "status");
+    item.metadata = ExtractCallerMetadata(m);
     // user_id: prefer the struct field, fall back to the metadata key.
     item.user_id = !rec.user_id.empty() ? rec.user_id : ReadString(m, "user_id");
     // MEM02 stamps the extraction time under "created_at"; honor MEM03's own
@@ -291,6 +330,11 @@ Result<std::string> MemoryTransparency::Create(const MemoryCreateRequest& req,
         return Status::InvalidArgument(
             "CX_ERR_MEM03_CONTENT_TOO_LONG: content exceeds 2000 chars");
     }
+    if (Status s = ValidateCallerMetadata(req.metadata); !s.ok()) {
+        metrics.RecordOp(Mem03Metrics::Op::kCreate, Mem03Metrics::OpStatus::kError);
+        metrics.RecordInvalidInput(MetricLabel(Mem03ErrorCode::kInvalidateFailed));
+        return s;
+    }
 
     const int64_t now_ms = NowEpochMs();
     MemoryBlockRecord rec;
@@ -299,14 +343,15 @@ Result<std::string> MemoryTransparency::Create(const MemoryCreateRequest& req,
     rec.user_id = req.user_id;
     rec.content = req.content;
     // issue-3 A: POST path writes directly, NO LLM — extraction_method="explicit".
-    rec.metadata_json = {
+    rec.metadata_json = req.metadata;
+    rec.metadata_json.update({
         {"memory_type", req.memory_type},
         {"status", ToString(MemoryStatus::kActive)},
         {"extraction_method", "explicit"},
         {"user_id", req.user_id},
         {"extracted_at", now_ms},
         {"last_modified_at", now_ms},
-    };
+    });
 
     Result<std::string> ins = block_store_->InsertMemoryBlock(rec);
     if (!ins.ok()) {
@@ -359,6 +404,11 @@ Result<MemoryEditResult> MemoryTransparency::Edit(const MemoryEditRequest& req,
         return Status::InvalidArgument(
             "CX_ERR_MEM03_CONTENT_TOO_LONG: content exceeds 2000 chars");
     }
+    if (Status s = ValidateCallerMetadata(req.metadata); !s.ok()) {
+        metrics.RecordOp(Mem03Metrics::Op::kEdit, Mem03Metrics::OpStatus::kError);
+        metrics.RecordInvalidInput(MetricLabel(Mem03ErrorCode::kInvalidateFailed));
+        return s;
+    }
 
     // 2. Optimistic lock: expected_modified_at must match last_modified_at (issue-8 #5).
     if (req.expected_modified_at.has_value()) {
@@ -383,14 +433,16 @@ Result<MemoryEditResult> MemoryTransparency::Edit(const MemoryEditRequest& req,
     new_block.ns_id = old_block.ns_id;
     new_block.user_id = old_block.user_id;
     new_block.content = new_content;
-    new_block.metadata_json = {
+    new_block.metadata_json = ExtractCallerMetadata(old_block.metadata_json);
+    new_block.metadata_json.update(req.metadata);
+    new_block.metadata_json.update({
         {"memory_type", new_type},
         {"status", ToString(MemoryStatus::kActive)},
         {"extraction_method", "user_edit"},  // issue-2 B new value (free string, no enum change)
         {"user_id", old_block.user_id},
         {"extracted_at", now_ms},
         {"last_modified_at", now_ms},
-    };
+    });
     // Carry source provenance forward when present (so explain still links the lineage).
     if (auto ss = ReadOptString(old_block.metadata_json, "source_session_id"))
         new_block.metadata_json["source_session_id"] = *ss;
