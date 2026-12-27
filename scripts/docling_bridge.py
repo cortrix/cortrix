@@ -238,6 +238,31 @@ def ext_is_md(filepath):
     return os.path.splitext(filepath)[1].lower() in (".md", ".markdown")
 
 
+def _xlsx_rows(grid):
+    """Keep column labels with the values even when rows are chunked apart."""
+    first = grid[0]
+    has_header = any(cell.column_header for cell in first)
+    headers = [cell.text.strip() for cell in first] if has_header else []
+    emitted = False
+    for index, row in enumerate(grid):
+        if index == 0 and has_header:
+            continue
+        fields = []
+        for col, cell in enumerate(row):
+            value = cell.text.strip()
+            if value:
+                label = headers[col] if col < len(headers) else ""
+                label = label or f"Column {col + 1}"
+                fields.append(f"{label}: {value}")
+        if fields:
+            emitted = True
+            yield " | ".join(fields)
+    if headers and not emitted:
+        labels = " | ".join(label for label in headers if label)
+        if labels:
+            yield labels
+
+
 def parse_document(filepath, timeout, max_pages, lang_hint):
     """Drive Docling and assemble the §3.1 page-level envelope.
 
@@ -297,15 +322,24 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         for pv in prov or []:
             last_prov_page = max(last_prov_page, getattr(pv, "page_no", 0) or 0)
         text = getattr(item, "text", "") or ""
-        if not text:
+        ctype = _classify_type(item)
+        grid = None
+        if ext == "xlsx" and ctype == "TABLE":
+            page = (getattr(prov[0], "page_no", 1) if prov else 1) or 1
+            if max_pages and 0 < max_pages < page:
+                continue
+            grid = getattr(getattr(item, "data", None), "grid", None)
+        if grid:
+            segments = ((page, row) for row in _xlsx_rows(grid))
+            kept_whole = False
+        elif text:
+            segments, kept_whole = _page_segments(item, text)
+        else:
             continue
         conf = 0.9
         if prov and hasattr(prov[0], "confidence") and prov[0].confidence is not None:
             conf = float(prov[0].confidence)
         section = _parent_section(item)
-        ctype = _classify_type(item)
-        # A paragraph that runs over a page break becomes one part per page.
-        segments, kept_whole = _page_segments(item, text)
         if kept_whole and max_pages and max_pages > 0:
             last_page = max((getattr(pv, "page_no", 0) or 0) for pv in prov)
             if segments[0][0] <= max_pages < last_page:
