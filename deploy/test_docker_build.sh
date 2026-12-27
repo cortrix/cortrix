@@ -147,6 +147,12 @@ for contract in 'org.opencontainers.image.revision' 'model-manifest.tsv' \
     fi
 done
 
+if contains "$DOCKERFILE" 'cmake --fresh' && not_contains "$DOCKERFILE" 'rm -rf build'; then
+    pass "Dockerfile configure retry keeps downloaded dependencies"
+else
+    fail "Dockerfile configure retry must keep downloaded dependencies"
+fi
+
 echo "Test 6: CUDA Dockerfile ships the same QuickStart deploy files"
 CUDA_DOCKERFILE="$DEPLOY_DIR/Dockerfile.cuda"
 for contract in 'COPY deploy/model-manifest.tsv /app/config/model-manifest.tsv' \

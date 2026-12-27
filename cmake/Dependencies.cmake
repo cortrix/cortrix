@@ -65,7 +65,12 @@ FetchContent_Declare(
 set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
 
-FetchContent_MakeAvailable(httplib yaml-cpp json spdlog googletest benchmark rapidcheck)
+FetchContent_MakeAvailable(httplib yaml-cpp json spdlog)
+
+# Only targets under tests/ link these dependencies.
+if(BUILD_TESTS)
+    FetchContent_MakeAvailable(googletest benchmark rapidcheck)
+endif()
 
 # --- CoreML support (Apple platforms only) ---
 if(APPLE)
