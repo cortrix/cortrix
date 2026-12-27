@@ -191,7 +191,7 @@ TEST_F(VectorSearcherRealTest, SearchWidening_ReusesEmbeddingAndStopsAtCap) {
         });
     VectorSearcher searcher(mock_index_, *embedder_);
     auto result = searcher.SearchWidening(query, 1, 5000000,
-                                         [](uint64_t) { return false; }, 1, 10);
+                                         [](const Hits&) { return 0; }, 1, 10);
     EXPECT_EQ(ks, std::vector<int>({3, 6, 10}));
     EXPECT_EQ(result.status, RouteStatus::kSuccess);
     ASSERT_EQ(result.items.size(), 10u);
@@ -205,8 +205,14 @@ TEST_F(VectorSearcherRealTest, SearchWidening_StopsAtWantedCount) {
     EXPECT_CALL(mock_index_, Search(_, 3, _, _)).WillOnce(Return(Hits{{1, 0}, {2, 0}, {3, 0}}));
     EXPECT_CALL(mock_index_, Search(_, 6, _, _)).WillOnce(Return(Hits{{1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}}));
     VectorSearcher searcher(mock_index_, *embedder_);
-    auto result = searcher.SearchWidening("test", 1, 5000000,
-                                         [](uint64_t id) { return id >= 3; }, 2, 24);
+    std::vector<std::size_t> pass_sizes;
+    auto result = searcher.SearchWidening("test", 1, 5000000, [&](const Hits& hits) {
+        pass_sizes.push_back(hits.size());
+        return static_cast<int>(std::count_if(hits.begin(), hits.end(), [](const auto& hit) {
+            return hit.first >= 3;
+        }));
+    }, 2, 24);
+    EXPECT_EQ(pass_sizes, std::vector<std::size_t>({3, 6}));
     EXPECT_EQ(result.status, RouteStatus::kSuccess);
     EXPECT_EQ(result.items.size(), 6u);
 }
@@ -214,7 +220,7 @@ TEST_F(VectorSearcherRealTest, SearchWidening_StopsAtExhaustion) {
     EXPECT_CALL(mock_index_, Search(_, 3, _, _)).WillOnce(Return(Hits{{1, 0.1f}}));
     VectorSearcher searcher(mock_index_, *embedder_);
     auto result = searcher.SearchWidening("test", 1, 5000000,
-                                         [](uint64_t) { return false; }, 1, 24);
+                                         [](const Hits&) { return 0; }, 1, 24);
     EXPECT_EQ(result.status, RouteStatus::kSuccess);
     EXPECT_EQ(result.items.size(), 1u);
 }
@@ -222,16 +228,16 @@ TEST_F(VectorSearcherRealTest, SearchWidening_TimeoutBeforeFirstPass) {
     EXPECT_CALL(mock_index_, Search(_, _, _, _)).Times(0);
     VectorSearcher searcher(mock_index_, *embedder_);
     auto result = searcher.SearchWidening("test", 1, -1,
-                                         [](uint64_t) { return true; }, 1, 24);
+                                         [](const Hits&) { return 1; }, 1, 24);
     EXPECT_EQ(result.status, RouteStatus::kTimeout);
     EXPECT_TRUE(result.items.empty());
 }
 TEST_F(VectorSearcherRealTest, SearchWidening_TimeoutKeepsCompletedPass) {
     EXPECT_CALL(mock_index_, Search(_, 3, _, _)).WillOnce(Return(Hits(3, {1, 0.1f})));
     VectorSearcher searcher(mock_index_, *embedder_);
-    auto result = searcher.SearchWidening("test", 1, 50000, [](uint64_t) {
+    auto result = searcher.SearchWidening("test", 1, 50000, [](const Hits&) {
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        return false;
+        return 0;
     }, 1, 24);
     EXPECT_EQ(result.status, RouteStatus::kSuccess);
     EXPECT_EQ(result.items.size(), 3u);
@@ -242,7 +248,7 @@ TEST_F(VectorSearcherRealTest, SearchWidening_EmbeddingFailure) {
     EXPECT_CALL(mock_index_, Search(_, _, _, _)).Times(0);
     VectorSearcher searcher(mock_index_, bad_embedder);
     auto result = searcher.SearchWidening("test", 1, 5000000,
-                                         [](uint64_t) { return true; }, 1, 24);
+                                         [](const Hits&) { return 1; }, 1, 24);
     EXPECT_EQ(result.status, RouteStatus::kError);
     EXPECT_NE(result.error_message.find("embedding failed"), std::string::npos);
 }
