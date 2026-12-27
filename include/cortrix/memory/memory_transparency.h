@@ -87,6 +87,7 @@ struct MemoryListItem {
     std::optional<std::string> extraction_method;   ///< llm / explicit / user_edit / system
     std::optional<std::string> source_session_id;
     std::optional<std::string> source_interaction_id;
+    nlohmann::json metadata = nlohmann::json::object();  ///< A-class caller metadata
 };
 
 /// GET /memory response (MEM03 §4.3.1). `meta` carries the GEN-Agent A-class
@@ -107,6 +108,7 @@ struct MemoryEditRequest {
     std::optional<std::string> new_content;
     std::optional<std::string> new_memory_type;
     std::optional<int64_t> expected_modified_at;  ///< optimistic lock (vs last_modified_at)
+    nlohmann::json metadata = nlohmann::json::object();
 };
 
 /// POST /memory request (MEM03 §4.1 / §4.3.2). Issue-3 A: no LLM validation.
@@ -114,6 +116,7 @@ struct MemoryCreateRequest {
     std::string user_id;
     std::string content;
     std::string memory_type;                   ///< fact / preference / event
+    nlohmann::json metadata = nlohmann::json::object();
 };
 
 /// Result of Edit (MEM03 §4.3.3 200 body): the new block id + the old (now

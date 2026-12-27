@@ -246,6 +246,7 @@ class Memory:
     source_interaction_id: Optional[str] = None
     created_at: Optional[str] = None
     score: Optional[float] = None
+    metadata: Optional[Dict[str, Any]] = None
 
 
 @dataclass
