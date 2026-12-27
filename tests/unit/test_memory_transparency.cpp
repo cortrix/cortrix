@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <ctime>
 #include <map>
 #include <optional>
 #include <memory>
@@ -145,6 +146,27 @@ MemoryBlockRecord MakeMemory(const std::string& id, const std::string& user,
         {"last_modified_at", last_modified},
     };
     return rec;
+}
+
+void ExpectCreatedAtMatchesExtractedAt(const nlohmann::json& metadata) {
+    ASSERT_TRUE(metadata.contains("created_at"));
+    ASSERT_TRUE(metadata.at("created_at").is_string());
+    const auto created_at = metadata.at("created_at").get<std::string>();
+    ASSERT_EQ(created_at.size(), 20u);
+    EXPECT_EQ(created_at.back(), 'Z');
+
+    ASSERT_TRUE(metadata.contains("extracted_at"));
+    ASSERT_TRUE(metadata.at("extracted_at").is_number_integer());
+    const auto seconds = static_cast<std::time_t>(metadata.at("extracted_at").get<int64_t>() / 1000);
+    std::tm utc{};
+#if defined(_WIN32)
+    ASSERT_EQ(gmtime_s(&utc, &seconds), 0);
+#else
+    ASSERT_NE(gmtime_r(&seconds, &utc), nullptr);
+#endif
+    char expected[21];
+    ASSERT_EQ(std::strftime(expected, sizeof(expected), "%Y-%m-%dT%H:%M:%SZ", &utc), 20u);
+    EXPECT_EQ(created_at, expected);
 }
 
 class MemoryTransparencyTest : public ::testing::Test {
@@ -502,6 +524,14 @@ TEST_F(MemoryTransparencyTest, CreateHappyPathNoLlm) {
     EXPECT_EQ(oplog_->CountAction("memory_create"), 1);
 }
 
+TEST_F(MemoryTransparencyTest, CreateStampsCreatedAt) {
+    auto created = mt_->Create({kUser, "The user moved to a new office", "event"}, kUser);
+    ASSERT_TRUE(created.ok());
+    const auto* block = store_->Get(created.value());
+    ASSERT_NE(block, nullptr);
+    ExpectCreatedAtMatchesExtractedAt(block->metadata_json);
+}
+
 TEST_F(MemoryTransparencyTest, CreateUserMismatchRejected) {
     MemoryCreateRequest req;
     req.user_id = "other_user";
@@ -584,6 +614,22 @@ TEST_F(MemoryTransparencyTest, EditNewBlockInvalidatesOld) {
     ASSERT_NE(inv, nullptr);
     ASSERT_TRUE(inv->summary.has_value());
     EXPECT_NE(inv->summary->find("triggered_by=user_edit"), std::string::npos);
+}
+
+TEST_F(MemoryTransparencyTest, EditStampsCreatedAtOnNewBlock) {
+    store_->Put(MakeMemory("m_old", kUser, "The user moved offices", "event", "active"));
+    MemoryEditRequest req;
+    req.memory_id = "m_old";
+    req.new_content = "The user moved to the downtown office";
+
+    auto edited = mt_->Edit(req, kUser);
+    ASSERT_TRUE(edited.ok());
+    const auto* old_block = store_->Get(req.memory_id);
+    ASSERT_NE(old_block, nullptr);
+    EXPECT_FALSE(old_block->metadata_json.contains("created_at"));
+    const auto* new_block = store_->Get(edited.value().new_memory_id);
+    ASSERT_NE(new_block, nullptr);
+    ExpectCreatedAtMatchesExtractedAt(new_block->metadata_json);
 }
 
 TEST_F(MemoryTransparencyTest, EditOptimisticLockConflict) {

@@ -2,6 +2,7 @@
 #include "cortrix/memory/memory_searcher.h"
 #include "cortrix/memory/memory_store.h"
 #include "cortrix/memory/memory_config.h"
+#include "cortrix/memory_scorer.h"
 #include "cortrix/query/query_pipeline.h"
 #include "cortrix/query/vector_searcher.h"
 #include "cortrix/query/bm25_searcher.h"
@@ -11,10 +12,14 @@
 #include "cortrix/query/degradation_manager.h"
 #include "cortrix/query/sql_executor.h"
 #include "cortrix/spc/onnx_embedder.h"
+#include "cortrix/common/block_types.h"
 #include "cortrix/common/data_types.h"
 #include "cortrix/config/config.h"
 #include "ns_pool_test_helper.h"  // cortrix::test::FakeIndex (IIndex fake)
 #include <nlohmann/json.hpp>
+#include <chrono>
+#include <cmath>
+#include <ctime>
 #include <unordered_map>
 
 namespace cortrix {
@@ -1083,6 +1088,29 @@ TEST_F(MemorySearcherPrivateTest, ToMemoryResult_WithAllMetadata) {
     EXPECT_FALSE(result.metadata_json.empty());
 }
 
+TEST_F(MemorySearcherPrivateTest, ToMemoryResult_CreatedAtFallsBackToExtractedAt) {
+    MemoryConfig config;
+    MemorySearcher searcher(*pipeline_, *mem_store_, config);
+    ResultItem item;
+    item.metadata = {{"extracted_at", 1716206400000LL}};
+    EXPECT_EQ(CallToMemoryResult(searcher, item).created_at, "2024-05-20T12:00:00Z");
+
+    item.metadata["created_at"] = "2024-05-21T12:00:00Z";
+    EXPECT_EQ(CallToMemoryResult(searcher, item).created_at, "2024-05-21T12:00:00Z");
+
+    item.metadata["created_at"] = "";
+    EXPECT_EQ(CallToMemoryResult(searcher, item).created_at, "2024-05-20T12:00:00Z");
+    item.metadata["created_at"] = nullptr;
+    EXPECT_EQ(CallToMemoryResult(searcher, item).created_at, "2024-05-20T12:00:00Z");
+
+    item.metadata = json::object();
+    EXPECT_TRUE(CallToMemoryResult(searcher, item).created_at.empty());
+    for (const auto& unusable : {json("1716206400000"), json(1716206400000.0), json(0), json(-1)}) {
+        item.metadata["extracted_at"] = unusable;
+        EXPECT_TRUE(CallToMemoryResult(searcher, item).created_at.empty()) << unusable;
+    }
+}
+
 TEST_F(MemorySearcherPrivateTest, ToMemoryResult_WithoutSeparator) {
     MemoryConfig config;
     MemorySearcher searcher(*pipeline_, *mem_store_, config);
@@ -1206,6 +1234,71 @@ TEST_F(MemorySearcherPrivateTest, Search_NullMetadataItems_ExcludedByUserIdFilte
     // Null-metadata item has no user_id -> excluded by MatchScope (MEM05).
     EXPECT_EQ(resp.total_results, 0);
     EXPECT_GE(resp.latency_ms, 0);
+}
+
+TEST_F(MemorySearcherPrivateTest, Search_EventMemoriesDecayByAge) {
+    const auto earlier = std::chrono::system_clock::now() - std::chrono::hours(30 * 24 + 1);
+    const auto extracted_at = std::chrono::duration_cast<std::chrono::milliseconds>(
+        earlier.time_since_epoch()).count();
+    const auto seconds = static_cast<std::time_t>(extracted_at / 1000);
+    std::tm utc{};
+#if defined(_WIN32)
+    ASSERT_EQ(gmtime_s(&utc, &seconds), 0);
+#else
+    ASSERT_NE(gmtime_r(&seconds, &utc), nullptr);
+#endif
+    char created_at[21];
+    ASSERT_EQ(std::strftime(created_at, sizeof(created_at), "%Y-%m-%dT%H:%M:%SZ", &utc), 20u);
+
+    CortrixDoc doc;
+    doc.doc_id = "memory-doc";
+    store_.docs[doc.doc_id] = doc;
+    const json legacy_event = {{"block_id", "legacy-event"}, {"user_id", "user-1"},
+                               {"memory_type", "event"}, {"extracted_at", extracted_at}};
+    const json iso_event = {{"block_id", "iso-event"}, {"user_id", "user-1"},
+                            {"memory_type", "event"}, {"created_at", created_at}};
+    const json legacy_fact = {{"block_id", "legacy-fact"}, {"user_id", "user-1"},
+                              {"memory_type", "fact"}, {"extracted_at", extracted_at}};
+    const auto put_memory = [&](uint64_t id, int chunk_index, const json& metadata,
+                                const std::string& content) {
+        CortrixBlock block{id, doc.doc_id, chunk_index, kBlockMemory, kLevelL3, -1, "", {}, content};
+        block.metadata_json = metadata.dump();
+        store_.blocks[id] = std::move(block);
+    };
+    put_memory(201, 0, legacy_event, "The user moved offices");
+    put_memory(202, 1, iso_event, "The user visited the new office");
+    put_memory(203, 2, legacy_fact, "The user's office is downtown");
+    vec_index_.set_search_result({{201, 0.1f}, {202, 0.2f}, {203, 0.3f}});
+
+    MemoryConfig config;
+    MemoryScorer scorer(MemoryDecayConfig{});
+    MemorySearcher searcher(*pipeline_, *mem_store_, config, &scorer);
+    MemorySearchRequest req;
+    req.query = "office";
+    req.namespace_name = "default";
+    req.scope = MemoryScope::kUser;
+    req.user_id = "user-1";
+    req.top_k = 10;
+    const auto response = searcher.Search(req);
+    ASSERT_EQ(response.results.size(), 3u);
+    EXPECT_EQ(response.total_results, 3);
+
+    const double event_decay = std::exp(-0.3);
+    std::unordered_map<std::string, double> expected_decay{
+        {"legacy-event", event_decay}, {"iso-event", event_decay}, {"legacy-fact", 1.0}};
+    for (const auto& result : response.results) {
+        SCOPED_TRACE(result.block_id);
+        const auto expected = expected_decay.find(result.block_id);
+        ASSERT_NE(expected, expected_decay.end());
+        EXPECT_EQ(result.created_at, created_at);
+        if (result.block_id == "legacy-fact") {
+            EXPECT_DOUBLE_EQ(result.decay_factor, 1.0);
+        } else {
+            EXPECT_NEAR(result.decay_factor, expected->second, 1e-6);
+            EXPECT_DOUBLE_EQ(result.final_score, result.score * result.decay_factor);
+        }
+        expected_decay.erase(expected);
+    }
 }
 
 }  // namespace cortrix
