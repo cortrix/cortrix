@@ -445,22 +445,14 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
     // The document's real title: the caller's, else the one the parser found in the
     // content, stored now (before chunking, so an empty document gets it too) and never
     // over a title the caller gave. A failed read or write only costs the title.
-    std::string real_title;
     {
         CortrixDoc row;
         if (facade.store().doc_get(task.doc_id, row) == 0) {
-            real_title = RealDocTitle(row.title, row.source_path);
             const std::string content_title = RealDocTitle(d.metadata.content_title, "");
-            if (real_title.empty() && !content_title.empty()) {
+            if (RealDocTitle(row.title, row.source_path).empty() && !content_title.empty()) {
                 const int trc = facade.store().doc_set_title_if_unset(task.doc_id, content_title);
-                if (trc == 0) {
-                    real_title = content_title;
-                } else if (trc == -2) {
-                    CortrixDoc again;
-                    if (facade.store().doc_get(task.doc_id, again) == 0) {
-                        real_title = RealDocTitle(again.title, again.source_path);
-                    }
-                } else {
+                // -2: a title was stored in the meantime, and it is kept.
+                if (trc != 0 && trc != -2) {
                     CORTRIX_LOG_WARN("spc", "document title not stored for doc_id={}: rc={}",
                                      task.doc_id, trc);
                 }
