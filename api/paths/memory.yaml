@@ -357,8 +357,13 @@ paths:
             schema:
               type: object
               properties:
-                content: { type: string }
-                metadata: { type: object, additionalProperties: true }
+                content:
+                  type: string
+                  description: "New memory text; must not be empty. May be left out when metadata is sent, and the current text is then kept."
+                metadata:
+                  type: object
+                  additionalProperties: true
+                  description: "Caller-defined metadata, merged into the stored metadata at the top level: a key that is sent replaces the stored value, and the other keys are kept. System-owned keys such as user_id, status, and created_at are rejected with HTTP 400. At least one of content or a non-empty metadata object is required."
       responses:
         '200':
           description: Edited (returns the new user_edit memory)
