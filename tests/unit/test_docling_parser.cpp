@@ -100,6 +100,25 @@ TEST_F(ScriptEnv, Docling_Parse_Success) {
     EXPECT_EQ(doc.metadata.page_count, 1);
 }
 
+TEST_F(ScriptEnv, Docling_Parse_ReadsContentTitleAndKeepsDocTitle) {
+    std::string json = kSuccessJson;
+    const std::string key = "\"doc_title\": \"Q1 Report\",";
+    json.replace(json.find(key), key.size(),
+                 key + " \"content_title\": \"Quarterly Report\",");
+    DoclingParser p(CfgFor(MockEmitting(json.c_str())));
+    ParsedDoc doc = p.Parse("/tmp/report.pdf");
+    ASSERT_TRUE(doc.ok());
+    EXPECT_EQ(doc.metadata.content_title, "Quarterly Report");
+    EXPECT_EQ(doc.metadata.doc_title, "Q1 Report");
+}
+
+TEST_F(ScriptEnv, Docling_Parse_MissingContentTitleReadsAsEmpty) {
+    DoclingParser p(CfgFor(MockEmitting(kSuccessJson)));
+    ParsedDoc doc = p.Parse("/tmp/report.pdf");
+    ASSERT_TRUE(doc.ok());
+    EXPECT_EQ(doc.metadata.content_title, "");
+}
+
 TEST_F(ScriptEnv, Docling_BuildArgv_MatchesProtocol) {
     DoclingParser p(CfgFor("/path/docling_bridge.py"));
     ParserOptions opts;

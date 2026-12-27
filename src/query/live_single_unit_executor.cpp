@@ -1,5 +1,7 @@
 #include <cstdint>
 #include "cortrix/query/live_single_unit_executor.h"
+#include "cortrix/common/doc_title.h"  // RealDocTitle / PathStem
+#include "cortrix/common/utf8_utils.h"  // SanitizeUtf8
 
 #include <algorithm>
 #include <chrono>
@@ -1035,20 +1037,41 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteDocRetrieval(
             }
             if (!h.one_liner.empty()) rc.metadata["one_liner"] = h.one_liner;
 
+            // One title per hit: the document's real title, else the index value, else
+            // the file name without its extension (as the index derives it). Assigned
+            // after the caller's metadata is flattened, so a caller key named doc_title
+            // cannot survive; if the row cannot be read the index value stands.
             CortrixDoc doc;
+            std::string row_title;
+            std::string row_path;
             if (facade.store().doc_get(h.doc_id, doc) == 0) {
                 FlattenMetadataIntoMap(doc.metadata_json, rc.metadata);
                 if (!doc.source_path.empty()) rc.metadata["source_path"] = doc.source_path;
-                if (!doc.title.empty()) rc.metadata["doc_title"] = doc.title;
+                row_title = RealDocTitle(doc.title, doc.source_path);
+                row_path = doc.source_path;
             }
             if (!h.filename.empty() && rc.metadata.find("source_path") == rc.metadata.end()) {
                 rc.metadata["source_path"] = h.filename;
             }
-            if (!h.doc_title.empty()) rc.metadata["doc_title"] = h.doc_title;
+            if (row_path.empty()) row_path = h.filename;
+            std::string resolved_title = !row_title.empty() ? row_title : h.doc_title;
+            if (resolved_title.empty()) resolved_title = PathStem(row_path);
+            // A document stored before uploads rejected non-UTF-8 titles can still hold
+            // one. Invalid bytes are replaced here, or that one hit would make the whole
+            // response fail to serialize.
+            resolved_title = common::SanitizeUtf8(resolved_title);
+            if (resolved_title.empty()) {
+                rc.metadata.erase("doc_title");
+            } else {
+                rc.metadata["doc_title"] = resolved_title;
+            }
 
             // SPEC §1 v1.3: one place decides both what to show and what to call
-            // it, so the two can never disagree.
-            DocEvidence evidence = ResolveDocEvidence(h, rc.metadata);
+            // it, so the two can never disagree. A hit without a summary shows the
+            // same resolved title the metadata carries.
+            cortrix::doc_summary::DocDiscoveryHit shown = h;
+            shown.doc_title = resolved_title;
+            DocEvidence evidence = ResolveDocEvidence(shown, rc.metadata);
             rc.chunk_text = std::move(evidence.content);
             rc.evidence_kind = std::move(evidence.evidence_kind);
             // Re-assert internal provenance after flattening caller-supplied document

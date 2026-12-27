@@ -122,7 +122,23 @@ def test_list_documents_uses_sdk(kit, fake_client):
     name, args, kwargs = fake_client.calls[0]
     assert name == "documents.list"
     assert args[0] == "ns1"
-    assert kwargs == {"limit": 10, "offset": 5}
+    assert kwargs == {"limit": 10, "offset": 5, "include_summary": False}
+
+
+def test_list_documents_passes_include_summary_to_the_sdk(kit, fake_client):
+    kit.cortrix_list_documents(namespace="ns1", include_summary=True)
+    name, _args, kwargs = fake_client.calls[0]
+    assert name == "documents.list"
+    assert kwargs["include_summary"] is True
+
+
+def test_list_documents_has_summary_keys_only_when_asked(kit):
+    summary_keys = {"one_liner", "summary_text", "keywords"}
+    plain = kit.cortrix_list_documents(namespace="ns1")["documents"][0]
+    assert not summary_keys & set(plain)
+    assert "title" in plain
+    asked = kit.cortrix_list_documents(namespace="ns1", include_summary=True)["documents"][0]
+    assert summary_keys <= set(asked)
 
 
 def test_list_namespaces_uses_sdk(kit, fake_client):

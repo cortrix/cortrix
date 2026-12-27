@@ -78,6 +78,8 @@ struct ParsedPage {
 struct DocumentMetadata {
     std::string filename;          ///< Original file name
     std::string doc_title;         ///< Document title (empty=no title, falls back to filename) — F35 {{doc_title}}
+    /// Title taken from the document's own content; not used in enrichment prompts.
+    std::string content_title;
     std::string mime_type;         ///< MIME type (the old F03 note "type" refers to this field)
     int64_t file_size_bytes = 0;   ///< File size
     int page_count = -1;           ///< Total page count (-1=not applicable)

@@ -9,8 +9,9 @@ Invoked as a subprocess by cortrix::spc::DoclingParser:
 Emits the F06 §3.1 page-level JSON protocol on stdout:
 
     {"status": 0, "parser": "docling",
-     "metadata": {filename, doc_title, mime_type, file_size_bytes,
-                  page_count, doc_language, upload_timestamp, parse_time_ms},
+     "metadata": {filename, doc_title, content_title, mime_type,
+                  file_size_bytes, page_count, doc_language,
+                  upload_timestamp, parse_time_ms},
      "pages": [{"page_num", "page_text", "page_metadata": {...},
                 "paragraphs": [{text, page, section, type, confidence,
                                 language, char_offset, char_length}, ...]}, ...],
@@ -32,6 +33,7 @@ is unit-tested against a mock bridge. Real docling end-to-end is D3.5.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -74,6 +76,112 @@ def _error(status, msg, *, retryable=False, category="PERMANENT",
         "retry_after_ms": retry_after_ms,
         "structured_data": structured_data or {},
     }
+
+
+_MAX_TITLE_CHARS = 300
+# A closing run of # counts only after a space, so "# Learning C#" keeps its last one.
+_MD_H1 = re.compile(r"^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+
+
+# Docling leaves this private-use character where a heading had a line break.
+_LINE_BREAK_MARK = "\ue000"
+
+
+def _clean_title(text):
+    """Trim, collapse inner whitespace and cut at 300 code points."""
+    text = (text or "").replace(_LINE_BREAK_MARK, " ")
+    return " ".join(text.split())[:_MAX_TITLE_CHARS].strip()
+
+
+def _markdown_title(raw):
+    """Text of the first non-empty line if it is a level-1 ATX heading, else ""."""
+    raw = raw.removeprefix("\ufeff")
+    for line in raw.split("\n"):
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        m = _MD_H1.match(line)
+        return _clean_title(m.group(1)) if m else ""
+    return ""
+
+
+def _label_of(item):
+    label = getattr(item, "label", "")
+    return str(getattr(label, "value", label) or "").lower()
+
+
+def _title_blocks(doc):
+    """Title items grouped into runs: items with no other content between them share a
+    run. An item with neither text nor a picture or table role (an empty paragraph)
+    does not end a run."""
+    blocks = []
+    in_run = False
+    for element in doc.iterate_items():
+        item = element[0] if isinstance(element, tuple) else element
+        label = _label_of(item)
+        text = _clean_title(getattr(item, "text", ""))
+        if label == "title":
+            if text:
+                if in_run:
+                    blocks[-1].append(text)
+                else:
+                    blocks.append([text])
+                in_run = True
+        elif text or label in ("picture", "table"):
+            in_run = False
+    return blocks
+
+
+def _page_title(doc):
+    """The HTML <title>, which Docling keeps outside the body as a furniture item."""
+    for item in getattr(doc, "texts", None) or []:
+        layer = getattr(item, "content_layer", "")
+        layer = str(getattr(layer, "value", layer) or "").lower()
+        if layer == "furniture" and _label_of(item) == "title":
+            return _clean_title(getattr(item, "text", ""))
+    return ""
+
+
+def _title_key(text):
+    """Text as it is compared with <title>: no whitespace, no case. A line break in a
+    heading reads as a space, which text without word spaces does not have in <title>."""
+    return "".join(text.split()).casefold()
+
+
+def _match_page_title(headings, page_title):
+    """The longest heading contained in the page's <title>, or "" when none is. A
+    leading "Title:" label in the heading is not compared."""
+    page = _title_key(page_title)
+    best, best_len = "", 0
+    for heading in headings:
+        key = _title_key(heading).removeprefix("title:")
+        if len(key) > best_len and key in page:
+            best, best_len = heading, len(key)
+    return best
+
+
+def _docling_title(doc, ext):
+    """The document's title from items labelled exactly "title"; never a section header
+    or the document name. With several title items:
+
+    - Word: consecutive ones are a title and its subtitle, joined in order; later ones
+      are ignored.
+    - HTML: the longest h1 contained in the page's <title>, else the first.
+    - Anything else (slides): the first.
+
+    A failure here must not fail the parse."""
+    try:
+        blocks = _title_blocks(doc)
+        if not blocks:
+            return ""
+        if ext == ".docx":
+            return _clean_title(" ".join(blocks[0]))
+        headings = [text for block in blocks for text in block]
+        if ext in (".html", ".htm") and len(headings) > 1:
+            return _match_page_title(headings, _page_title(doc)) or headings[0]
+        return headings[0]
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _classify_type(element):
@@ -211,12 +319,15 @@ def _parse_plain_text(filepath, max_pages, lang_hint):
     except OSError:
         size = 0
 
+    content_title = _markdown_title(raw) if ext_is_md(filepath) else ""
+
     return {
         "status": OK if pages else EMPTY_DOCUMENT,
         "parser": "plaintext",
         "metadata": {
             "filename": filename,
             "doc_title": "",
+            "content_title": content_title,
             "mime_type": "text/markdown" if ext_is_md(filepath) else "text/plain",
             "file_size_bytes": size,
             "page_count": len(pages),
@@ -372,6 +483,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         "metadata": {
             "filename": filename,
             "doc_title": title,
+            "content_title": _docling_title(doc, os.path.splitext(filepath)[1].lower()),
             "mime_type": "",
             "file_size_bytes": size,
             "page_count": len(pages),

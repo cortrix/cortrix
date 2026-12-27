@@ -51,6 +51,89 @@ TEST_F(StoreSqliteTest, OpenCreatesTables) {
     EXPECT_EQ(count, 0);
 }
 
+// doc_set_title_if_unset writes only where there is no real title yet.
+TEST_F(StoreSqliteTest, SetTitleIfUnsetFillsAnEmptyTitle) {
+    CortrixDoc doc;
+    doc.source_type = "t"; doc.source_path = "dir/a.pdf";
+    ASSERT_EQ(store_->doc_create(doc), 0);
+    EXPECT_EQ(store_->doc_set_title_if_unset(doc.doc_id, "From Content"), 0);
+    CortrixDoc got;
+    ASSERT_EQ(store_->doc_get(doc.doc_id, got), 0);
+    EXPECT_EQ(got.title, "From Content");
+}
+
+TEST_F(StoreSqliteTest, SetTitleIfUnsetNeverOverwritesARealTitle) {
+    CortrixDoc doc;
+    doc.source_type = "t"; doc.source_path = "a.pdf"; doc.title = "Caller Title";
+    ASSERT_EQ(store_->doc_create(doc), 0);
+    EXPECT_EQ(store_->doc_set_title_if_unset(doc.doc_id, "From Content"), -2);
+    CortrixDoc got;
+    ASSERT_EQ(store_->doc_get(doc.doc_id, got), 0);
+    EXPECT_EQ(got.title, "Caller Title");
+}
+
+TEST_F(StoreSqliteTest, SetTitleIfUnsetReplacesATitleThatIsOnlyTheFilename) {
+    CortrixDoc whole, last, blank;
+    whole.source_type = last.source_type = blank.source_type = "t";
+    whole.source_path = "/in/a.pdf"; whole.title = "/in/a.pdf";
+    last.source_path = "/in/b.pdf";  last.title = "b.pdf";
+    blank.source_path = "c.pdf";      blank.title = "  ";
+    for (CortrixDoc* d : {&whole, &last, &blank}) {
+        ASSERT_EQ(store_->doc_create(*d), 0);
+        EXPECT_EQ(store_->doc_set_title_if_unset(d->doc_id, "New"), 0);
+        CortrixDoc got;
+        ASSERT_EQ(store_->doc_get(d->doc_id, got), 0);
+        EXPECT_EQ(got.title, "New");
+    }
+}
+
+TEST_F(StoreSqliteTest, SetTitleIfUnsetKeepsTheFirstOfTwoWrites) {
+    CortrixDoc doc;
+    doc.source_type = "t"; doc.source_path = "a.pdf";
+    ASSERT_EQ(store_->doc_create(doc), 0);
+    EXPECT_EQ(store_->doc_set_title_if_unset(doc.doc_id, "First"), 0);
+    EXPECT_EQ(store_->doc_set_title_if_unset(doc.doc_id, "Second"), -2);
+    CortrixDoc got;
+    ASSERT_EQ(store_->doc_get(doc.doc_id, got), 0);
+    EXPECT_EQ(got.title, "First");
+}
+
+TEST_F(StoreSqliteTest, SetTitleIfUnsetReportsAMissingRowAndIgnoresAnEmptyTitle) {
+    EXPECT_EQ(store_->doc_set_title_if_unset("no-such-doc", "T"), -2);
+    CortrixDoc doc;
+    doc.source_type = "t"; doc.source_path = "a.pdf";
+    ASSERT_EQ(store_->doc_create(doc), 0);
+    EXPECT_EQ(store_->doc_set_title_if_unset(doc.doc_id, ""), -2);
+}
+
+TEST_F(StoreSqliteTest, SummaryBlocksGetReturnsOnlySummaryBlocksOfTheGivenDocuments) {
+    CortrixDoc a, b;
+    a.source_type = b.source_type = "t";
+    a.source_path = "a.pdf"; b.source_path = "b.pdf";
+    ASSERT_EQ(store_->doc_create(a), 0);
+    ASSERT_EQ(store_->doc_create(b), 0);
+    auto add = [&](const std::string& doc_id, uint64_t id, int type, const std::string& text) {
+        CortrixBlock blk;
+        blk.block_id = id; blk.doc_id = doc_id; blk.block_type = type;
+        blk.data = {1}; blk.content_text = text; blk.metadata_json = R"({"status":"generated"})";
+        ASSERT_EQ(store_->block_insert(blk), 0);
+    };
+    add(a.doc_id, 11, 17, "summary a1");
+    add(a.doc_id, 12, 17, "summary a2");
+    add(a.doc_id, 13, 1, "not a summary");
+    add(b.doc_id, 21, 17, "summary b");
+
+    std::vector<DocSummaryRow> rows;
+    ASSERT_EQ(store_->doc_summary_blocks_get({a.doc_id}, &rows), 0);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].content_text, "summary a1");
+    EXPECT_EQ(rows[1].content_text, "summary a2");
+    EXPECT_EQ(rows[1].metadata_json, R"({"status":"generated"})");
+
+    ASSERT_EQ(store_->doc_summary_blocks_get({}, &rows), 0);
+    EXPECT_TRUE(rows.empty());
+}
+
 // Test 2: PragmaWalEnabled - journal_mode = wal
 TEST_F(StoreSqliteTest, PragmaWalEnabled) {
     // SQLite WAL mode creates -wal file
@@ -1892,6 +1975,12 @@ TEST_F(StoreSqliteClosedTest, DocOpsFailPrepare) {
 
     int64_t count = -99;
     EXPECT_EQ(store_->doc_count(&count), -1);
+}
+
+TEST_F(StoreSqliteClosedTest, TitleAndSummaryReadsFailPrepare) {
+    EXPECT_EQ(store_->doc_set_title_if_unset("id", "T"), -1);
+    std::vector<DocSummaryRow> rows;
+    EXPECT_EQ(store_->doc_summary_blocks_get({"id"}, &rows), -1);
 }
 
 TEST_F(StoreSqliteClosedTest, BlockOpsFailPrepare) {

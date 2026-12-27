@@ -1712,7 +1712,7 @@ TEST_F(SPCPipelineTest, Stage5_ParentInsertFailure_RollsBack) {
     task_uptr->processing_level = 2;  // chunks + parents, no embedding
 
     ASSERT_NE(ConcreteStore(), nullptr);
-    ConcreteStore()->SetFailNextOps(1);  // fail the first parent_insert
+    ConcreteStore()->SetFailNextOps(2);  // the title read, then the first parent_insert
 
     int rc = pipeline_->Process(*task_uptr, *facade_);
     EXPECT_EQ(rc, -1);

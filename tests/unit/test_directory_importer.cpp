@@ -652,7 +652,7 @@ TEST_F(DirectoryImporterVersionsTest, ChangedFileGetsANewPendingVersion) {
     EXPECT_EQ(v2->source_ref, v1.source_ref);  // the importer's resolved data dir
     EXPECT_EQ(v2->file_size, static_cast<int64_t>(second.size()));
     EXPECT_EQ(v2->mime_type, v1.mime_type);
-    EXPECT_EQ(v2->title, "v.txt");
+    EXPECT_EQ(v2->title, "");  // no caller title: the parser supplies one later
     EXPECT_EQ(v2->processing_level, 3);
     EXPECT_NE(v2->content_hash, v1.content_hash);
 

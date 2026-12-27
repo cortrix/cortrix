@@ -219,10 +219,47 @@ Status EnrichBackfillWorker::ProcessTask(const async::TaskInfo& task) {
     const bool hype_expected = HypeBlocksExpected(doc_level);
     if (doc_rc == 0) {
         dm.filename = doc.source_path;
-        dm.doc_title = doc.title;
         dm.mime_type = doc.mime_type;
         dm.file_size_bytes = doc.file_size;
         dm.doc_language = doc.language;
+    }
+
+    // The title the ingest passed to the enrichers is the one stored with its chunks
+    // (the parser's, not documents.title, which can hold a caller title or one found in
+    // the content). A key present with "" is a real value. Only when no child has the
+    // key are the parents asked; with neither, the title is empty.
+    {
+        auto title_of = [](const std::string& metadata_json, std::string* out) {
+            if (metadata_json.empty()) return false;
+            const nlohmann::json j =
+                nlohmann::json::parse(metadata_json, nullptr, /*allow_exceptions=*/false);
+            if (j.is_discarded() || !j.is_object()) return false;
+            auto it = j.find("doc_title");
+            if (it == j.end() || !it->is_string()) return false;
+            *out = it->get<std::string>();
+            return true;
+        };
+        bool found = false;
+        for (const CortrixBlock* c : children) {
+            if (title_of(c->metadata_json, &dm.doc_title)) { found = true; break; }
+        }
+        if (!found) {
+            std::unordered_set<std::string> tried;
+            for (const CortrixBlock* c : children) {
+                if (c->parent_id.empty() || !tried.insert(c->parent_id).second) continue;
+                CortrixParent p;
+                if (facade.store().parent_get(c->parent_id, p) == 0 &&
+                    title_of(p.metadata_json, &dm.doc_title)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            dm.doc_title.clear();
+            CORTRIX_LOG_WARN("spc", "enrich backfill: no stored doc_title for doc_id={}",
+                             task.doc_id);
+        }
     }
 
     std::unordered_map<std::string, std::string> parent_text_by_id;

@@ -12,7 +12,7 @@ route table in src/server, not just api/paths/*.yaml):
                         (JSON content-upload entry. The multipart POST /namespaces/{ns}/documents
                         is a *second, equally live* entry — file uploads — not stale; both routes
                         are served, double-track by design.)
-  * list_documents   -> GET  /documents?namespace&limit&offset
+  * list_documents   -> GET  /documents?namespace&limit&offset[&include_summary]
   * list_namespaces  -> GET  /namespaces
   * create_namespace -> POST /namespaces
   * memory_search    -> POST /memory/search
@@ -29,7 +29,7 @@ route table in src/server, not just api/paths/*.yaml):
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from .. import lookup
 from ..errors import tool_error
@@ -41,6 +41,19 @@ from ..transport import CORTRIX_NAMESPACE, request
 # of the size, and 16 KiB keeps a raised parent_expand_top_k within one response.
 PARENT_EXPAND_TOP_K = 1
 PARENT_MAX_BYTES = 16384
+
+
+_SUMMARY_VIEW_FIELDS = ("document_id", "filename", "title", "status")
+
+
+def _summary_view(doc: dict) -> dict:
+    """One document as the "summary" view shows it. A server that does not return the
+    summary keys yet (an older one) gives null / an empty list for them."""
+    row = {name: doc.get(name) for name in _SUMMARY_VIEW_FIELDS}
+    row["one_liner"] = doc.get("one_liner")
+    row["summary_text"] = doc.get("summary_text")
+    row["keywords"] = doc.get("keywords") or []
+    return row
 
 
 def register(mcp) -> None:
@@ -139,14 +152,35 @@ def register(mcp) -> None:
         namespace: str = "",
         limit: int = 50,
         offset: int = 0,
+        view: Literal["full", "summary"] = "full",
     ) -> dict:
         """List indexed documents in a namespace, one page at a time (GET /documents).
 
         Use it to see what a namespace holds; use cortrix_query to find content in it.
+        Every document has a `title` (null when it has none).
+
+        Args:
+            namespace: target namespace. Defaults to the configured CORTRIX_NAMESPACE.
+            limit: documents per page.
+            offset: documents to skip.
+            view: "full" (default) returns what the server returns for each document.
+                "summary" also asks for the summary made at ingest and returns each
+                document with only document_id, filename, title, status, one_liner,
+                summary_text and keywords (null / empty when the document has no
+                summary); it leaves out namespace, source_type, source_ref,
+                content_hash, metadata, created_at and warnings. Summaries make the
+                page larger, so use a smaller `limit` with "summary".
         """
         ns = namespace or CORTRIX_NAMESPACE
-        params = {"namespace": ns, "limit": limit, "offset": offset}
-        return request("GET", "/documents", params=params, timeout=10.0)
+        params: dict = {"namespace": ns, "limit": limit, "offset": offset}
+        if view == "summary":
+            params["include_summary"] = "true"
+        out = request("GET", "/documents", params=params, timeout=10.0)
+        if view == "summary":
+            data = out.get("data")
+            if isinstance(data, dict) and isinstance(data.get("documents"), list):
+                data["documents"] = [_summary_view(doc) for doc in data["documents"]]
+        return out
 
     @mcp.tool()
     def cortrix_find_documents(paths: list[str], namespace: str = "") -> dict:

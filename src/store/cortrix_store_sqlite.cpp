@@ -4,6 +4,7 @@
 #include "cortrix/store/fts5_cjk_tokenizer.h"    // cortrix_cjk tokenizer for blocks_fts
 #include "cortrix/store/f34_schema_provider.h"  // [A unified-blocks] standalone child cols + parents
 #include "cortrix/store/doc_status_lookup.h"    // HiddenDocPredicate (BM25's visibility)
+#include "cortrix/common/doc_title.h"  // RealDocTitle
 #include "cortrix/logging/logging.h"
 #include <sqlite3.h>
 #include <algorithm>
@@ -766,6 +767,96 @@ int CortrixStoreSqlite::doc_get(const std::string& doc_id, CortrixDoc& doc) {
 
     sqlite3_finalize(stmt);
     return -2;  // not found
+}
+
+int CortrixStoreSqlite::doc_set_title_if_unset(const std::string& doc_id,
+                                               const std::string& title) {
+    if (TryConsumeOpFault()) return -1;  // testing seam
+    if (title.empty()) return -2;
+    std::lock_guard<std::mutex> lock(mu_);
+
+    sqlite3_stmt* sel = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT COALESCE(title, ''), COALESCE(source_path, '') FROM documents "
+            "WHERE doc_id = ?", -1, &sel, nullptr) != SQLITE_OK) {
+        CORTRIX_LOG_ERROR("store", "doc_set_title_if_unset prepare: {}", sqlite3_errmsg(db_));
+        return -1;
+    }
+    sqlite3_bind_text(sel, 1, doc_id.c_str(), -1, SQLITE_TRANSIENT);
+    const int src = sqlite3_step(sel);
+    if (src != SQLITE_ROW) {
+        sqlite3_finalize(sel);
+        return src == SQLITE_DONE ? -2 : -1;
+    }
+    const std::string stored = ColText(sel, 0);
+    const std::string source_path = ColText(sel, 1);
+    sqlite3_finalize(sel);
+    if (!RealDocTitle(stored, source_path).empty()) return -2;
+
+    // Compare-and-set on the value just read: a write from another connection in
+    // between leaves the row alone.
+    sqlite3_stmt* upd = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "UPDATE documents SET title = ? WHERE doc_id = ? AND COALESCE(title, '') = ?",
+            -1, &upd, nullptr) != SQLITE_OK) {
+        CORTRIX_LOG_ERROR("store", "doc_set_title_if_unset prepare: {}", sqlite3_errmsg(db_));
+        return -1;
+    }
+    sqlite3_bind_text(upd, 1, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(upd, 2, doc_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(upd, 3, stored.c_str(), -1, SQLITE_TRANSIENT);
+    const int urc = sqlite3_step(upd);
+    sqlite3_finalize(upd);
+    if (urc != SQLITE_DONE) {
+        CORTRIX_LOG_ERROR("store", "doc_set_title_if_unset step: {}", sqlite3_errmsg(db_));
+        return -1;
+    }
+    return sqlite3_changes(db_) > 0 ? 0 : -2;
+}
+
+int CortrixStoreSqlite::doc_summary_blocks_get(const std::vector<std::string>& doc_ids,
+                                               std::vector<DocSummaryRow>* out) {
+    if (!out) return -1;
+    out->clear();
+    if (TryConsumeOpFault()) return -1;  // testing seam
+    std::lock_guard<std::mutex> lock(mu_);
+
+    constexpr size_t kBatch = 200;
+    for (size_t at = 0; at < doc_ids.size(); at += kBatch) {
+        const size_t n = std::min(kBatch, doc_ids.size() - at);
+        std::string sql =
+            "SELECT doc_id, block_id, COALESCE(content_text, ''), COALESCE(metadata_json, '') "
+            "FROM blocks WHERE block_type = 17 AND doc_id IN (?";
+        for (size_t i = 1; i < n; ++i) sql += ",?";
+        sql += ") ORDER BY doc_id, block_id";
+
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+            CORTRIX_LOG_ERROR("store", "doc_summary_blocks_get prepare: {}", sqlite3_errmsg(db_));
+            out->clear();
+            return -1;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            sqlite3_bind_text(stmt, static_cast<int>(i + 1), doc_ids[at + i].c_str(), -1,
+                              SQLITE_TRANSIENT);
+        }
+        int rc;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            DocSummaryRow row;
+            row.doc_id = ColText(stmt, 0);
+            row.block_id = static_cast<uint64_t>(sqlite3_column_int64(stmt, 1));
+            row.content_text = ColText(stmt, 2);
+            row.metadata_json = ColText(stmt, 3);
+            out->push_back(std::move(row));
+        }
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) {
+            CORTRIX_LOG_ERROR("store", "doc_summary_blocks_get step failed");
+            out->clear();
+            return -1;
+        }
+    }
+    return 0;
 }
 
 int CortrixStoreSqlite::doc_update_status(const std::string& doc_id, DocStatus status,

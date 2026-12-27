@@ -1220,6 +1220,216 @@ TEST_F(SPCPipelineR7Test, EnrichBackfill_RecoveryDeliveryWithoutResetGivesUp) {
                        " AND attempts=10 AND generation=0"), 1);
 }
 
+// ---- Enrichment titles: ingest versus backfill -------------------------------------
+// Enrichers that record the doc_title they were given, so a test can compare what the
+// ingest passed with what the backfill passes.
+struct TitleLog {
+    std::mutex mu;
+    std::vector<std::string> titles;
+    void Add(const std::string& t) {
+        std::lock_guard<std::mutex> lk(mu);
+        titles.push_back(t);
+    }
+};
+
+class TitleLoggingFailingSummary : public FailingSummaryEnricher {
+public:
+    explicit TitleLoggingFailingSummary(TitleLog* log) : log_(log) {}
+    cortrix::spc::EnrichResult Enrich(const std::string& t,
+                                      const cortrix::spc::DocumentMetadata& dm,
+                                      const cortrix::spc::ChunkContext& c) override {
+        log_->Add(dm.doc_title);
+        return FailingSummaryEnricher::Enrich(t, dm, c);
+    }
+private:
+    TitleLog* log_;
+};
+
+class TitleLoggingFailingContextual : public FailingContextualEnricher {
+public:
+    explicit TitleLoggingFailingContextual(TitleLog* log) : log_(log) {}
+    cortrix::spc::EnrichResult Enrich(const std::string& t,
+                                      const cortrix::spc::DocumentMetadata& dm,
+                                      const cortrix::spc::ChunkContext& c) override {
+        log_->Add(dm.doc_title);
+        return FailingContextualEnricher::Enrich(t, dm, c);
+    }
+private:
+    TitleLog* log_;
+};
+
+class TitleLoggingSummary : public FakeSummaryEnricher {
+public:
+    explicit TitleLoggingSummary(TitleLog* log) : log_(log) {}
+    cortrix::spc::EnrichResult Enrich(const std::string& t,
+                                      const cortrix::spc::DocumentMetadata& dm,
+                                      const cortrix::spc::ChunkContext& c) override {
+        log_->Add(dm.doc_title);
+        return FakeSummaryEnricher::Enrich(t, dm, c);
+    }
+private:
+    TitleLog* log_;
+};
+
+class TitleLoggingContextual : public SucceedingContextualEnricher {
+public:
+    explicit TitleLoggingContextual(TitleLog* log) : log_(log) {}
+    cortrix::spc::EnrichResult Enrich(const std::string& t,
+                                      const cortrix::spc::DocumentMetadata& dm,
+                                      const cortrix::spc::ChunkContext& c) override {
+        log_->Add(dm.doc_title);
+        return SucceedingContextualEnricher::Enrich(t, dm, c);
+    }
+private:
+    TitleLog* log_;
+};
+
+// A hype LLM that records every prompt; it fails (ingest) or answers (backfill).
+std::shared_ptr<llm::MockLlmClient> MakePromptLoggingLlm(TitleLog* log, bool fail) {
+    auto mock = std::make_shared<llm::MockLlmClient>();
+    llm::ChatCompletionResponse resp;
+    if (fail) {
+        resp.status = Status::Unavailable("LLM_TRANSPORT: synthetic burst");
+    } else {
+        resp.status = Status::Ok();
+        resp.finish_reason = "stop";
+        resp.model = "gpt-4o-mini";
+        resp.content = "What is alpha?\nWhy beta?\nHow gamma?";
+    }
+    EXPECT_CALL(*mock, Chat(_, _))
+        .WillRepeatedly(Invoke([log, resp](const std::string& prompt, const llm::LlmCallConfig&) {
+            log->Add(prompt);
+            return resp;
+        }));
+    return mock;
+}
+
+std::string DoclingJsonWithTitles(const std::string& doc_title, const std::string& content_title) {
+    std::string j = kDoclingMultiPara;
+    const std::string head = "\"metadata\": {\"filename\": \"doc.txt\",";
+    j.replace(j.find(head), head.size(),
+              head + " \"doc_title\": \"" + doc_title + "\", \"content_title\": \"" +
+                  content_title + "\",");
+    return j;
+}
+
+size_t CountContaining(const std::vector<std::string>& v, const std::string& needle) {
+    return static_cast<size_t>(std::count_if(v.begin(), v.end(), [&](const std::string& s) {
+        return s.find(needle) != std::string::npos;
+    }));
+}
+
+// The backfill hands the enrichers the title the ingest used (stored with the chunks),
+// not documents.title, which by now holds the title found in the content.
+class EnrichBackfillTitle : public SPCPipelineR7Test {
+protected:
+    // Ingest under a failing chain, then repair under a working one. Returns after both.
+    void IngestThenBackfill(const std::string& parser_title, const std::string& content_title) {
+        RebuildFactory(DoclingJsonWithTitles(parser_title, content_title));
+        auto ingest_llm = MakePromptLoggingLlm(&ingest_prompts, /*fail=*/true);
+        cortrix::spc::EnricherChain broken;
+        broken.Append(std::make_shared<TitleLoggingFailingSummary>(&ingest_titles));
+        broken.Append(std::make_shared<TitleLoggingFailingContextual>(&ingest_titles));
+        broken.Append(std::make_shared<cortrix::spc::HyPEEnricher>(
+            cortrix::spc::HyPEConfig{}, ingest_llm, nullptr));
+        pipeline_->SetEnricherChain(&broken);
+        doc_id = CreateDoc();
+        auto task = MakeTask(txt_path_, "text/plain", doc_id);
+        task->processing_level = 3;
+        ASSERT_EQ(pipeline_->Process(*task, *facade_), 0) << task->error_message;
+        pipeline_->SetEnricherChain(nullptr);
+        ASSERT_FALSE(ingest_titles.titles.empty());
+        ASSERT_GT(CountSql("SELECT COUNT(*) FROM enrich_state"), 0);
+    }
+
+    void Backfill() {
+        auto repair_llm = MakePromptLoggingLlm(&repair_prompts, /*fail=*/false);
+        cortrix::spc::EnricherChain working;
+        working.Append(std::make_shared<TitleLoggingSummary>(&repair_titles));
+        working.Append(std::make_shared<TitleLoggingContextual>(&repair_titles));
+        working.Append(std::make_shared<cortrix::spc::HyPEEnricher>(
+            cortrix::spc::HyPEConfig{}, repair_llm, nullptr));
+        async::TaskManager mgr;
+        ASSERT_TRUE(mgr.Init((tmp_root_ / "tasks_title.db").string()).ok());
+        cortrix::spc::EnrichBackfillWorker worker(*pool_, &working, *embedder_, &mgr);
+        async::TaskInfo t;
+        t.task_id = 1;
+        t.namespace_id = "test-ns";
+        t.doc_id = doc_id;
+        ASSERT_TRUE(worker.ProcessTask(t).ok());
+        ASSERT_FALSE(repair_titles.titles.empty());
+    }
+
+    static void ExpectAll(const std::vector<std::string>& got, const std::string& want) {
+        for (const auto& g : got) EXPECT_EQ(g, want);
+    }
+
+    std::string doc_id;
+    TitleLog ingest_titles, repair_titles, ingest_prompts, repair_prompts;
+};
+
+TEST_F(EnrichBackfillTitle, PassesTheTitleTheIngestUsedNotTheStoredOne) {
+    IngestThenBackfill("Parser Title", "Heading Title");
+    CortrixDoc row;
+    ASSERT_EQ(facade_->store().doc_get(doc_id, row), 0);
+    ASSERT_EQ(row.title, "Heading Title") << "positive control: the content title was stored";
+
+    ExpectAll(ingest_titles.titles, "Parser Title");
+    Backfill();
+    ExpectAll(repair_titles.titles, "Parser Title");
+    EXPECT_GT(CountContaining(ingest_prompts.titles, "Document: Parser Title"), 0u);
+    EXPECT_EQ(CountContaining(ingest_prompts.titles, "Heading Title"), 0u);
+    EXPECT_GT(CountContaining(repair_prompts.titles, "Document: Parser Title"), 0u);
+    EXPECT_EQ(CountContaining(repair_prompts.titles, "Heading Title"), 0u);
+}
+
+// A present doc_title of "" is a real value: the ingest passed no title, so the repair
+// passes none, even though the row now has a title from the content.
+TEST_F(EnrichBackfillTitle, AnEmptyIngestTitleStaysEmpty) {
+    IngestThenBackfill("", "Heading Title");
+    ExpectAll(ingest_titles.titles, "");
+    Backfill();
+    ExpectAll(repair_titles.titles, "");
+    EXPECT_EQ(CountContaining(repair_prompts.titles, "Document: "), 0u);
+}
+
+// The title comes from the chunks, so a document with no parent rows is repaired with it.
+TEST_F(EnrichBackfillTitle, WorksForADocumentWithNoParentRows) {
+    IngestThenBackfill("Parser Title", "Heading Title");
+    sqlite3* db = facade_->store().db_handle();
+    ASSERT_EQ(sqlite3_exec(db, "PRAGMA foreign_keys=OFF; UPDATE blocks SET parent_id=NULL;"
+                               "DELETE FROM parents", nullptr, nullptr, nullptr), SQLITE_OK);
+    ASSERT_EQ(CountSql("SELECT COUNT(*) FROM parents"), 0);
+    Backfill();
+    ExpectAll(repair_titles.titles, "Parser Title");
+}
+
+// Chunks written before the title was kept with them: the parents hold it.
+TEST_F(EnrichBackfillTitle, FallsBackToTheParentsWhenNoChunkHasTheKey) {
+    IngestThenBackfill("Parser Title", "Heading Title");
+    sqlite3* db = facade_->store().db_handle();
+    ASSERT_EQ(sqlite3_exec(db,
+        "UPDATE blocks SET metadata_json = json_remove(metadata_json, '$.doc_title')"
+        " WHERE child_id IS NOT NULL AND child_id != ''", nullptr, nullptr, nullptr), SQLITE_OK);
+    ASSERT_EQ(CountSql("SELECT COUNT(*) FROM blocks WHERE child_id != ''"
+                       " AND json_extract(metadata_json, '$.doc_title') IS NOT NULL"), 0);
+    Backfill();
+    ExpectAll(repair_titles.titles, "Parser Title");
+}
+
+// Neither the chunks nor the parents have it: no title, never documents.title.
+TEST_F(EnrichBackfillTitle, UsesNoTitleWhenNeitherChunksNorParentsHaveOne) {
+    IngestThenBackfill("Parser Title", "Heading Title");
+    sqlite3* db = facade_->store().db_handle();
+    ASSERT_EQ(sqlite3_exec(db,
+        "UPDATE blocks SET metadata_json = json_remove(metadata_json, '$.doc_title')"
+        " WHERE child_id IS NOT NULL AND child_id != '';"
+        "UPDATE parents SET metadata_json = json_remove(metadata_json, '$.doc_title')",
+        nullptr, nullptr, nullptr), SQLITE_OK);
+    Backfill();
+    ExpectAll(repair_titles.titles, "");
+}
+
 // Full repair cycle: ingest under a fully-failing chain (debt f03,f35,f38) →
 // run the backfill worker with a WORKING chain → every artifact lands with
 // write-parity and the rows flip 'ok'. A second run is a no-op (idempotent).

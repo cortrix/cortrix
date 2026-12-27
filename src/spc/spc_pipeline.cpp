@@ -1,6 +1,7 @@
 #include <filesystem>
 #include <cstdint>
 #include "cortrix/spc/spc_pipeline.h"
+#include "cortrix/common/doc_title.h"  // RealDocTitle / FilenameStem
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -439,6 +440,27 @@ int SPCPipeline::ProcessParsed(cortrix::spc::ParsedDoc& d, SPCTask& task,
             d.metadata.doc_title = std::filesystem::path(original).stem().string();
         }
         if (!original.empty()) d.metadata.filename = original;
+    }
+
+    // The document's real title: the caller's, else the one the parser found in the
+    // content, stored now (before chunking, so an empty document gets it too) and never
+    // over a title the caller gave. A failed read or write only costs the title.
+    {
+        CortrixDoc row;
+        if (facade.store().doc_get(task.doc_id, row) == 0) {
+            const std::string content_title = RealDocTitle(d.metadata.content_title, "");
+            if (RealDocTitle(row.title, row.source_path).empty() && !content_title.empty()) {
+                const int trc = facade.store().doc_set_title_if_unset(task.doc_id, content_title);
+                // -2: a title was stored in the meantime, and it is kept.
+                if (trc != 0 && trc != -2) {
+                    CORTRIX_LOG_WARN("spc", "document title not stored for doc_id={}: rc={}",
+                                     task.doc_id, trc);
+                }
+            }
+        } else {
+            CORTRIX_LOG_WARN("spc", "document row unreadable, title skipped: doc_id={}",
+                             task.doc_id);
+        }
     }
 
     // Pages past the page limit were dropped by the parser: index what was kept and

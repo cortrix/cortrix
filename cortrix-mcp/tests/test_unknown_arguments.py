@@ -16,11 +16,11 @@ def test_list_documents_rejects_plural_namespace(mock_request, monkeypatch):
         "validation_errors": [
             {"field": "namespaces", "problem": "unknown argument", "did_you_mean": "namespace"},
         ],
-        "accepted_arguments": ["namespace", "limit", "offset"],
+        "accepted_arguments": ["namespace", "limit", "offset", "view"],
     }
     assert result.content[0].text.splitlines()[0] == (
         "Tool input schema validation failed: unknown argument `namespaces` "
-        "(did you mean `namespace`?). cortrix_list_documents accepts: namespace, limit, offset"
+        "(did you mean `namespace`?). cortrix_list_documents accepts: namespace, limit, offset, view"
     )
 
 

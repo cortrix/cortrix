@@ -55,9 +55,10 @@ def test_document_fields_pass_through_unchanged(kit, fake_client):
                     source_ref="", content_hash=FULL, metadata=None, created_at="2026-10-01T00:00:00Z")
     serve(fake_client, {0: DocumentList(documents=[full], total=1)})
     got = kit.cortrix_find_documents(paths=["dir/a.md"])["results"][0]["documents"][0]
-    assert set(got) == {"document_id", "status", "filename", "source_type", "source_ref", "content_hash",
-                        "metadata", "created_at", "content_hash_kind"}
+    assert set(got) == {"document_id", "status", "filename", "title", "source_type", "source_ref",
+                        "content_hash", "metadata", "created_at", "warnings", "content_hash_kind"}
     assert "namespace" not in got and "progress" not in got
+    assert not {"one_liner", "summary_text", "keywords"} & set(got)
     assert got["metadata"] is None
     assert got["document_id"] == "d1" and got["source_type"] == "upload" and got["source_ref"] == ""
     assert got["created_at"] == "2026-10-01T00:00:00Z" and got["content_hash"] == FULL

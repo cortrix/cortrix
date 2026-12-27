@@ -66,6 +66,10 @@ class Document:
     status: Literal["pending", "parsing", "chunking", "embedding", "indexing", "ready", "failed"]
     namespace: Optional[str] = None
     filename: Optional[str] = None
+    title: Optional[str] = None
+    one_liner: Optional[str] = None
+    summary_text: Optional[str] = None
+    keywords: Optional[List[str]] = None
     source_type: Optional[Literal["upload", "http_upload", "watch_dir", "memory_session", "memory"]] = None
     source_ref: Optional[str] = None
     progress: Optional["DocumentProgress"] = None
