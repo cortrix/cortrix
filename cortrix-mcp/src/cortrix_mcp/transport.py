@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import uuid
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -126,6 +128,12 @@ def _structured_data(
     return sd
 
 
+def _backend_endpoint(url: str) -> str:
+    parts = urlsplit(url)
+    host_and_port = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host_and_port, parts.path, "", ""))
+
+
 def request(
     method: str,
     path: str,
@@ -159,21 +167,25 @@ def request(
     trace_id = _new_trace_id()
     identity = {"trace_id": trace_id, "session_id": _PROCESS_CORRELATION_ID}
     try:
+        request_headers = _headers(trace_id, headers)
+        started_at = time.perf_counter()
         resp = _client.request(
             method,
             url,
             json=json_body,
             params=params,
-            headers=_headers(trace_id, headers),
+            headers=request_headers,
             timeout=timeout if timeout is not None else CORTRIX_MCP_TIMEOUT,
         )
         resp.raise_for_status()
     except httpx.TimeoutException as exc:
+        elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         raise tool_error(
             "CX_ERR_MCP_BACKEND_TIMEOUT",
             structured_data={
                 "original_url": url,
                 "timeout_seconds": timeout if timeout is not None else CORTRIX_MCP_TIMEOUT,
+                "elapsed_ms": elapsed_ms,
                 "detail": str(exc),
                 **identity,
             },
@@ -181,7 +193,12 @@ def request(
     except httpx.ConnectError as exc:
         raise tool_error(
             "CX_ERR_MCP_BACKEND_UNAVAILABLE",
-            structured_data={"original_url": url, "detail": str(exc), **identity},
+            structured_data={
+                "original_url": url,
+                "endpoint": _backend_endpoint(CORTRIX_URL),
+                "detail": str(exc),
+                **identity,
+            },
         ) from exc
     except httpx.HTTPStatusError as exc:
         try:

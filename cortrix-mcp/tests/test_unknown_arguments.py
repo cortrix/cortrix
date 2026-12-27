@@ -13,6 +13,7 @@ def test_list_documents_rejects_plural_namespace(mock_request, monkeypatch):
     assert payload["code"] == "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL"
     assert payload["structured_data"] == {
         "tool": "cortrix_list_documents",
+        "tool_name": "cortrix_list_documents",
         "validation_errors": [
             {"field": "namespaces", "problem": "unknown argument", "did_you_mean": "namespace"},
         ],
@@ -92,5 +93,8 @@ def test_unknown_tool_with_arguments_keeps_tool_not_found_error(mock_request):
 
     assert result.is_error
     assert result.structured_content["code"] == "CX_ERR_MCP_TOOL_NOT_FOUND"
-    assert result.structured_content["structured_data"] == {"tool": "cortrix_unknown_tool"}
+    assert result.structured_content["structured_data"] == {
+        "tool": "cortrix_unknown_tool",
+        "tool_name": "cortrix_unknown_tool",
+    }
     mock_request.client.request.assert_not_called()

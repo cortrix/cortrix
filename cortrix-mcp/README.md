@@ -329,6 +329,10 @@ The adapter defines 6 stable tool error codes:
 | `CX_ERR_MCP_AUTH_MISSING` | false | auth | — |
 | `CX_ERR_MCP_ADMIN_REQUIRED` | false | auth | — |
 
+`structured_data` includes `tool_name` for backend timeouts, unavailable backends, schema validation failures, and unknown tools. A timeout also includes `elapsed_ms`, the time in milliseconds spent on the backend request that timed out. An unavailable backend error includes `endpoint`, the configured backend base URL with user credentials, query string, and fragment removed.
+
+Schema validation failures include `validation_errors`, which lists the fields and their problems. Validation errors detected before the tool runs and tool-not-found errors also include the older `tool` key with the same value as `tool_name`.
+
 A call with an argument the tool does not define returns `CX_ERR_MCP_SCHEMA_VALIDATION_FAIL` before sending a backend request. `structured_data.validation_errors` names each unknown argument and suggests the closest accepted name when there is a match. `structured_data.accepted_arguments` lists the arguments the tool accepts.
 
 Business errors from cortrix-server (`CX_ERR_NS_*`, `CX_ERR_MEM03_*`, …) pass through

@@ -225,6 +225,8 @@ def test_real_stdio_model_visible_backend_errors(scenario, code, category, retry
             assert result.structured_content["code"] == code
             assert result.structured_content["category"] == category
             assert result.structured_content["retryable"] is retryable
+            if scenario in ("timeout", "connect"):
+                assert result.structured_content["structured_data"]["tool_name"] == "cortrix_health"
             assert code in result.content[0].text
             assert "stdio-secret-value" not in json.dumps(
                 result.model_dump(by_alias=True, exclude_none=True)
@@ -245,6 +247,7 @@ def test_real_stdio_schema_error_is_model_visible():
                 "retry_after_ms": None,
                 "structured_data": {
                     "tool": "cortrix_query",
+                    "tool_name": "cortrix_query",
                     "validation_errors": [
                         {"field": "query", "problem": "missing required argument", "expected": "string"},
                     ],
@@ -276,7 +279,10 @@ def test_real_stdio_unknown_tool_is_model_visible():
                 "retryable": False,
                 "category": "permanent",
                 "retry_after_ms": None,
-                "structured_data": {"tool": "cortrix_unknown_tool"},
+                "structured_data": {
+                    "tool": "cortrix_unknown_tool",
+                    "tool_name": "cortrix_unknown_tool",
+                },
             }
 
     anyio.run(exercise)
