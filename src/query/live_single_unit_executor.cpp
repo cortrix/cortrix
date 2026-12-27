@@ -1,6 +1,7 @@
 #include <cstdint>
 #include "cortrix/query/live_single_unit_executor.h"
 #include "cortrix/common/doc_title.h"  // RealDocTitle / PathStem
+#include "cortrix/common/utf8_utils.h"  // SanitizeUtf8
 
 #include <algorithm>
 #include <chrono>
@@ -1055,6 +1056,10 @@ NamespaceQueryResult LiveSingleUnitExecutor::ExecuteDocRetrieval(
             if (row_path.empty()) row_path = h.filename;
             std::string resolved_title = !row_title.empty() ? row_title : h.doc_title;
             if (resolved_title.empty()) resolved_title = PathStem(row_path);
+            // A document stored before uploads rejected non-UTF-8 titles can still hold
+            // one. Invalid bytes are replaced here, or that one hit would make the whole
+            // response fail to serialize.
+            resolved_title = common::SanitizeUtf8(resolved_title);
             if (resolved_title.empty()) {
                 rc.metadata.erase("doc_title");
             } else {

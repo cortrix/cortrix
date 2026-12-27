@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
 #include "cortrix/query/live_single_unit_executor.h"
@@ -170,6 +171,26 @@ TEST_F(DocTitleQueryTest, IndexHitUsesTheRowTitleThenTheIndexTitle) {
     EXPECT_EQ(g->chunk_text, "Row Title G");
     EXPECT_EQ(h->metadata.at("doc_title"), "quarterly other indexed");
     EXPECT_EQ(h->chunk_text, "quarterly other indexed");
+}
+
+// A document stored before uploads rejected non-UTF-8 titles can still hold one. The
+// index hit carries it with invalid bytes replaced, so the result serializes with the
+// strict dump the query response uses.
+TEST_F(DocTitleQueryTest, ANonUtf8RowTitleIsReplacedSoTheIndexHitSerializes) {
+    harness_->CreateFts5Table(kNs, "doc-u", "u.txt", "quarterly indexed title", "", "");
+    SetRow("doc-u", std::string("Bad \xff Title"), "/data/u.txt");
+    harness_->fake_index()->set_search_result({});
+
+    const auto r = Run("doc", /*fts5_fallback=*/true, "quarterly");
+    const auto* u = Find(r, "doc-u");
+    ASSERT_NE(u, nullptr);
+    EXPECT_EQ(u->metadata.at("doc_title"), "Bad \xEF\xBF\xBD Title");
+    EXPECT_EQ(u->chunk_text, "Bad \xEF\xBF\xBD Title");
+
+    nlohmann::json j;
+    j["chunk_text"] = u->chunk_text;
+    j["metadata"] = u->metadata;
+    EXPECT_NO_THROW((void)j.dump());
 }
 
 // The default granularity runs the chunk and the document paths and fuses them.
