@@ -349,6 +349,36 @@ def ext_is_md(filepath):
     return os.path.splitext(filepath)[1].lower() in (".md", ".markdown")
 
 
+def _xlsx_rows(grid, sheet_name, start_row, headers=None, new_header=False):
+    """Emit every source row, including one Docling marked as a header."""
+    if headers is None:
+        headers = []
+    for index, row in enumerate(grid):
+        fields = []
+        for col, cell in enumerate(row):
+            value = str(getattr(cell, "text", "") or "").strip()
+            label = headers[col] if (index > 0 or not new_header) and col < len(headers) else ""
+            label = label or f"Column {col + 1}"
+            if value:
+                fields.append(f"{label}: {value}")
+            elif (index > 0 or not new_header) and col < len(headers) and headers[col]:
+                fields.append(f"{label}: [empty]")
+        if fields:
+            yield f"Worksheet {sheet_name}, row {start_row + index}: " + " | ".join(fields)
+
+
+def _xlsx_header(grid):
+    """Use Docling's heading only when the row looks like column labels."""
+    if not grid or not any(getattr(cell, "column_header", False) for cell in grid[0]):
+        return []
+    values = [str(getattr(cell, "text", "") or "").strip() for cell in grid[0]]
+    # Docling also marks the first data row after a blank row as a heading.
+    # Numeric cells make that interpretation unsafe.
+    if any(value and value.replace(".", "", 1).isdigit() for value in values):
+        return []
+    return values
+
+
 def parse_document(filepath, timeout, max_pages, lang_hint):
     """Drive Docling and assemble the §3.1 page-level envelope.
 
@@ -401,6 +431,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
     pages_map = {}  # page_num -> {"paragraphs": [...], "char_count": int}
     kept_whole_past_limit = 0  # paragraphs kept whole that run past max_pages
     last_prov_page = 0  # highest page any element's provenance names
+    sheet_headers = {}  # (sheet page, first column, column count) -> labels
     for element in doc.iterate_items():
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
@@ -408,15 +439,38 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
         for pv in prov or []:
             last_prov_page = max(last_prov_page, getattr(pv, "page_no", 0) or 0)
         text = getattr(item, "text", "") or ""
-        if not text:
+        ctype = _classify_type(item)
+        grid = None
+        if ext == "xlsx" and ctype == "TABLE":
+            page = (getattr(prov[0], "page_no", 1) if prov else 1) or 1
+            if max_pages and 0 < max_pages < page:
+                continue
+            grid = getattr(getattr(item, "data", None), "grid", None)
+        if grid:
+            # Excel provenance uses zero-based grid coordinates, not PDF points.
+            parent = getattr(item, "parent", None)
+            sheet = parent.resolve(doc) if hasattr(parent, "resolve") else parent
+            sheet_name = getattr(sheet, "name", None) or f"Sheet {page}"
+            bbox = getattr(prov[0], "bbox", None) if prov else None
+            start_row = int(bbox.t) + 1 if bbox is not None else 1
+            first_col = int(getattr(bbox, "l", 0)) if bbox is not None else 0
+            key = (page, first_col, len(grid[0]))
+            headers = sheet_headers.get(key)
+            new_header = headers is None
+            if new_header:
+                headers = _xlsx_header(grid)
+                if headers:
+                    sheet_headers[key] = headers
+            segments = ((page, row) for row in _xlsx_rows(grid, sheet_name, start_row, headers, new_header))
+            kept_whole = False
+        elif text:
+            segments, kept_whole = _page_segments(item, text)
+        else:
             continue
         conf = 0.9
         if prov and hasattr(prov[0], "confidence") and prov[0].confidence is not None:
             conf = float(prov[0].confidence)
         section = _parent_section(item)
-        ctype = _classify_type(item)
-        # A paragraph that runs over a page break becomes one part per page.
-        segments, kept_whole = _page_segments(item, text)
         if kept_whole and max_pages and max_pages > 0:
             last_page = max((getattr(pv, "page_no", 0) or 0) for pv in prov)
             if segments[0][0] <= max_pages < last_page:
