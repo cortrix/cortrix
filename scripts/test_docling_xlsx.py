@@ -22,15 +22,35 @@ def test_xlsx_rows_and_sheet_limit(tmp_path):
     first, second = result["pages"]
     rows = first["paragraphs"]
     assert [p["text"] for p in rows] == [
-        "广告主: 星河B | 金额: 0 | 渠道: 搜索",
-        "广告主: 青山C | 渠道: 推荐",
+        "Worksheet Sheet, row 2: 广告主: 星河B | 金额: 0 | 渠道: 搜索",
+        "Worksheet Sheet, row 3: 广告主: 青山C | 金额: [empty] | 渠道: 推荐",
     ]
     assert all(p["type"] == "TABLE" and p["page"] == 1 for p in rows)
     assert first["page_metadata"]["char_count"] == sum(len(p["text"]) for p in rows)
-    assert second["page_text"] == "产品: 蓝莓 | 数量: 42"
+    assert second["page_text"] == "Worksheet 第二页, row 2: 产品: 蓝莓 | 数量: 42"
     assert not result["metadata"]["truncated"]
 
     limited = bridge.parse_document(path, 60, 1, "zh")
     assert limited["pages"] == [first]
     assert limited["metadata"]["truncated"]
     assert limited["metadata"]["page_count_total"] == 2
+
+
+def test_actual_sheet_coordinates_and_empty_column(tmp_path):
+    pytest.importorskip("docling")
+    workbook = pytest.importorskip("openpyxl").Workbook()
+    workbook.active.title = "Sales"
+    for name, header_row in [("Sales", 1), ("Returns", 2)]:
+        sheet = workbook[name] if name in workbook.sheetnames else workbook.create_sheet(name)
+        for row, values in enumerate(
+            [("ID", "Discount", "Units"), ("A1", None, 0), ("A2", None, 2)],
+            start=header_row,
+        ):
+            for col, value in enumerate(values, start=1):
+                sheet.cell(row, col, value)
+    path = str(tmp_path / "offset.xlsx")
+    workbook.save(path)
+    result = bridge.parse_document(path, 60, 0, "")
+    text = "\n".join(p["page_text"] for p in result["pages"])
+    assert "Worksheet Sales, row 2: ID: A1 | Discount: [empty] | Units: 0" in text
+    assert "Worksheet Returns, row 3: ID: A1 | Discount: [empty] | Units: 0" in text

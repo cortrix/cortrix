@@ -238,7 +238,7 @@ def ext_is_md(filepath):
     return os.path.splitext(filepath)[1].lower() in (".md", ".markdown")
 
 
-def _xlsx_rows(grid):
+def _xlsx_rows(grid, sheet_name, start_row):
     """Keep column labels with the values even when rows are chunked apart."""
     first = grid[0]
     has_header = any(cell.column_header for cell in first)
@@ -254,13 +254,15 @@ def _xlsx_rows(grid):
                 label = headers[col] if col < len(headers) else ""
                 label = label or f"Column {col + 1}"
                 fields.append(f"{label}: {value}")
+            elif col < len(headers) and headers[col]:
+                fields.append(f"{headers[col]}: [empty]")
         if fields:
             emitted = True
-            yield " | ".join(fields)
+            yield f"Worksheet {sheet_name}, row {start_row + index}: " + " | ".join(fields)
     if headers and not emitted:
         labels = " | ".join(label for label in headers if label)
         if labels:
-            yield labels
+            yield f"Worksheet {sheet_name}, row {start_row}: " + labels
 
 
 def parse_document(filepath, timeout, max_pages, lang_hint):
@@ -330,7 +332,13 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
                 continue
             grid = getattr(getattr(item, "data", None), "grid", None)
         if grid:
-            segments = ((page, row) for row in _xlsx_rows(grid))
+            # Excel provenance uses zero-based grid coordinates, not PDF points.
+            parent = getattr(item, "parent", None)
+            sheet = parent.resolve(doc) if hasattr(parent, "resolve") else parent
+            sheet_name = getattr(sheet, "name", None) or f"Sheet {page}"
+            bbox = getattr(prov[0], "bbox", None) if prov else None
+            start_row = int(bbox.t) + 1 if bbox is not None else 1
+            segments = ((page, row) for row in _xlsx_rows(grid, sheet_name, start_row))
             kept_whole = False
         elif text:
             segments, kept_whole = _page_segments(item, text)
