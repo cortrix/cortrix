@@ -238,31 +238,34 @@ def ext_is_md(filepath):
     return os.path.splitext(filepath)[1].lower() in (".md", ".markdown")
 
 
-def _xlsx_rows(grid, sheet_name, start_row):
-    """Keep column labels with the values even when rows are chunked apart."""
-    first = grid[0]
-    has_header = any(cell.column_header for cell in first)
-    headers = [cell.text.strip() for cell in first] if has_header else []
-    emitted = False
+def _xlsx_rows(grid, sheet_name, start_row, headers=None, new_header=False):
+    """Emit every source row, including one Docling marked as a header."""
+    if headers is None:
+        headers = []
     for index, row in enumerate(grid):
-        if index == 0 and has_header:
-            continue
         fields = []
         for col, cell in enumerate(row):
-            value = cell.text.strip()
+            value = str(getattr(cell, "text", "") or "").strip()
+            label = headers[col] if (index > 0 or not new_header) and col < len(headers) else ""
+            label = label or f"Column {col + 1}"
             if value:
-                label = headers[col] if col < len(headers) else ""
-                label = label or f"Column {col + 1}"
                 fields.append(f"{label}: {value}")
-            elif col < len(headers) and headers[col]:
-                fields.append(f"{headers[col]}: [empty]")
+            elif (index > 0 or not new_header) and col < len(headers) and headers[col]:
+                fields.append(f"{label}: [empty]")
         if fields:
-            emitted = True
             yield f"Worksheet {sheet_name}, row {start_row + index}: " + " | ".join(fields)
-    if headers and not emitted:
-        labels = " | ".join(label for label in headers if label)
-        if labels:
-            yield f"Worksheet {sheet_name}, row {start_row}: " + labels
+
+
+def _xlsx_header(grid):
+    """Use Docling's heading only when the row looks like column labels."""
+    if not grid or not any(getattr(cell, "column_header", False) for cell in grid[0]):
+        return []
+    values = [str(getattr(cell, "text", "") or "").strip() for cell in grid[0]]
+    # Docling also marks the first data row after a blank row as a heading.
+    # Numeric cells make that interpretation unsafe.
+    if any(value and value.replace(".", "", 1).isdigit() for value in values):
+        return []
+    return values
 
 
 def parse_document(filepath, timeout, max_pages, lang_hint):
@@ -317,6 +320,7 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
     pages_map = {}  # page_num -> {"paragraphs": [...], "char_count": int}
     kept_whole_past_limit = 0  # paragraphs kept whole that run past max_pages
     last_prov_page = 0  # highest page any element's provenance names
+    sheet_headers = {}  # (sheet page, first column, column count) -> labels
     for element in doc.iterate_items():
         # iterate_items() yields (item, level) in newer docling; tolerate both.
         item = element[0] if isinstance(element, tuple) else element
@@ -338,7 +342,15 @@ def parse_document(filepath, timeout, max_pages, lang_hint):
             sheet_name = getattr(sheet, "name", None) or f"Sheet {page}"
             bbox = getattr(prov[0], "bbox", None) if prov else None
             start_row = int(bbox.t) + 1 if bbox is not None else 1
-            segments = ((page, row) for row in _xlsx_rows(grid, sheet_name, start_row))
+            first_col = int(getattr(bbox, "l", 0)) if bbox is not None else 0
+            key = (page, first_col, len(grid[0]))
+            headers = sheet_headers.get(key)
+            new_header = headers is None
+            if new_header:
+                headers = _xlsx_header(grid)
+                if headers:
+                    sheet_headers[key] = headers
+            segments = ((page, row) for row in _xlsx_rows(grid, sheet_name, start_row, headers, new_header))
             kept_whole = False
         elif text:
             segments, kept_whole = _page_segments(item, text)
