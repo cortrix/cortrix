@@ -38,22 +38,21 @@ COPY cmake          cortrix/cmake/
 COPY CMakeLists.txt cortrix/CMakeLists.txt
 COPY VERSION        cortrix/VERSION
 
-# Copy cortrix OSS source (tests/ required: root CMakeLists add_subdirectory
-# is unconditional; BUILD_TESTS=OFF only skips the targets)
+# Copy Cortrix source. BUILD_TESTS=OFF skips tests/ and its test-only dependencies.
 COPY include     cortrix/include/
 COPY src         cortrix/src/
 COPY tests       cortrix/tests/
 
-# Build cortrix-server. Configure downloads are retried in a fresh build tree
-# because upstream TLS connections can terminate mid-transfer.
+# Build cortrix-server. Each configure retry starts with a fresh CMake cache
+# and keeps dependencies already downloaded under build/_deps.
 # CORTRIX_SOURCE_REVISION (the image build arg) feeds the cortrix_build_info
 # metric; the build context has no .git. Non-hex values such as the default
 # "local-source" give an empty commit label.
 ARG CORTRIX_SOURCE_REVISION
 RUN attempt=1; \
     while true; do \
-        rm -rf build && mkdir -p build; \
-        if cd build && cmake -DCMAKE_BUILD_TYPE=Release \
+        mkdir -p build; \
+        if cd build && cmake --fresh -DCMAKE_BUILD_TYPE=Release \
             -DCORTRIX_GIT_COMMIT="${CORTRIX_SOURCE_REVISION}" \
             -DBUILD_TESTS=OFF ../cortrix; then \
             cd /build; \

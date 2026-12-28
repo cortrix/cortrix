@@ -58,6 +58,9 @@ endif()
 set_source_files_properties(src/common/build_info.cpp PROPERTIES COMPILE_DEFINITIONS
     "CORTRIX_BUILD_GIT_COMMIT=\"${_cortrix_git_commit}\";CORTRIX_BUILD_DATE=\"${_cortrix_build_date}\"")
 
+# Define BUILD_TESTS before selecting dependencies.
+option(BUILD_TESTS "Build the cortrix test suites" ON)
+
 include(cmake/CompilerFlags.cmake)
 include(cmake/Dependencies.cmake)
 
@@ -481,9 +484,6 @@ add_executable(cortrix-server src/main.cpp)
 target_link_libraries(cortrix-server PRIVATE cortrix_core)
 
 # --- Tests ---
-# BUILD_TESTS=OFF (e.g. the production Docker image) skips every test
-# target; default ON for dev/CI builds.
-option(BUILD_TESTS "Build the cortrix test suites" ON)
 if(BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

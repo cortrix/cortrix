@@ -77,6 +77,7 @@ For the shortest first-value path, use the [Docker Quick Start](https://cortrix.
 - **Disk**: allow space for the build tree and model assets; the Docker Quick Start downloads about 1.17 GB of pinned embedding and reranker assets
 
 All C++ dependencies (cpp-httplib, yaml-cpp, nlohmann/json, spdlog, hnswlib, SQLite+FTS5, ONNX Runtime, GoogleTest, Google Benchmark) are fetched automatically via CMake `FetchContent`.
+GoogleTest, Google Benchmark, and rapidcheck are fetched only when `BUILD_TESTS` is `ON` (the default), and `-DBUILD_TESTS=OFF` skips them.
 
 ### Build the Server
 
