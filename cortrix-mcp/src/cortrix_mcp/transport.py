@@ -162,6 +162,9 @@ def request(
             tool results; HTTP 4xx/5xx pass through the backend business error.
     """
     url = f"{CORTRIX_URL}{API_PREFIX}{path}"
+    endpoint = _backend_endpoint(CORTRIX_URL)
+    # Errors reach the model, so they report the URL without credentials.
+    reported_url = f"{endpoint}{API_PREFIX}{path}"
     # One trace id per backend request (issue #25); error envelopes carry the same
     # identity so a failed call is still correlatable with its server-side trace.
     trace_id = _new_trace_id()
@@ -183,7 +186,7 @@ def request(
         raise tool_error(
             "CX_ERR_MCP_BACKEND_TIMEOUT",
             structured_data={
-                "original_url": url,
+                "original_url": reported_url,
                 "timeout_seconds": timeout if timeout is not None else CORTRIX_MCP_TIMEOUT,
                 "elapsed_ms": elapsed_ms,
                 "detail": str(exc),
@@ -194,8 +197,8 @@ def request(
         raise tool_error(
             "CX_ERR_MCP_BACKEND_UNAVAILABLE",
             structured_data={
-                "original_url": url,
-                "endpoint": _backend_endpoint(CORTRIX_URL),
+                "original_url": reported_url,
+                "endpoint": endpoint,
                 "detail": str(exc),
                 **identity,
             },

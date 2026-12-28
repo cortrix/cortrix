@@ -51,18 +51,26 @@ def test_unavailable_reports_configured_endpoint_and_each_tool_name(mock_request
 
 
 @pytest.mark.parametrize("host", ["example.test", "[2001:db8::1]"])
-def test_endpoint_removes_user_info_query_and_fragment(mock_request, monkeypatch, host):
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.TimeoutException("slow")])
+def test_errors_report_urls_without_user_info_query_and_fragment(
+    mock_request, monkeypatch, host, error,
+):
     base_url = f"https://user:password@{host}:9443/backend?token=secret#fragment"
     monkeypatch.setattr(transport, "CORTRIX_URL", base_url)
-    mock_request.set_side_effect(httpx.ConnectError("refused"))
+    mock_request.set_side_effect(error)
 
     result = call_tool_result("cortrix_health")
 
     assert result.is_error
     data = result.structured_content["structured_data"]
-    assert data["endpoint"] == f"https://{host}:9443/backend"
-    assert data["original_url"] == mock_request.last_call.args[1]
-    assert data["original_url"].startswith(base_url)
+    endpoint = f"https://{host}:9443/backend"
+    if isinstance(error, httpx.ConnectError):
+        assert data["endpoint"] == endpoint
+    sent_url = mock_request.last_call.args[1]
+    assert sent_url.startswith(base_url)
+    assert data["original_url"] == endpoint + sent_url[len(base_url):]
+    assert "password" not in str(result.structured_content)
+    assert "secret" not in str(result.structured_content)
 
 
 @pytest.mark.parametrize("paths", [[], ["file.md"] * 101], ids=["empty", "too-many"])
