@@ -26,6 +26,9 @@ public:
         const QueryFilter& filter,
         int top_k);
 
+    /// Load and filter one candidate, including its block and document metadata.
+    bool LoadCandidate(const ScoredBlock& sb, const QueryFilter& filter, ResultItem* item);
+
     /// Doc-ID pre-filter path: fetch all blocks for a specific document from
     /// the store (bypasses HNSW/BM25), apply exclude_types filter, return
     /// chunks in chunk_index order (up to top_k).

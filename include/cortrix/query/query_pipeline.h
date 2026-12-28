@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include "cortrix/query/query_request.h"
 #include "cortrix/query/query_response.h"
 #include "cortrix/query/vector_searcher.h"
@@ -47,7 +48,15 @@ public:
     /// @return QueryResponse
     QueryResponse Execute(const QueryRequest& request);
 
+    /// Widen each retrieval route until it finds want eligible hits, up to a cap.
+    /// The predicate sees candidate details before fusion. Use only with an empty filters.doc_id.
+    QueryResponse Execute(const QueryRequest& request,
+                          const std::function<bool(const ResultItem&)>& accept, int want);
+
 private:
+    QueryResponse ExecuteImpl(const QueryRequest& request,
+                              const std::function<bool(const ResultItem&)>& accept, int want);
+
     /// Calculate route timeout: API timeout - merge_reserve_ms
     int64_t CalculateRouteTimeout(int api_timeout_ms) const;
 

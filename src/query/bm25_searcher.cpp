@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "cortrix/query/bm25_searcher.h"
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -56,6 +57,57 @@ RouteResult BM25Searcher::Search(const std::string& query_text, int top_k, int64
     }
 
     result.status = RouteStatus::kSuccess;
+    return result;
+}
+
+RouteResult BM25Searcher::SearchWidening(
+    const std::string& query_text, int top_k, int64_t timeout_us,
+    const std::function<bool(uint64_t block_id)>& accept, int want, int max_search_k) {
+    RouteResult result;
+    result.route_name = "bm25";
+    const auto start = std::chrono::steady_clock::now();
+    auto elapsed_us = [&] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - start).count();
+    };
+
+    const std::string sanitized = SanitizeFtsQuery(query_text);
+    if (sanitized.empty()) {
+        result.status = RouteStatus::kError;
+        result.error_message = "empty query after sanitization";
+        return result;
+    }
+
+    int search_k = std::min(top_k * 3, max_search_k);
+    std::vector<SearchResult> hits;
+    for (;;) {
+        std::vector<SearchResult> pass;
+        const int rc = store_.search_fulltext(sanitized, search_k, pass);
+        const bool timed_out = elapsed_us() > timeout_us;
+        if (timed_out || rc != 0) {
+            if (result.ok()) break;
+            result.status = timed_out ? RouteStatus::kTimeout : RouteStatus::kError;
+            result.error_message = timed_out ? "bm25 search timeout" : "fulltext search failed";
+            result.latency_us = elapsed_us();
+            return result;
+        }
+
+        hits = std::move(pass);
+        result.status = RouteStatus::kSuccess;
+        int accepted = 0;
+        for (const auto& hit : hits) {
+            if (accept(hit.block_id)) ++accepted;
+        }
+        if (accepted >= want || hits.size() < static_cast<size_t>(search_k) ||
+            search_k >= max_search_k || elapsed_us() > timeout_us) break;
+        search_k += std::min(search_k, max_search_k - search_k);
+    }
+
+    result.items.reserve(hits.size());
+    for (const auto& hit : hits) {
+        result.items.push_back({hit.block_id, hit.doc_id, 0, static_cast<float>(hit.score)});
+    }
+    result.latency_us = elapsed_us();
     return result;
 }
 

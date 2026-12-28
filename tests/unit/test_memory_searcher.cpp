@@ -3,6 +3,7 @@
 #include "cortrix/memory/memory_store.h"
 #include "cortrix/memory/memory_config.h"
 #include "cortrix/memory_scorer.h"
+#include "cortrix/memory/mem05_metrics.h"
 #include "cortrix/query/query_pipeline.h"
 #include "cortrix/query/vector_searcher.h"
 #include "cortrix/query/bm25_searcher.h"
@@ -17,6 +18,7 @@
 #include "cortrix/config/config.h"
 #include "ns_pool_test_helper.h"  // cortrix::test::FakeIndex (IIndex fake)
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -1301,4 +1303,163 @@ TEST_F(MemorySearcherPrivateTest, Search_EventMemoriesDecayByAge) {
     }
 }
 
+namespace {
+
+class LimitedMemoryIndex : public FakeIndex {
+public:
+    std::vector<int> limits;
+
+    std::vector<std::pair<uint64_t, float>> Search(
+        const float* query, int k, int ef,
+        const observability::TraceContext* trace) override {
+        limits.push_back(k);
+        auto hits = FakeIndex::Search(query, k, ef, trace);
+        hits.resize(std::min(hits.size(), static_cast<size_t>(k)));
+        return hits;
+    }
+};
+
+class LimitedMemoryStore : public FakeStoreForSearch {
+public:
+    int search_fulltext(const std::string&, int limit,
+                        std::vector<SearchResult>& results) override {
+        auto count = std::min(fulltext_results.size(), static_cast<size_t>(limit));
+        results.assign(fulltext_results.begin(), fulltext_results.begin() + count);
+        return 0;
+    }
+};
+
+class MemorySearchStarvationTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        ASSERT_TRUE(embedder_.Init().ok());
+        CortrixDoc doc;
+        doc.doc_id = "memory-doc";
+        store_.docs.emplace(doc.doc_id, doc);
+        request_.query = "memory";
+        request_.namespace_name = "default";
+        request_.user_id = "owner";
+        request_.top_k = 5;
+    }
+
+    void Seed(int rejected, const json& overrides, bool vector = true, bool text = false) {
+        std::vector<std::pair<uint64_t, float>> hits;
+        for (int rank = 0; rank < rejected + request_.top_k; ++rank) {
+            uint64_t id = rank + 1;
+            json metadata = {{"user_id", "owner"}, {"memory_type", "fact"},
+                             {"status", "active"}, {"block_id", std::to_string(id)}};
+            if (rank < rejected) metadata.update(overrides);
+            CortrixBlock block;
+            block.doc_id = "memory-doc";
+            block.block_id = id;
+            block.block_type = 7;
+            block.content_text = "memory fact";
+            block.metadata_json = metadata.dump();
+            store_.blocks.emplace(id, std::move(block));
+            if (vector) hits.emplace_back(id, rank * 0.001f);
+            if (text) {
+                store_.fulltext_results.push_back({id, "memory-doc", -1.0 - rank, "memory fact"});
+            }
+        }
+        index_.set_search_result(std::move(hits));
+    }
+
+    void ExpectActiveTail(const MemorySearchResponse& response, int rejected) {
+        ASSERT_EQ(response.total_results, request_.top_k);
+        for (const auto& item : response.results) {
+            EXPECT_GT(std::stoi(item.block_id), rejected);
+            EXPECT_FALSE(item.expired);
+        }
+    }
+
+    LimitedMemoryStore store_;
+    LimitedMemoryIndex index_;
+    OnnxEmbedder embedder_{"", 128};
+    VectorSearcher vector_{index_, embedder_};
+    BM25Searcher bm25_{store_};
+    RRFFusion rrf_;
+    IntentClassifier intent_{LlmConfig{}};
+    PostFilter filter_{store_};
+    DegradationManager degradation_;
+    SqlExecutorStub sql_;
+    QueryPipeline pipeline_{vector_, bm25_, rrf_, intent_, filter_, degradation_, sql_};
+    MemoryStore memory_store_{store_};
+    MemoryScorer scorer_{MemoryDecayConfig{}};
+    MemorySearchRequest request_;
+    MemorySearcher searcher_{pipeline_, memory_store_, MemoryConfig{}, &scorer_};
+};
+
+TEST_F(MemorySearchStarvationTest, InvalidatedMemoriesDoNotStarveSearch) {
+    Seed(20, {{"status", "invalidated"}});
+    ExpectActiveTail(searcher_.Search(request_), 20);
+}
+
+TEST_F(MemorySearchStarvationTest, WidensVectorDepthUntilEnoughMemoriesAreValid) {
+    Seed(200, {{"status", "invalidated"}});
+    ExpectActiveTail(searcher_.Search(request_), 200);
+    EXPECT_EQ(index_.limits, (std::vector<int>{30, 60, 120, 240}));
+}
+
+TEST_F(MemorySearchStarvationTest, StopsAfterFirstPassWithEnoughActiveMemories) {
+    Seed(0, json::object());
+    ExpectActiveTail(searcher_.Search(request_), 0);
+    EXPECT_EQ(index_.limits, std::vector<int>{30});
+}
+
+TEST_F(MemorySearchStarvationTest, IncludesInvalidatedWhenRequested) {
+    Seed(40, {{"status", "invalidated"}});
+    request_.include_invalidated = true;
+    const auto response = searcher_.Search(request_);
+    ASSERT_EQ(response.total_results, request_.top_k);
+    EXPECT_EQ(json::parse(response.results.front().metadata_json).at("status"), "invalidated");
+    EXPECT_EQ(index_.limits, std::vector<int>{30});
+}
+
+TEST_F(MemorySearchStarvationTest, ExpiredMemoriesDoNotStarveSearch) {
+    Seed(40, {{"ttl_seconds", 1}, {"queried_at", "2020-01-01T00:00:00Z"}});
+    ExpectActiveTail(searcher_.Search(request_), 40);
+}
+
+TEST_F(MemorySearchStarvationTest, OtherUsersMemoriesAreExcludedOnceAcrossRoutesAndPasses) {
+    Seed(200, {{"user_id", "other-user"}}, true, true);
+    const auto& metrics = memory::Mem05Metrics::Instance();
+    const auto mismatch = memory::Mem05Metrics::Reason::kMismatch;
+    const auto before = metrics.MatchScopeExcludedCount(mismatch);
+    ExpectActiveTail(searcher_.Search(request_), 200);
+    EXPECT_EQ(metrics.MatchScopeExcludedCount(mismatch) - before, 200u);
+}
+
+TEST_F(MemorySearchStarvationTest, DeletedConversationsDoNotStarveSearch) {
+    ASSERT_TRUE(memory_store_.Init().ok());
+    MemorySession session;
+    session.namespace_name = request_.namespace_name;
+    session.user_id = request_.user_id;
+    ASSERT_TRUE(memory_store_.SessionCreate(session).ok());
+    InteractionLog log;
+    log.session_id = session.session_id;
+    log.namespace_name = session.namespace_name;
+    log.user_id = session.user_id;
+    log.role = "user";
+    log.content = "memory fact";
+    ASSERT_TRUE(memory_store_.InteractionInsert(log).ok());
+    Seed(40, {{"interaction_id", log.id}, {"session_id", session.session_id}});
+    ASSERT_TRUE(memory_store_.SessionDelete(session.session_id).ok());
+    ExpectActiveTail(searcher_.Search(request_), 40);
+}
+
+TEST_F(MemorySearchStarvationTest, StopsAtVectorCapWhenNoValidMemoryIsFound) {
+    Seed(1000, {{"status", "invalidated"}});
+    const auto response = searcher_.Search(request_);
+    EXPECT_TRUE(response.results.empty());
+    EXPECT_FALSE(response.degraded);
+    EXPECT_EQ(index_.limits, (std::vector<int>{30, 60, 120, 240, 480}));
+}
+
+TEST_F(MemorySearchStarvationTest, WidensFullTextWhenVectorReturnsNoHits) {
+    Seed(40, {{"status", "invalidated"}}, false, true);
+    ExpectActiveTail(searcher_.Search(request_), 40);
+    EXPECT_EQ(index_.limits, std::vector<int>{30});
+}
+
+}  // namespace
 }  // namespace cortrix

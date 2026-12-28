@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "cortrix/query/bm25_searcher.h"
 #include "cortrix/common/data_types.h"
+#include <algorithm>
 #include <unordered_map>
 
 namespace cortrix {
@@ -255,6 +256,78 @@ TEST_F(BM25SearcherTest, ChunkIndex_AlwaysZero) {
     for (const auto& item : result.items) {
         EXPECT_EQ(item.chunk_index, 0);
     }
+}
+
+class LimitedBM25Store : public FakeStoreForBM25 {
+public:
+    std::vector<int> limits;
+    size_t fail_on_pass = 0;
+
+    int search_fulltext(const std::string& query, int limit,
+                        std::vector<SearchResult>& results) override {
+        limits.push_back(limit);
+        FakeStoreForBM25::search_fulltext(query, limit, results);
+        results.resize(std::min(results.size(), static_cast<size_t>(limit)));
+        return limits.size() == fail_on_pass ? -1 : 0;
+    }
+};
+
+class BM25SearchWideningTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        for (uint64_t id = 1; id <= 50; ++id) {
+            store_.results_to_return.push_back({id, "doc", 1.0, "memory"});
+        }
+    }
+
+    RouteResult Widen(uint64_t first_valid = 100, int cap = 48) {
+        return searcher_.SearchWidening("memory* AND facts", 2, 5000000,
+            [=](uint64_t id) { return id >= first_valid; }, 2, cap);
+    }
+
+    LimitedBM25Store store_;
+    BM25Searcher searcher_{store_};
+};
+
+TEST_F(BM25SearchWideningTest, SearchWideningDoublesUntilWantedCount) {
+    const auto result = Widen(12);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(result.items.size(), 24u);
+    EXPECT_EQ(store_.limits, (std::vector<int>{6, 12, 24}));
+    EXPECT_EQ(store_.last_query, "memory facts");
+}
+
+TEST_F(BM25SearchWideningTest, SearchWideningStopsWhenExhausted) {
+    store_.results_to_return.resize(8);
+    const auto result = Widen();
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(result.items.size(), 8u);
+    EXPECT_EQ(store_.limits, (std::vector<int>{6, 12}));
+}
+
+TEST_F(BM25SearchWideningTest, SearchWideningStopsAtCap) {
+    const auto result = Widen(100, 15);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(result.items.size(), 15u);
+    EXPECT_EQ(store_.limits, (std::vector<int>{6, 12, 15}));
+}
+
+TEST_F(BM25SearchWideningTest, SearchWideningFirstPassStoreError) {
+    store_.fail_on_pass = 1;
+    const auto result = Widen();
+    EXPECT_EQ(result.status, RouteStatus::kError);
+    EXPECT_EQ(result.error_message, "fulltext search failed");
+    EXPECT_TRUE(result.items.empty());
+    EXPECT_EQ(store_.limits, std::vector<int>{6});
+}
+
+TEST_F(BM25SearchWideningTest, SearchWideningLaterErrorKeepsCompletedPass) {
+    store_.fail_on_pass = 2;
+    const auto result = Widen(6);
+    EXPECT_TRUE(result.ok());
+    ASSERT_EQ(result.items.size(), 6u);
+    EXPECT_EQ(result.items.back().block_id, 6u);
+    EXPECT_EQ(store_.limits, (std::vector<int>{6, 12}));
 }
 
 }  // namespace

@@ -89,6 +89,7 @@ public:
 
 private:
     QueryRequest ToQueryRequest(const MemorySearchRequest& request) const;
+    bool IsReturnable(const ResultItem& item, const MemorySearchRequest& request) const;
     static bool IsExpired(const std::string& metadata_json);
     bool MatchScope(const json& metadata,
                     const MemorySearchRequest& request) const;
