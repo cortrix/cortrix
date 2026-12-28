@@ -20,6 +20,16 @@ from .errors import (
 )
 
 
+def _tool_error_result_with_context(error: CortrixToolError, tool_name: str) -> CallToolResult:
+    if error.is_adapter_error and error.data["code"] in {
+        "CX_ERR_MCP_BACKEND_TIMEOUT",
+        "CX_ERR_MCP_BACKEND_UNAVAILABLE",
+        "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL",
+    }:
+        error.data["structured_data"].setdefault("tool_name", tool_name)
+    return tool_error_result(error)
+
+
 def _find_validation_error(error: BaseException) -> Any | None:
     """Find the SDK's validation cause without importing Pydantic."""
     current: Optional[BaseException] = error
@@ -60,6 +70,7 @@ def _unknown_argument_error(tool: Tool, arguments: dict[str, Any]) -> CortrixToo
         message=message,
         structured_data={
             "tool": tool.name,
+            "tool_name": tool.name,
             "validation_errors": validation_errors,
             "accepted_arguments": accepted,
         },
@@ -149,7 +160,7 @@ async def _validation_failure(
         entries.append(entry)
         details.append(detail)
 
-    structured_data = {"tool": name, "validation_errors": entries}
+    structured_data = {"tool": name, "tool_name": name, "validation_errors": entries}
     omitted = len(errors) - len(entries)
     if omitted:
         structured_data["validation_errors_omitted"] = omitted
@@ -216,7 +227,7 @@ class CortrixMCPServer(MCPServer):
                     try:
                         return await function(*args, **kwargs)
                     except CortrixToolError as error:
-                        return tool_error_result(error)
+                        return _tool_error_result_with_context(error, tool_name)
 
                 wrapped = async_wrapper
             else:
@@ -226,7 +237,7 @@ class CortrixMCPServer(MCPServer):
                     try:
                         return function(*args, **kwargs)
                     except CortrixToolError as error:
-                        return tool_error_result(error)
+                        return _tool_error_result_with_context(error, tool_name)
 
                 wrapped = sync_wrapper
 
@@ -259,7 +270,7 @@ class CortrixMCPServer(MCPServer):
             elif "Unknown tool:" in str(error):
                 failure = tool_error(
                     "CX_ERR_MCP_TOOL_NOT_FOUND",
-                    structured_data={"tool": name},
+                    structured_data={"tool": name, "tool_name": name},
                 )
             else:
                 failure = internal_tool_error()

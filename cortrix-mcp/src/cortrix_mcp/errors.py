@@ -64,9 +64,12 @@ CATEGORY_ENUM = ("auth", "quota", "transient", "permanent", "timeout", "success"
 class CortrixToolError(Exception):
     """Internal carrier for a model-visible Cortrix tool failure."""
 
-    def __init__(self, message: str, data: dict[str, Any]) -> None:
+    def __init__(
+        self, message: str, data: dict[str, Any], *, is_adapter_error: bool = False
+    ) -> None:
         self.message = message
         self.data = data
+        self.is_adapter_error = is_adapter_error
         super().__init__(f"{data['code']}: {message}")
 
 
@@ -105,6 +108,7 @@ def tool_error(
             "retry_after_ms": entry["retry_after_ms"],
             "structured_data": structured_data or {},
         },
+        is_adapter_error=True,
     )
 
 

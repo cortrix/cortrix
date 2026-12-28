@@ -19,6 +19,7 @@ def test_missing_required_argument(mock_request):
 
     assert _validation_data(result, mock_request) == {
         "tool": "cortrix_find_documents",
+        "tool_name": "cortrix_find_documents",
         "validation_errors": [
             {"field": "paths", "problem": "missing required argument", "expected": "array of string"},
         ],

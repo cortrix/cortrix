@@ -209,9 +209,15 @@ def register(mcp) -> None:
             namespace: target namespace. Defaults to the configured CORTRIX_NAMESPACE.
         """
         if not paths or len(paths) > lookup.MAX_PATHS:
+            detail = f"1 to {lookup.MAX_PATHS} paths"
             raise tool_error(
                 "CX_ERR_MCP_SCHEMA_VALIDATION_FAIL",
-                structured_data={"field": "paths", "detail": f"1 to {lookup.MAX_PATHS} paths", "given": len(paths)},
+                structured_data={
+                    "field": "paths",
+                    "detail": detail,
+                    "given": len(paths),
+                    "validation_errors": [{"field": "paths", "problem": f"must contain {detail}"}],
+                },
             )
         ns = namespace or CORTRIX_NAMESPACE
         documents: list[dict] = []
